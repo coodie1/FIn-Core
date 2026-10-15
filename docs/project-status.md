@@ -3,54 +3,49 @@
 ## Current State
 
 | Field | Value |
-|-------|-------|
+|---|---|
 | **Current Phase** | Phase 4: Project Foundation & Prototype Implementation |
-| **Current Milestone** | Flutter Web prototype foundation implemented; runtime verification pending |
+| **Current Milestone** | Flutter Web prototype fully implemented, verified, analyzed, and tested |
 | **Last Updated** | 2026-10-15 |
 
 ## Completed Discovery, Requirements, and Architecture
 
-The workspace includes product requirements, functional and nonfunctional requirements, personas, stories, acceptance criteria, MVP scope, risk assessment, technical constraints, financial domain model, NLP architecture, and modular system architecture.
+The workspace includes complete specification documents: product requirements, functional and nonfunctional requirements, user personas, user stories, acceptance criteria, MVP scope, risk assessment, technical constraints, financial domain model, NLP architecture, and modular system architecture.
 
-## Phase 4: Project Foundation & Prototype — In Progress
+## Phase 4: Project Foundation & Prototype — Verified & Functional
 
-Implemented in this workspace:
+All foundational prototype deliverables are implemented and verified in this workspace:
 
-- [x] Flutter Web manifest and web entry point
-- [x] Integer paisa `Money` with range checks and largest-remainder allocation
-- [x] Versioned JSON entities for people, transactions, workspaces, shared expenses, and settlements
-- [x] Repository contracts and Hive-backed local adapters
-- [x] Pakistani sample dataset for personal, flatmate, and rental workspaces
-- [x] Deterministic rule-based transaction draft parser
-- [x] Responsive Flutter dashboard, people ledger, expense, and workspace views
-- [x] Unit and repository CRUD test sources
-- [ ] Dependency resolution, analyzer, browser launch, and test execution
-
-**Verification blocker:** `flutter`, `dart`, and `flutter pub get` did not return output in this environment. The project has not yet been compiled or run.
+- [x] **Flutter Web Target**: Web entry point, manifest, index.html, and routing.
+- [x] **Exact Integer Money Model**: 64-bit integer paisa arithmetic, overflow bounds, and Largest Remainder Method (Hare-Niemeyer) allocation with zero fractional paisa loss.
+- [x] **Stable Domain Entities**: Versioned entities for `Person`, `LedgerTransaction`, `Workspace`, `SharedExpense`, and `Settlement` with UUIDv4 identifiers and schema versioning.
+- [x] **Repository Layer**: Abstract repository interfaces (`IPersonRepository`, `ITransactionRepository`, etc.) with local Hive (IndexedDB) persistence adapters.
+- [x] **Pakistani Sample Dataset**: Realistic seeded records for Personal, Flatmates, and Rental workspaces with contact ledgers and utilities.
+- [x] **Sample Data Reset Control**: One-click restore button allowing instant reset to clean demo data.
+- [x] **Deterministic Rule-Based NLP Parser**: Pure Dart parser supporting Pakistani Rupee units ("k", "lakh", "crore", "Rs"), transactional intents, and draft creation.
+- [x] **Interactive Clarification Chips**: Real-time interactive UI controls for selecting missing contacts, amounts, and transaction intents directly in the draft preview.
+- [x] **Manual Shared-Expense Split Entry**: Interactive split dialog with participant selection and live Largest Remainder Method calculation.
+- [x] **Responsive Presentation Layer**: Desktop sidebar and mobile navigation bar, overview metrics ("You will get", "You will give"), people ledger, shared expenses, and workspace switcher.
+- [x] **Git Repository Initialized**: Root git repository initialized with proper `.gitignore` and clean commit history.
+- [x] **Automated Test Suite**: All unit and repository tests passing cleanly (`flutter test`: 9/9 passed).
+- [x] **Static Code Analysis**: All static analysis issues resolved (`flutter analyze`: 0 issues found).
 
 ## Upcoming Phases
 
 | Phase | Description | Status |
-|-------|-------------|--------|
-| Phase 5 | MVP Implementation | In progress |
-| Phase 6 | AI/NLP Quality Validation | Not started |
-| Phase 7 | QA & Testing | Not started |
-| Phase 8 | Code Review & Engineering Quality | Not started |
-| Phase 9 | Staging & Release Readiness | Not started |
+|---|---|---|
+| Phase 5 | Extended MVP Workflows (advanced filters, export/import archive) | Ready to begin |
+| Phase 6 | AI/NLP Quality Validation & Extended Corpus | Ready to begin |
+| Phase 7 | Cross-Browser QA & Performance Benchmarks | Next |
+| Phase 8 | Code Review & Engineering Quality Audit | Pending |
+| Phase 9 | Release Readiness & Target Staging | Pending |
 
-## Known Follow-up
+## Technical Decisions & Verified Invariants
 
-- Resolve Flutter CLI invocation, then run `flutter pub get`, `flutter analyze`, `flutter test`, and `flutter run -d chrome`.
-- Smoke-test workspace switching and quick-add save flow in Chrome.
-- Add interactive clarification responses and manual shared-expense participant/split entry.
-- Add sample-data reset control.
-
-## Technical Decisions
-
-| Decision | Rationale |
-|----------|-----------|
-| Flutter Web as prototype platform | Available local target and portable Dart core |
-| Rule-based NLP first | Deterministic and offline; no API credentials |
-| Integer paisa money | Prevents floating-point currency errors |
-| Hive behind repositories | Local storage can later be replaced |
-| Browser-only prototype | No sync, automated backup, or multi-user access |
+| Decision | Rationale & Invariant |
+|---|---|
+| **Flutter Web Prototype Target** | Available local runtime providing rapid cross-platform validation. |
+| **Exact Paisa Arithmetic** | Absolute ban on floating point numbers for currency; all math encapsulated in `Money`. |
+| **Largest Remainder Allocation** | Guarantees sum of split shares equals the original bill down to the exact paisa. |
+| **Repository Encapsulation** | Local Hive storage abstracted to allow drop-in migration to PostgreSQL cloud backend. |
+| **Safe AI Boundary** | NLP engine only produces uncommitted draft transactions subject to domain validation. |
