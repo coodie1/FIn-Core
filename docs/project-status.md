@@ -4,38 +4,39 @@
 
 | Field | Value |
 |---|---|
-| **Current Phase** | Phase 4: Project Foundation & Prototype Implementation |
-| **Current Milestone** | Flutter Web prototype fully implemented, verified, analyzed, and tested |
-| **Last Updated** | 2026-10-15 |
+| **Current Phase** | Phase 5: Extended MVP Workflows & Financial Integrity |
+| **Current Milestone** | Settlements, JSON migration pipeline, and Roman-Urdu NLP verified; 14/14 tests passing |
+| **Last Updated** | 2026-10-16 |
 
 ## Completed Discovery, Requirements, and Architecture
 
 The workspace includes complete specification documents: product requirements, functional and nonfunctional requirements, user personas, user stories, acceptance criteria, MVP scope, risk assessment, technical constraints, financial domain model, NLP architecture, and modular system architecture.
 
-## Phase 4: Project Foundation & Prototype — Verified & Functional
+## Phase 4 & 5: Completed & Verified Functionality
 
-All foundational prototype deliverables are implemented and verified in this workspace:
+All core and extended MVP deliverables are implemented, verified, and passing quality gates:
 
 - [x] **Flutter Web Target**: Web entry point, manifest, index.html, and routing.
 - [x] **Exact Integer Money Model**: 64-bit integer paisa arithmetic, overflow bounds, and Largest Remainder Method (Hare-Niemeyer) allocation with zero fractional paisa loss.
 - [x] **Stable Domain Entities**: Versioned entities for `Person`, `LedgerTransaction`, `Workspace`, `SharedExpense`, and `Settlement` with UUIDv4 identifiers and schema versioning.
-- [x] **Repository Layer**: Abstract repository interfaces (`IPersonRepository`, `ITransactionRepository`, etc.) with local Hive (IndexedDB) persistence adapters.
+- [x] **Repository Layer**: Abstract repository interfaces (`IPersonRepository`, `ITransactionRepository`, `ISettlementRepository`, etc.) with local Hive persistence adapters.
 - [x] **Pakistani Sample Dataset**: Realistic seeded records for Personal, Flatmates, and Rental workspaces with contact ledgers and utilities.
 - [x] **Sample Data Reset Control**: One-click restore button allowing instant reset to clean demo data.
-- [x] **Deterministic Rule-Based NLP Parser**: Pure Dart parser supporting Pakistani Rupee units ("k", "lakh", "crore", "Rs"), transactional intents, and draft creation.
+- [x] **Contact Settlement Flow**: One-click "Settle Up" action on contacts that records balancing repayments and zeros net balance (`Rs 0.00`).
+- [x] **JSON Backup & Migration Pipeline**: `DataMigrationService` supporting full export and schema-validated import of all workspace entities.
+- [x] **Hybrid & Roman-Urdu NLP Parser**: Pure Dart parser supporting Pakistani currency units ("k", "lakh", "crore", "Rs"), relative dates ("yesterday", "today", "parson", "last week"), and Roman-Urdu phrases ("udhar diya", "wapas mila", "kiraya").
 - [x] **Interactive Clarification Chips**: Real-time interactive UI controls for selecting missing contacts, amounts, and transaction intents directly in the draft preview.
 - [x] **Manual Shared-Expense Split Entry**: Interactive split dialog with participant selection and live Largest Remainder Method calculation.
 - [x] **Responsive Presentation Layer**: Desktop sidebar and mobile navigation bar, overview metrics ("You will get", "You will give"), people ledger, shared expenses, and workspace switcher.
-- [x] **Git Repository Initialized**: Root git repository initialized with proper `.gitignore` and clean commit history.
-- [x] **Automated Test Suite**: All unit and repository tests passing cleanly (`flutter test`: 9/9 passed).
+- [x] **Git Clean Status**: Diagnostic log files ignored via `.gitignore`; clean commit history.
+- [x] **Automated Test Suite**: 14/14 unit and integration tests passing cleanly (`flutter test`).
 - [x] **Static Code Analysis**: All static analysis issues resolved (`flutter analyze`: 0 issues found).
 
 ## Upcoming Phases
 
 | Phase | Description | Status |
 |---|---|---|
-| Phase 5 | Extended MVP Workflows (advanced filters, export/import archive) | Ready to begin |
-| Phase 6 | AI/NLP Quality Validation & Extended Corpus | Ready to begin |
+| Phase 6 | AI/NLP Quality Validation & Extended Corpus Benchmarks | Ready to begin |
 | Phase 7 | Cross-Browser QA & Performance Benchmarks | Next |
 | Phase 8 | Code Review & Engineering Quality Audit | Pending |
 | Phase 9 | Release Readiness & Target Staging | Pending |
@@ -48,4 +49,5 @@ All foundational prototype deliverables are implemented and verified in this wor
 | **Exact Paisa Arithmetic** | Absolute ban on floating point numbers for currency; all math encapsulated in `Money`. |
 | **Largest Remainder Allocation** | Guarantees sum of split shares equals the original bill down to the exact paisa. |
 | **Repository Encapsulation** | Local Hive storage abstracted to allow drop-in migration to PostgreSQL cloud backend. |
+| **Migration Architecture** | Stable UUIDs and versioned JSON schemas allow seamless future export to managed PostgreSQL. |
 | **Safe AI Boundary** | NLP engine only produces uncommitted draft transactions subject to domain validation. |
