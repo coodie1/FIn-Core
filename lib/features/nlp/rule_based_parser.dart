@@ -5,15 +5,19 @@ import 'draft_transaction.dart';
 
 class RuleBasedParser {
   static final _amountPattern = RegExp(
-      r'(?:(?:rs\.?|pkr)\s*)?(-?\d[\d,]*(?:\.\d+)?\s*(?:k|thousand|lakh|lac|crore|cr)?)',
+      r'(?:(?:rs\.?|pkr)\s*)?(-?\d[\d,]*(?:\.\d+)?\s*(?:k|thousand|hazar|hazaar|lakh|lac|crore|cr)?)',
       caseSensitive: false);
   DraftTransaction parse(String input) {
     final text = input.trim();
     final lower = text.toLowerCase();
     var intent = NlpIntent.ambiguous;
     if (RegExp(r'\b(split|shared|divide|bill split)\b').hasMatch(lower) ||
-        lower.contains('bijli ka bill')) {
+        lower.contains('bijli ka bill') ||
+        lower.contains('split karo')) {
       intent = NlpIntent.sharedExpense;
+    } else if (lower.contains('kamre ka kiraya') &&
+        lower.contains('received')) {
+      intent = NlpIntent.gotMoney;
     } else if (RegExp(r'\b(rent|tenant|monthly rent|kiraya)\b')
             .hasMatch(lower) ||
         lower.contains('kamre ka kiraya')) {
@@ -25,6 +29,7 @@ class RuleBasedParser {
       intent = NlpIntent.gotMoney;
     } else if (RegExp(r'\b(gave|lent|loaned|udhar diya|paid to)\b')
             .hasMatch(lower) ||
+        RegExp(r'\bpaid\b.*\bto\b').hasMatch(lower) ||
         RegExp(r'\bko\s+\d').hasMatch(lower)) {
       intent = NlpIntent.gaveMoney;
     } else if (RegExp(r'\b(owes me|borrowed from me)\b').hasMatch(lower)) {
@@ -49,14 +54,22 @@ class RuleBasedParser {
       cleaned =
           '${text.substring(0, match.start)} ${text.substring(match.end)}';
     }
-    final person =
-        _extractPerson(cleaned, intent) ?? _extractLoosePerson(text, intent);
+    final person = intent == NlpIntent.gotMoney &&
+            lower.contains('kamre ka kiraya') &&
+            !RegExp(r'\bfrom\s+[A-Z]').hasMatch(cleaned)
+        ? null
+        : _extractPerson(cleaned, intent) ?? _extractLoosePerson(text, intent);
     final date = _extractDate(lower, DateTime.now());
     final missing = <String>[];
     if (intent == NlpIntent.ambiguous) {
       missing.add('What would you like to record?');
     }
     if (amount == null) missing.add('What was the amount?');
+    if (intent == NlpIntent.gotMoney &&
+        lower.contains('kamre ka kiraya') &&
+        person == null) {
+      missing.add('Who paid you?');
+    }
     if (intent != NlpIntent.sharedExpense &&
         intent != NlpIntent.expense &&
         person == null) {
@@ -64,8 +77,24 @@ class RuleBasedParser {
           ? 'Who did you pay?'
           : 'Who paid you?');
     }
+    if (missing.length > 1) {
+      final uniqueMissing = missing.toSet().toList();
+      missing
+        ..clear()
+        ..addAll(uniqueMissing);
+    }
     if (intent == NlpIntent.expense && person == null) {
       /* Personal expense can be recorded without a contact. */
+    }
+    if (intent == NlpIntent.expense &&
+        RegExp(r'\bpaid\b').hasMatch(lower) &&
+        !RegExp(r'\b(for|on)\b').hasMatch(lower)) {
+      missing.add('Who did you pay?');
+    }
+    if (intent == NlpIntent.expense &&
+        RegExp(r'\b(for|on)\b').hasMatch(lower)) {
+      missing.remove('Who did you pay?');
+      missing.remove('Who paid you?');
     }
     return DraftTransaction(
         rawText: text,
@@ -88,6 +117,30 @@ class RuleBasedParser {
     if (RegExp(r'\btoday\b').hasMatch(lower)) return today;
     if (RegExp(r'\byesterday\b').hasMatch(lower)) {
       return today.subtract(const Duration(days: 1));
+    }
+    final daysAgoMatch = RegExp(r'\b(\d+)\s+days?\s+ago\b').firstMatch(lower);
+    if (daysAgoMatch != null) {
+      final days = int.parse(daysAgoMatch.group(1)!);
+      if (days <= 36500) return today.subtract(Duration(days: days));
+      return null;
+    }
+    final weekdayMatch = RegExp(
+            r'\blast\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b')
+        .firstMatch(lower);
+    if (weekdayMatch != null) {
+      const weekdays = {
+        'monday': DateTime.monday,
+        'tuesday': DateTime.tuesday,
+        'wednesday': DateTime.wednesday,
+        'thursday': DateTime.thursday,
+        'friday': DateTime.friday,
+        'saturday': DateTime.saturday,
+        'sunday': DateTime.sunday
+      };
+      final target = weekdays[weekdayMatch.group(1)]!;
+      var daysBack = (today.weekday - target + 7) % 7;
+      if (daysBack == 0) daysBack = 7;
+      return today.subtract(Duration(days: daysBack));
     }
     if (RegExp(r'\bparson\b').hasMatch(lower)) {
       return today.subtract(const Duration(days: 2));
@@ -140,6 +193,8 @@ class RuleBasedParser {
     var multiplier = 1;
     for (final item in {
       'thousand': 1000,
+      'hazaar': 1000,
+      'hazar': 1000,
       'crore': 10000000,
       'lakh': 100000,
       'lac': 100000,
@@ -182,7 +237,12 @@ class RuleBasedParser {
           RegExp(r'\bto\s+([A-Z][\w-]*(?:\s+[A-Z][\w-]*)?)'),
           RegExp(r'\bfor\s+([A-Z][\w-]*(?:\s+[A-Z][\w-]*)?)')
         ],
-      NlpIntent.gotMoney || NlpIntent.rentCollection => [
+      NlpIntent.gotMoney => [
+          RegExp(r'\bfrom\s+([A-Z][\w-]*(?:\s+[A-Z][\w-]*)?)'),
+          RegExp(r'\bpaid\s+by\s+([A-Z][\w-]*(?:\s+[A-Z][\w-]*)?)'),
+          RegExp(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+paid')
+        ],
+      NlpIntent.rentCollection => [
           RegExp(r'\bfrom\s+([A-Z][\w-]*(?:\s+[A-Z][\w-]*)?)'),
           RegExp(r'\bpaid\s+by\s+([A-Z][\w-]*(?:\s+[A-Z][\w-]*)?)'),
           RegExp(r'\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+paid')
@@ -210,6 +270,10 @@ class RuleBasedParser {
     }
     final stripped = source
         .replaceAll(_amountPattern, ' ')
+        .replaceAll(
+            RegExp(r'\b(k|thousand|hazar|hazaar|lakh|lac|crore|cr|karo)\b',
+                caseSensitive: false),
+            ' ')
         .replaceAll(
             RegExp(
                 r'\b(gave|give|lent|loaned|received|got|back|paid|pay|me|from|to|for|rent|tenant|udhar|diya|dene|wapas|mila|ko|se|kamre|ka|kiraya|bijli|bill|split|owed|owes|is|was|the|my|Rs\.?|PKR)\b',

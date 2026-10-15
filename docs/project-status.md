@@ -4,8 +4,8 @@
 
 | Field | Value |
 |---|---|
-| **Current Phase** | Phase 5: Extended MVP Workflows & Financial Integrity |
-| **Current Milestone** | Settlements, JSON migration pipeline, and Roman-Urdu NLP verified; 14/14 tests passing |
+| **Current Phase** | Phase 6: AI/NLP Quality Validation & LLM Gateway Interface |
+| **Current Milestone** | 55-expression NLP corpus, strict proxy gateway draft contract, and low-confidence UI fallback verified |
 | **Last Updated** | 2026-10-16 |
 
 ## Completed Discovery, Requirements, and Architecture
@@ -36,7 +36,6 @@ All core and extended MVP deliverables are implemented, verified, and passing qu
 
 | Phase | Description | Status |
 |---|---|---|
-| Phase 6 | AI/NLP Quality Validation & Extended Corpus Benchmarks | Ready to begin |
 | Phase 7 | Cross-Browser QA & Performance Benchmarks | Next |
 | Phase 8 | Code Review & Engineering Quality Audit | Pending |
 | Phase 9 | Release Readiness & Target Staging | Pending |
@@ -51,3 +50,4 @@ All core and extended MVP deliverables are implemented, verified, and passing qu
 | **Repository Encapsulation** | Local Hive storage abstracted to allow drop-in migration to PostgreSQL cloud backend. |
 | **Migration Architecture** | Stable UUIDs and versioned JSON schemas allow seamless future export to managed PostgreSQL. |
 | **Safe AI Boundary** | NLP engine only produces uncommitted draft transactions subject to domain validation. |
+| **LLM Gateway Boundary** | `ILlmGateway` calls a server-side proxy contract only; no client credentials, persistence access, or direct commits. Prototype uses a no-network mock unless explicitly configured. |

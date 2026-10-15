@@ -219,6 +219,42 @@ NlpResult {
 | API failure (future LLM) | Fall back to rule-based parser |
 | Contradictory information | Flag contradiction, ask user to clarify |
 
+## LLM Gateway Contract (Phase 6)
+
+The Flutter client may call only a configured server-side proxy through
+`ILlmGateway`. The proxy owns authentication, rate limits, provider credentials,
+and upstream model requests. No provider key or private credential may appear
+in app configuration, source, headers, or web storage. The prototype defaults
+to `MockLlmGateway`, which returns no suggestion unless a test response is
+explicitly supplied.
+
+The gateway response is JSON with exactly these keys (no additional
+properties):
+
+```json
+{
+  "schemaVersion": 1,
+  "intent": "gaveMoney",
+  "amountInPaisa": 500000,
+  "personName": "Ali",
+  "description": "Loan",
+  "workspaceHint": null,
+  "date": null,
+  "missingFields": [],
+  "confidence": 0.9
+}
+```
+
+All keys are required. `intent` must be a supported, non-ambiguous
+`NlpIntent.name`; `amountInPaisa` must be null or non-zero integer paisa within
+`Money` bounds; text fields must be strings or null; `date` must be a valid ISO
+date; `missingFields` must be a list of strings; and confidence must be finite
+in `[0, 1]`. Required amount/contact clarifications are added by the client if
+the response omitted them. The gateway returns only an uncommitted
+`DraftTransaction`; user confirmation and normal domain validation remain
+required before persistence. The UI asks the gateway only when local parser
+confidence is below `0.6`, and keeps the deterministic draft if the proxy fails.
+
 ## Test Coverage Plan
 
 Minimum 80% coverage on common input patterns. See `docs/testing-strategy.md` for the full NLP test dataset.

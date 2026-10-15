@@ -6,6 +6,7 @@ import 'data/seed_data.dart';
 import 'domain/repositories/repositories.dart';
 import 'theme/app_theme.dart';
 import 'presentation/udhar_app.dart';
+import 'features/nlp/llm_gateway.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -19,6 +20,24 @@ Future<void> main() async {
   final transactions = HiveTransactionRepository(transactionsBox);
   final workspaces = HiveWorkspaceRepository(workspacesBox);
   final expenses = HiveSharedExpenseRepository(expensesBox);
-  await SeedData.load(people: people, transactions: transactions, workspaces: workspaces, expenses: expenses);
-  runApp(MultiProvider(providers: [Provider<IPersonRepository>.value(value: people), Provider<ITransactionRepository>.value(value: transactions), Provider<IWorkspaceRepository>.value(value: workspaces), Provider<ISharedExpenseRepository>.value(value: expenses), Provider<ISettlementRepository>.value(value: HiveSettlementRepository(settlementBox))], child: MaterialApp(debugShowCheckedModeBanner: false, title: 'Udhar Book', theme: AppTheme.light, home: const UdharApp())));
+  await SeedData.load(
+      people: people,
+      transactions: transactions,
+      workspaces: workspaces,
+      expenses: expenses);
+  runApp(MultiProvider(
+      providers: [
+        Provider<IPersonRepository>.value(value: people),
+        Provider<ITransactionRepository>.value(value: transactions),
+        Provider<IWorkspaceRepository>.value(value: workspaces),
+        Provider<ISharedExpenseRepository>.value(value: expenses),
+        Provider<ISettlementRepository>.value(
+            value: HiveSettlementRepository(settlementBox)),
+        Provider<ILlmGateway>.value(value: MockLlmGateway())
+      ],
+      child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          title: 'Udhar Book',
+          theme: AppTheme.light,
+          home: const UdharApp())));
 }

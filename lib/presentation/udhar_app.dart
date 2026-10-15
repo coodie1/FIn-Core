@@ -11,6 +11,7 @@ import '../data/services/settlement_service.dart';
 import '../domain/repositories/repositories.dart';
 import '../features/nlp/rule_based_parser.dart';
 import '../features/nlp/draft_transaction.dart';
+import '../features/nlp/llm_gateway.dart';
 
 class UdharApp extends StatefulWidget {
   const UdharApp({super.key});
@@ -38,20 +39,43 @@ class _UdharAppState extends State<UdharApp> {
     super.dispose();
   }
 
-  void _onInputChanged(String text) {
+  Future<void> _onInputChanged(String text) async {
+    final parsed = text.trim().isEmpty ? null : _parser.parse(text);
     setState(() {
-      if (text.trim().isEmpty) {
+      if (parsed == null) {
         _draft = null;
         _selectedPersonName = null;
         _overrideAmount = null;
         _overrideIntent = null;
       } else {
-        _draft = _parser.parse(text);
+        _draft = parsed;
         _selectedPersonName = _draft?.personName;
         _overrideAmount = _draft?.amount;
         _overrideIntent = _draft?.intent;
       }
     });
+    if (parsed == null || parsed.confidence >= 0.6 || !mounted) return;
+    final gateway = context.read<ILlmGateway>();
+    try {
+      final workspaces = await context.read<IWorkspaceRepository>().getAll();
+      final activeId = workspaces
+          .where((workspace) => workspace.name == _activeWorkspaceName)
+          .firstOrNull
+          ?.id;
+      final suggestion =
+          await gateway.parseComplexPrompt(text, activeWorkspaceId: activeId);
+      if (!mounted || _inputController.text.trim() != text.trim()) return;
+      if (suggestion != null) {
+        setState(() {
+          _draft = suggestion;
+          _selectedPersonName = suggestion.personName;
+          _overrideAmount = suggestion.amount;
+          _overrideIntent = suggestion.intent;
+        });
+      }
+    } catch (_) {
+      // Keep the deterministic draft visible if the remote proxy is unavailable.
+    }
   }
 
   @override
