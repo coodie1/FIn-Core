@@ -30,4 +30,35 @@ void main() {
     expect(draft.missingFields, contains('What was the amount?'));
     expect(draft.isComplete, isFalse);
   });
+
+  test('parses Roman Urdu intents and people', () {
+    final gave = parser.parse('Ali ko 5000 udhar diya');
+    expect(gave.intent, NlpIntent.gaveMoney);
+    expect(gave.amount?.paisa, 500000);
+    expect(gave.personName, 'Ali');
+    final received = parser.parse('Ahmed se 8000 wapas mila');
+    expect(received.intent, NlpIntent.gotMoney);
+    expect(received.amount?.paisa, 800000);
+    expect(received.personName, 'Ahmed');
+    expect(
+        parser.parse('Kamre ka kiraya 30k').intent, NlpIntent.rentCollection);
+    expect(parser.parse('Bijli ka bill 12000 split').intent,
+        NlpIntent.sharedExpense);
+  });
+
+  test('extracts relative and explicit dates', () {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    expect(parser.parse('Gave Ali 500 yesterday').date,
+        today.subtract(const Duration(days: 1)));
+    expect(parser.parse('Received 500 parson').date,
+        today.subtract(const Duration(days: 2)));
+    expect(parser.parse('Spent 500 last week').date,
+        today.subtract(const Duration(days: 7)));
+    expect(parser.parse('Gave Ali 500 today').date, today);
+    final explicit = parser.parse('Gave Ali 500 on 15 Oct').date!;
+    expect(explicit.month, 10);
+    expect(explicit.day, 15);
+    expect(explicit.isAfter(today), isFalse);
+  });
 }

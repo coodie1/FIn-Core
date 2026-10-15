@@ -30,4 +30,5 @@ abstract interface class ISharedExpenseRepository {
 abstract interface class ISettlementRepository {
   Future<List<Settlement>> getAll();
   Future<void> save(Settlement settlement);
+  Future<void> delete(String id);
 }

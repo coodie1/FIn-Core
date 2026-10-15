@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:udhar_book/core/domain/entities.dart';
@@ -5,8 +7,15 @@ import 'package:udhar_book/core/domain/money.dart';
 import 'package:udhar_book/data/repositories/hive_repositories.dart';
 
 void main() {
-  setUp(() async => Hive.init('./test/hive_tmp'));
-  tearDown(() async => await Hive.close());
+  late Directory tempDir;
+  setUp(() async {
+    tempDir = await Directory.systemTemp.createTemp('udharbook-hive-test-');
+    Hive.init(tempDir.path);
+  });
+  tearDown(() async {
+    await Hive.close();
+    await tempDir.delete(recursive: true);
+  });
   test('person and transaction repositories support create, read, list and delete', () async {
     final pb = await Hive.openBox<String>('people');
     final tb = await Hive.openBox<String>('transactions');
