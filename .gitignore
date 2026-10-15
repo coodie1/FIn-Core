@@ -1,6 +1,9 @@
 # Miscellaneous
 *.class
 *.log
+*.err
+*.out
+.version.*
 *.pyc
 *.swp
 .DS_Store
