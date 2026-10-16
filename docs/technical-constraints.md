@@ -98,7 +98,7 @@ Flutter Web serves as the primary and most suitable available execution vehicle 
 ### 4.2 Migration Pathway to Managed PostgreSQL
 Before shared workspaces or real multi-user accounts are introduced:
 1. **Relational Schema Definition**: The domain model maps directly to normalized PostgreSQL tables with foreign keys, constraints, and audit columns (`created_at`, `updated_at`, `created_by`, `version`).
-2. **Data Export/Import Pipeline**: A built-in export mechanism generates an encrypted JSON archive of all local entities, enabling one-click import into a user's cloud account upon backend onboarding.
+2. **Data Export/Import Pipeline**: The prototype export is a versioned, unencrypted JSON backup of all local entities. Before production/cloud onboarding, add encryption in transit/at rest appropriate to the chosen account and key-management model; the current browser download must not be described as encrypted.
 3. **Backend Evaluation**: Evaluate managed PostgreSQL solutions (e.g., Supabase, Neon, AWS RDS) featuring Row-Level Security (RLS) to enforce tenant isolation at the database layer.
 
 ```mermaid
@@ -106,7 +106,7 @@ graph TD
     UI[Flutter Web Presentation Layer] --> Repo[Abstract Repository Interface]
     Repo -->|Prototype Implementation| LocalHive[Hive IndexedDB Adapter]
     Repo -->|Production Implementation| CloudAPI[PostgreSQL Client / Cloud API Adapter]
-    LocalHive -.->|Schema-Preserving Export| JSONArchive[Encrypted JSON Migration Archive]
+    LocalHive -.->|Schema-Preserving Export| JSONArchive[Versioned JSON Backup - unencrypted prototype]
     JSONArchive -.->|Cloud Ingestion| CloudAPI
 ```
 

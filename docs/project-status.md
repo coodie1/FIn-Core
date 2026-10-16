@@ -4,8 +4,8 @@
 
 | Field | Value |
 |---|---|
-| **Current Phase** | Phase 8: Code Review & Engineering Quality Audit |
-| **Current Milestone** | Phase 7 benchmark suite and current-revision Flutter Web release asset audit completed; initial-load projection misses the 3-second target |
+| **Current Phase** | Phase 9: Release Readiness Complete |
+| **Current Milestone** | Prototype foundation, Phase 8 audit, and Phase 9 documentation complete; prototype limitations and acceptance gaps are explicitly documented |
 | **Last Updated** | 2026-10-16 |
 
 ## Completed Discovery, Requirements, and Architecture
@@ -38,13 +38,21 @@ All core and extended MVP deliverables are implemented, verified, and passing qu
 - [x] Current-revision Flutter Web release build and asset/security audit completed; details and limitations are in the empirical performance report.
 - [x] Browser compatibility targets and web-sandbox constraints assessed and documented. Live Chrome throttling and cross-browser runs remain follow-up validation; the computed initial-load projection misses the documented 3-second target.
 
+## Phase 8 & 9: Code Review and Release Readiness
+
+- [x] Financial integrity, privacy, architecture boundaries, repository consistency, and backup import behavior reviewed in [code-review-and-quality-audit.md](code-review-and-quality-audit.md).
+- [x] All 28 acceptance criteria mapped to current implementation status in [release-readiness-checklist.md](release-readiness-checklist.md).
+- [x] README includes architecture, local setup, verification/build commands, and current feature walkthrough.
+- [x] Documentation corrected to state that prototype JSON backups and browser IndexedDB are unencrypted.
+- [x] Prototype foundation, implemented workflows, and release readiness documentation complete; cloud MVP and remaining product acceptance criteria remain roadmap work.
+
 ## Upcoming Phases
 
 | Phase | Description | Status |
 |---|---|---|
 | Phase 7 | Cross-Browser QA & Performance Benchmarks | Complete: measurements and compatibility assessment recorded; initial-load target miss documented |
-| Phase 8 | Code Review & Engineering Quality Audit | Next |
-| Phase 9 | Release Readiness & Target Staging | Pending |
+| Phase 8 | Code Review & Engineering Quality Audit | Complete |
+| Phase 9 | Release Readiness & Target Staging | Documentation complete; hosted browser smoke test and product-owner acceptance remain deployment gates |
 
 ## Technical Decisions & Verified Invariants
 
