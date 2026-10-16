@@ -4,8 +4,8 @@
 
 | Field | Value |
 |---|---|
-| **Current Phase** | Phase 6: AI/NLP Quality Validation & LLM Gateway Interface |
-| **Current Milestone** | 55-expression NLP corpus, strict proxy gateway draft contract, and low-confidence UI fallback verified |
+| **Current Phase** | Phase 8: Code Review & Engineering Quality Audit |
+| **Current Milestone** | Phase 7 benchmark suite and current-revision Flutter Web release asset audit completed; initial-load projection misses the 3-second target |
 | **Last Updated** | 2026-10-16 |
 
 ## Completed Discovery, Requirements, and Architecture
@@ -29,15 +29,21 @@ All core and extended MVP deliverables are implemented, verified, and passing qu
 - [x] **Manual Shared-Expense Split Entry**: Interactive split dialog with participant selection and live Largest Remainder Method calculation.
 - [x] **Responsive Presentation Layer**: Desktop sidebar and mobile navigation bar, overview metrics ("You will get", "You will give"), people ledger, shared expenses, and workspace switcher.
 - [x] **Git Clean Status**: Diagnostic log files ignored via `.gitignore`; clean commit history.
-- [x] **Automated Test Suite**: 14/14 unit and integration tests passing cleanly (`flutter test`).
-- [x] **Static Code Analysis**: All static analysis issues resolved (`flutter analyze`: 0 issues found).
+- [x] **Automated Test Suite**: 25/25 unit, integration, and performance benchmark tests passing (`flutter.bat test`).
+- [x] **Static Code Analysis**: All static analysis issues resolved (`flutter.bat analyze`: 0 issues found).
+
+## Phase 7: Empirical Performance & Web Release Verification
+
+- [x] Local computation benchmarks for 5,000 transactions, 100 NLP parses, 50-way allocation, and 1,000 entity JSON round-trips; results are recorded in [empirical-performance-report.md](empirical-performance-report.md).
+- [x] Current-revision Flutter Web release build and asset/security audit completed; details and limitations are in the empirical performance report.
+- [x] Browser compatibility targets and web-sandbox constraints assessed and documented. Live Chrome throttling and cross-browser runs remain follow-up validation; the computed initial-load projection misses the documented 3-second target.
 
 ## Upcoming Phases
 
 | Phase | Description | Status |
 |---|---|---|
-| Phase 7 | Cross-Browser QA & Performance Benchmarks | Next |
-| Phase 8 | Code Review & Engineering Quality Audit | Pending |
+| Phase 7 | Cross-Browser QA & Performance Benchmarks | Complete: measurements and compatibility assessment recorded; initial-load target miss documented |
+| Phase 8 | Code Review & Engineering Quality Audit | Next |
 | Phase 9 | Release Readiness & Target Staging | Pending |
 
 ## Technical Decisions & Verified Invariants
