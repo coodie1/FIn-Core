@@ -305,26 +305,29 @@ class _UdharAppState extends State<UdharApp> {
     final isSelected = _selectedNav == index;
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
-      child: ListTile(
-        dense: true,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-        selected: isSelected,
-        selectedTileColor: const Color(0xFFEAF4EF),
-        leading: Icon(
-          icon,
-          size: 19,
-          color: isSelected ? const Color(0xFF18765E) : const Color(0xFF788780),
-        ),
-        title: Text(
-          text,
-          style: TextStyle(
-            fontSize: 13,
-            fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-            color:
-                isSelected ? const Color(0xFF18765E) : const Color(0xFF33413E),
+      child: Material(
+        color: Colors.transparent,
+        child: ListTile(
+          dense: true,
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          selected: isSelected,
+          selectedTileColor: const Color(0xFFEAF4EF),
+          leading: Icon(
+            icon,
+            size: 19,
+            color: isSelected ? const Color(0xFF18765E) : const Color(0xFF788780),
           ),
+          title: Text(
+            text,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+              color:
+                  isSelected ? const Color(0xFF18765E) : const Color(0xFF33413E),
+            ),
+          ),
+          onTap: () => setState(() => _selectedNav = index),
         ),
-        onTap: () => setState(() => _selectedNav = index),
       ),
     );
   }
