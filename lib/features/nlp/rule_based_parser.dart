@@ -1,7 +1,6 @@
-// ignore_for_file: curly_braces_in_flow_control_structures
-
 import '../../core/domain/money.dart';
 import 'draft_transaction.dart';
+import 'multi_payer_split.dart';
 
 class RuleBasedParser {
   static final _amountPattern = RegExp(
@@ -10,6 +9,31 @@ class RuleBasedParser {
   DraftTransaction parse(String input) {
     final text = input.trim();
     final lower = text.toLowerCase();
+
+    final multiSplit = _tryParseMultiPayerSplit(text, lower);
+    if (multiSplit != null) {
+      final missing = <String>[];
+      if (multiSplit.participantCount == null) {
+        missing.add('How many people shared the ${multiSplit.title.toLowerCase()}?');
+      }
+      if (multiSplit.remainingUnaccounted.paisa > 0) {
+        missing.add(
+            'Rs ${multiSplit.remainingUnaccounted.rupees} is remaining on the Rs ${multiSplit.totalAmount.rupees} bill. Who covered it?');
+      }
+      final date = _extractDate(lower, DateTime.now());
+      return DraftTransaction(
+        rawText: text,
+        intent: NlpIntent.sharedExpense,
+        amount: multiSplit.totalAmount,
+        description: multiSplit.title,
+        workspaceHint: 'Flatmates',
+        date: date,
+        missingFields: missing,
+        confidence: 0.95,
+        multiPayerSplit: multiSplit,
+      );
+    }
+
     var intent = NlpIntent.ambiguous;
     if (RegExp(r'\b(split|shared|divide|bill split)\b').hasMatch(lower) ||
         lower.contains('bijli ka bill') ||
@@ -296,5 +320,111 @@ class RuleBasedParser {
         RegExp(r'^(i\s+)?(gave|got|received|paid|spent)\s+',
             caseSensitive: false),
         '');
+  }
+
+  MultiPayerSplit? _tryParseMultiPayerSplit(String text, String lower) {
+    // Check if sentence indicates a multi-party contribution or shared bill query
+    final hasSelfPaid = RegExp(r'\b(?:i|main)\s+(?:gave|paid|diye|contributed)\b').hasMatch(lower);
+    final hasOtherPaid = RegExp(r'\b[a-zA-Z]+\s+(?:gave|paid|diye|contributed)\b').hasMatch(lower);
+    final hasSplitQuery = RegExp(r'\b(?:dinner|lunch|bill|food|dawat|kharcha)\b').hasMatch(lower) &&
+        (hasSelfPaid || hasOtherPaid);
+
+    if (!hasSplitQuery && !(hasSelfPaid && hasOtherPaid)) {
+      return null;
+    }
+
+    // 1. Extract total amount
+    Money? totalAmount;
+    String title = 'Dinner';
+
+    final totalMatch = RegExp(
+      r'\b(dinner|lunch|food|meal|bill|dawat|kharcha|total)\s+(?:for|of|amounting to|was|ka|pe|is)?\s*(?:rs\.?|pkr)?\s*(-?\d[\d,]*(?:\.\d+)?\s*(?:k|thousand|hazar|hazaar|lakh|lac|crore|cr)?)\s*(?:rs\.?|pkr)?\b',
+      caseSensitive: false,
+    ).firstMatch(text);
+
+    if (totalMatch != null) {
+      final rawWord = totalMatch.group(1)!;
+      title = rawWord[0].toUpperCase() + rawWord.substring(1).toLowerCase();
+      try {
+        totalAmount = _parseAmount(totalMatch.group(2)!);
+      } catch (_) {}
+    }
+
+    // Fallback search for total
+    if (totalAmount == null) {
+      final reverseTotalMatch = RegExp(
+        r'(?:rs\.?|pkr)?\s*(-?\d[\d,]*(?:\.\d+)?\s*(?:k|thousand|hazar|hazaar|lakh|lac|crore|cr)?)\s*(?:rs\.?|pkr)?\s+(?:for\s+)?(dinner|lunch|food|meal|bill|dawat|kharcha|total)\b',
+        caseSensitive: false,
+      ).firstMatch(text);
+      if (reverseTotalMatch != null) {
+        final rawWord = reverseTotalMatch.group(2)!;
+        title = rawWord[0].toUpperCase() + rawWord.substring(1).toLowerCase();
+        try {
+          totalAmount = _parseAmount(reverseTotalMatch.group(1)!);
+        } catch (_) {}
+      }
+    }
+
+    if (totalAmount == null) {
+      return null;
+    }
+
+    // 2. Extract contributions
+    final contributions = <String, Money>{};
+
+    // Extract self contribution
+    final selfMatch = RegExp(
+      r'\b(?:i|main)\s+(?:gave|paid|contributed|ne\s+diye?|diye?)\s*(?:rs\.?|pkr)?\s*(-?\d[\d,]*(?:\.\d+)?\s*(?:k|thousand|hazar|hazaar|lakh|lac|crore|cr)?)\s*(?:rs\.?|pkr)?\b',
+      caseSensitive: false,
+    ).firstMatch(text);
+
+    if (selfMatch != null) {
+      try {
+        final amt = _parseAmount(selfMatch.group(1)!);
+        contributions['You'] = amt;
+      } catch (_) {}
+    }
+
+    // Extract other people's contributions
+    final payerMatches = RegExp(
+      r'\b([A-Za-z]+)\s+(?:gave|paid|contributed|ne\s+diye?|diye?)\s*(?:rs\.?|pkr)?\s*(-?\d[\d,]*(?:\.\d+)?\s*(?:k|thousand|hazar|hazaar|lakh|lac|crore|cr)?)\s*(?:rs\.?|pkr)?\b',
+      caseSensitive: false,
+    ).allMatches(text);
+
+    final stopNames = {'i', 'we', 'main', 'who', 'everyone', 'each', 'he', 'she', 'they', 'rs', 'pkr', 'for', 'and'};
+    for (final pm in payerMatches) {
+      final nameRaw = pm.group(1)!.trim();
+      if (stopNames.contains(nameRaw.toLowerCase())) continue;
+      final name = nameRaw[0].toUpperCase() + nameRaw.substring(1).toLowerCase();
+      try {
+        final amt = _parseAmount(pm.group(2)!);
+        contributions[name] = amt;
+      } catch (_) {}
+    }
+
+    // If no contributions were extracted, this is not a multi-payer split
+    if (contributions.isEmpty) return null;
+
+    // 3. Extract participant count if specified
+    int? participantCount;
+    final countMatch = RegExp(
+      r'\b(?:among|between|in|divided by|for)\s+(\d+)\s*(?:people|persons|friends|log|dost)\b',
+      caseSensitive: false,
+    ).firstMatch(text) ?? RegExp(
+      r'\b(\d+)\s+(?:people|persons|friends|log|dost)\b',
+      caseSensitive: false,
+    ).firstMatch(text);
+
+    if (countMatch != null) {
+      participantCount = int.tryParse(countMatch.group(1)!);
+    }
+
+    return MultiPayerSplit(
+      totalAmount: totalAmount,
+      contributions: contributions,
+      participantCount: participantCount,
+      participantNames: contributions.keys.toList(),
+      title: title,
+    );
   }
 }

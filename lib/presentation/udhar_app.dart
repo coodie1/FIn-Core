@@ -12,6 +12,7 @@ import '../domain/repositories/repositories.dart';
 import '../features/nlp/rule_based_parser.dart';
 import '../features/nlp/draft_transaction.dart';
 import '../features/nlp/llm_gateway.dart';
+import '../features/nlp/multi_payer_split.dart';
 
 class UdharApp extends StatefulWidget {
   const UdharApp({super.key});
@@ -841,6 +842,9 @@ class _UdharAppState extends State<UdharApp> {
   Widget _buildInteractiveDraftCard(
       BuildContext context, List<Person> people, List<Workspace> workspaces) {
     final d = _draft!;
+    if (d.multiPayerSplit != null) {
+      return _buildMultiPayerSplitCard(context, d, people, workspaces);
+    }
     final effectiveAmount = _overrideAmount ?? d.amount;
     final effectivePersonName = _selectedPersonName ?? d.personName;
     final effectiveIntent = _overrideIntent ?? d.intent;
@@ -1089,6 +1093,539 @@ class _UdharAppState extends State<UdharApp> {
         ],
       ),
     );
+  }
+
+  Widget _buildMultiPayerSplitCard(
+    BuildContext context,
+    DraftTransaction draft,
+    List<Person> people,
+    List<Workspace> workspaces,
+  ) {
+    final split = draft.multiPayerSplit!;
+    final result = split.calculateSettlement();
+    final remainingGap = split.remainingUnaccounted;
+
+    return Container(
+      padding: const EdgeInsets.all(18),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: const Color(0xFFDFE7E2)),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF18765E).withValues(alpha: 0.06),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header
+          Row(
+            children: [
+              Container(
+                width: 32,
+                height: 32,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEAF5EE),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Icon(Icons.calculate_outlined,
+                    color: Color(0xFF18765E), size: 18),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Shared ${split.title} Breakdown',
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w800, fontSize: 14),
+                    ),
+                    Text(
+                      'Total bill: ${split.totalAmount.formatted}',
+                      style: const TextStyle(
+                          fontSize: 11, color: Color(0xFF7A8D83)),
+                    ),
+                  ],
+                ),
+              ),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEAF5EE),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Text(
+                  split.totalAmount.formatted,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF18765E),
+                      fontSize: 13),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Contributions Summary
+          Container(
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF7FAF8),
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: const Color(0xFFE5EDE8)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Recorded Contributions:',
+                    style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        color: Color(0xFF7A8D83))),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 6,
+                  children: split.contributions.entries.map((e) {
+                    final isUser = e.key == 'You';
+                    return Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircleAvatar(
+                          radius: 9,
+                          backgroundColor: isUser
+                              ? const Color(0xFF18765E)
+                              : const Color(0xFFE5EEE8),
+                          child: Text(
+                            isUser ? 'Y' : e.key[0].toUpperCase(),
+                            style: TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w800,
+                              color: isUser
+                                  ? Colors.white
+                                  : const Color(0xFF18765E),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          '${e.key}: ${e.value.formatted}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight:
+                                isUser ? FontWeight.w800 : FontWeight.w600,
+                            color: isUser
+                                ? const Color(0xFF18765E)
+                                : const Color(0xFF33413E),
+                          ),
+                        ),
+                      ],
+                    );
+                  }).toList(),
+                ),
+                if (remainingGap.paisa > 0) ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      const Icon(Icons.warning_amber_rounded,
+                          size: 14, color: Color(0xFFB5702A)),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Unaccounted gap: ${remainingGap.formatted} (Total paid: ${split.totalPaid.formatted} of ${split.totalAmount.formatted})',
+                        style: const TextStyle(
+                            fontSize: 11,
+                            color: Color(0xFFB5702A),
+                            fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // Clarification 1: Participant Count
+          Row(
+            children: [
+              const Text('Number of people sharing: ',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+              const Spacer(),
+              if (split.participantCount == null)
+                const Text('Required to calculate',
+                    style: TextStyle(
+                        fontSize: 10,
+                        color: Color(0xFFB5702A),
+                        fontWeight: FontWeight.w600)),
+            ],
+          ),
+          const SizedBox(height: 6),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: [2, 3, 4, 5, 6].map((count) {
+                final isSelected = split.participantCount == count;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: ChoiceChip(
+                    label: Text('$count People',
+                        style: const TextStyle(fontSize: 12)),
+                    selected: isSelected,
+                    selectedColor: const Color(0xFFD6EDE0),
+                    onSelected: (val) {
+                      final updated = split.copyWith(
+                          participantCount: val ? count : null);
+                      _updateMultiSplit(draft, updated);
+                    },
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+
+          // Clarification 2: If there is an unaccounted gap, show quick assign chips
+          if (remainingGap.paisa > 0) ...[
+            const SizedBox(height: 12),
+            Text(
+              'Who covered the remaining ${remainingGap.formatted}?',
+              style:
+                  const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ActionChip(
+                  label: Text('You (+${remainingGap.formatted})',
+                      style: const TextStyle(fontSize: 11)),
+                  onPressed: () {
+                    final curr =
+                        split.contributions['You'] ?? Money.fromPaisa(0);
+                    final updatedContr =
+                        Map<String, Money>.from(split.contributions);
+                    updatedContr['You'] = curr + remainingGap;
+                    _updateMultiSplit(
+                        draft, split.copyWith(contributions: updatedContr));
+                  },
+                ),
+                ...split.contributions.keys
+                    .where((k) => k != 'You')
+                    .map((name) {
+                  return ActionChip(
+                    label: Text('$name (+${remainingGap.formatted})',
+                        style: const TextStyle(fontSize: 11)),
+                    onPressed: () {
+                      final curr =
+                          split.contributions[name] ?? Money.fromPaisa(0);
+                      final updatedContr =
+                          Map<String, Money>.from(split.contributions);
+                      updatedContr[name] = curr + remainingGap;
+                      _updateMultiSplit(
+                          draft, split.copyWith(contributions: updatedContr));
+                    },
+                  );
+                }),
+                if (split.participantCount != null &&
+                    split.participantCount! > split.contributions.length)
+                  ActionChip(
+                    label: Text('3rd Person (+${remainingGap.formatted})',
+                        style: const TextStyle(fontSize: 11)),
+                    onPressed: () {
+                      final updatedContr =
+                          Map<String, Money>.from(split.contributions);
+                      updatedContr['Person 3'] = remainingGap;
+                      _updateMultiSplit(
+                          draft, split.copyWith(contributions: updatedContr));
+                    },
+                  ),
+              ],
+            ),
+          ],
+
+          // Calculation & Settlement Answer Section
+          if (result != null) ...[
+            const Divider(height: 24),
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: result.userIsOwed
+                    ? const Color(0xFFEAF5EE)
+                    : const Color(0xFFFFF6ED),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: result.userIsOwed
+                      ? const Color(0xFFC5E5D3)
+                      : const Color(0xFFF3DEC8),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Icon(
+                        result.userIsOwed
+                            ? Icons.check_circle_rounded
+                            : Icons.info_outline_rounded,
+                        color: result.userIsOwed
+                            ? const Color(0xFF18765E)
+                            : const Color(0xFFB5702A),
+                        size: 20,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          result.userIsOwed
+                              ? 'You overpaid: You need to pay Rs 0.00 and will get back ${result.userAbsoluteBalance.formatted}!'
+                              : 'You need to pay: ${result.userAbsoluteBalance.formatted}',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w800,
+                            color: result.userIsOwed
+                                ? const Color(0xFF18765E)
+                                : const Color(0xFFB5702A),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  const Text('Settlement instructions:',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF5E6D66))),
+                  const SizedBox(height: 6),
+                  if (result.transferInstructions.isEmpty)
+                    const Text('Everyone is fully settled.',
+                        style: TextStyle(fontSize: 12))
+                  else
+                    ...result.transferInstructions.map((transfer) {
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 4),
+                        child: Row(
+                          children: [
+                            const Icon(Icons.arrow_forward_rounded,
+                                size: 14, color: Color(0xFF18765E)),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                transfer,
+                                style: const TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: Color(0xFF223832)),
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            // Participant Breakdown
+            const Text('Participant breakdown:',
+                style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF7A8D83))),
+            const SizedBox(height: 6),
+            ...result.participants.map((p) {
+              final isPositive = p.netBalance.paisa > 0;
+              final isZero = p.netBalance.paisa == 0;
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Row(
+                  children: [
+                    Text(
+                      p.isSelf ? 'You' : p.name,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight:
+                            p.isSelf ? FontWeight.w800 : FontWeight.w600,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '(Paid: ${p.amountPaid.formatted} • Share: ${p.fairShare.formatted})',
+                      style: const TextStyle(
+                          fontSize: 11, color: Color(0xFF7A8D83)),
+                    ),
+                    const Spacer(),
+                    Text(
+                      isZero
+                          ? 'Settled (Rs 0)'
+                          : '${isPositive ? "+ gets back " : "− owes "}${p.absoluteDifference.formatted}',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: isZero
+                            ? const Color(0xFF7A8D83)
+                            : isPositive
+                                ? const Color(0xFF18765E)
+                                : const Color(0xFFB5702A),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ],
+
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              TextButton(
+                onPressed: () {
+                  setState(() {
+                    _draft = null;
+                    _inputController.clear();
+                  });
+                },
+                child: const Text('Cancel'),
+              ),
+              const Spacer(),
+              FilledButton.icon(
+                icon: const Icon(Icons.check, size: 16),
+                label: Text(_saving ? 'Saving…' : 'Save Shared Bill & Debts'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF18765E),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12)),
+                ),
+                onPressed: result != null && !_saving
+                    ? () => _saveMultiPayerSplit(
+                        result, split, people, workspaces)
+                    : null,
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _updateMultiSplit(DraftTransaction draft, MultiPayerSplit updated) {
+    final missing = <String>[];
+    if (updated.participantCount == null) {
+      missing.add(
+          'How many people shared the ${updated.title.toLowerCase()}?');
+    }
+    if (updated.remainingUnaccounted.paisa > 0) {
+      missing.add(
+          'Rs ${updated.remainingUnaccounted.rupees} is remaining on the Rs ${updated.totalAmount.rupees} bill. Who covered it?');
+    }
+    setState(() {
+      _draft = DraftTransaction(
+        rawText: draft.rawText,
+        intent: draft.intent,
+        amount: updated.totalAmount,
+        description: updated.title,
+        workspaceHint: draft.workspaceHint,
+        date: draft.date,
+        missingFields: missing,
+        confidence: draft.confidence,
+        multiPayerSplit: updated,
+      );
+    });
+  }
+
+  Future<void> _saveMultiPayerSplit(
+    MultiPayerSplitResult result,
+    MultiPayerSplit split,
+    List<Person> people,
+    List<Workspace> workspaces,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final pRepo = context.read<IPersonRepository>();
+    final tRepo = context.read<ITransactionRepository>();
+    final expRepo = context.read<ISharedExpenseRepository>();
+
+    final ws = workspaces
+            .where((w) => w.type == WorkspaceType.household)
+            .firstOrNull ??
+        workspaces.where((w) => w.name == _activeWorkspaceName).firstOrNull ??
+        workspaces.firstOrNull;
+
+    setState(() => _saving = true);
+    try {
+      // 1. Create or resolve contacts for other participants
+      final participantMap = <String, Person>{};
+      for (final p in result.participants.where((x) => !x.isSelf)) {
+        var existing = people
+            .where((e) => e.name.toLowerCase() == p.name.toLowerCase())
+            .firstOrNull;
+        if (existing == null) {
+          existing = Person(name: p.name);
+          await pRepo.save(existing);
+        }
+        participantMap[p.name] = existing;
+      }
+
+      // 2. Save SharedExpense record
+      final participants = result.participants.map((p) {
+        final personId = p.isSelf
+            ? 'self-user'
+            : (participantMap[p.name]?.id ?? 'unknown');
+        return ExpenseParticipant(
+          personId: personId,
+          assignedShare: p.fairShare,
+          actualContribution: p.amountPaid,
+        );
+      }).toList();
+
+      final sharedExp = SharedExpense(
+        workspaceId: ws?.id,
+        description: split.title,
+        totalAmount: split.totalAmount,
+        splitMethod: SplitMethod.equal,
+        participants: participants,
+      );
+      await expRepo.save(sharedExp);
+
+      // 3. For any debtor owing You, record a debtGiven LedgerTransaction
+      for (final p in result.participants.where((x) => !x.isSelf && x.owes)) {
+        final person = participantMap[p.name]!;
+        final tx = LedgerTransaction(
+          workspaceId: ws?.id,
+          type: TransactionType.debtGiven,
+          description: '${split.title} share (paid ${p.amountPaid.formatted})',
+          amount: p.absoluteDifference,
+          parties: [
+            TransactionParty(
+              personId: person.id,
+              role: PartyRole.recipient,
+            ),
+          ],
+        );
+        await tRepo.save(tx);
+      }
+
+      if (mounted) {
+        setState(() {
+          _draft = null;
+          _inputController.clear();
+        });
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              'Shared ${split.title} saved. Debts recorded for ${result.participants.where((x) => !x.isSelf && x.owes).map((x) => x.name).join(", ")}.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   Future<void> _saveDraftTransaction(

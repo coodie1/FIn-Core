@@ -1,5 +1,6 @@
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
+import 'multi_payer_split.dart';
 
 enum NlpIntent {
   gaveMoney,
@@ -21,7 +22,8 @@ class DraftTransaction {
       this.workspaceHint,
       this.date,
       this.missingFields = const [],
-      this.confidence = 0.5});
+      this.confidence = 0.5,
+      this.multiPayerSplit});
   final String rawText;
   final NlpIntent intent;
   final Money? amount;
@@ -29,12 +31,20 @@ class DraftTransaction {
   final DateTime? date;
   final List<String> missingFields;
   final double confidence;
-  bool get isComplete =>
-      missingFields.isEmpty &&
-      amount != null &&
-      (intent == NlpIntent.sharedExpense ||
-          personName != null ||
-          intent == NlpIntent.expense);
+  final MultiPayerSplit? multiPayerSplit;
+
+  bool get isComplete {
+    if (multiPayerSplit != null) {
+      return multiPayerSplit!.participantCount != null &&
+          missingFields.isEmpty;
+    }
+    return missingFields.isEmpty &&
+        amount != null &&
+        (intent == NlpIntent.sharedExpense ||
+            personName != null ||
+            intent == NlpIntent.expense);
+  }
+
   TransactionType get transactionType => switch (intent) {
         NlpIntent.gaveMoney || NlpIntent.debtOwed => TransactionType.debtGiven,
         NlpIntent.gotMoney => TransactionType.repaymentReceived,
