@@ -1,8 +1,10 @@
 // ignore_for_file: curly_braces_in_flow_control_structures
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:intl/intl.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../core/domain/entities.dart';
 import '../core/domain/money.dart';
 import '../data/seed_data.dart';
@@ -13,6 +15,7 @@ import '../features/nlp/rule_based_parser.dart';
 import '../features/nlp/draft_transaction.dart';
 import '../features/nlp/llm_gateway.dart';
 import '../features/nlp/multi_payer_split.dart';
+import '../features/reminders/reminder_service.dart';
 
 class UdharApp extends StatefulWidget {
   const UdharApp({super.key});
@@ -979,25 +982,57 @@ class _UdharAppState extends State<UdharApp> {
                 child: SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
                   child: Row(
-                    children:
-                        [500, 1000, 2500, 5000, 10000, 25000].map((rupees) {
-                      final selected = effectiveAmount?.rupees == rupees;
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: ChoiceChip(
-                          label: Text('Rs $rupees',
-                              style: const TextStyle(fontSize: 11)),
-                          selected: selected,
-                          selectedColor: const Color(0xFFD6EDE0),
-                          onSelected: (val) {
-                            setState(() {
-                              _overrideAmount =
-                                  val ? Money.fromRupees(rupees) : null;
-                            });
-                          },
+                    children: [
+                      ...[500, 1000, 2500, 5000, 10000, 25000].map((rupees) {
+                        final selected = effectiveAmount?.rupees == rupees;
+                        return Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text('Rs $rupees',
+                                style: const TextStyle(fontSize: 11)),
+                            selected: selected,
+                            selectedColor: const Color(0xFFD6EDE0),
+                            onSelected: (val) {
+                              setState(() {
+                                _overrideAmount =
+                                    val ? Money.fromRupees(rupees) : null;
+                              });
+                            },
+                          ),
+                        );
+                      }),
+                      if (effectiveAmount != null &&
+                          ![500, 1000, 2500, 5000, 10000, 25000]
+                              .contains(effectiveAmount.rupees))
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ChoiceChip(
+                            label: Text(effectiveAmount.formatted,
+                                style: const TextStyle(fontSize: 11)),
+                            selected: true,
+                            selectedColor: const Color(0xFFD6EDE0),
+                            onSelected: (_) {},
+                          ),
                         ),
-                      );
-                    }).toList(),
+                      ActionChip(
+                        avatar: const Icon(Icons.add, size: 14),
+                        label: const Text('Custom...',
+                            style: TextStyle(fontSize: 11)),
+                        onPressed: () async {
+                          final rupees = await _promptNumber(
+                            context,
+                            'Enter amount in Rupees',
+                            min: 1,
+                            prefix: 'Rs ',
+                          );
+                          if (rupees != null && rupees > 0) {
+                            setState(() {
+                              _overrideAmount = Money.fromRupees(rupees);
+                            });
+                          }
+                        },
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -1269,23 +1304,55 @@ class _UdharAppState extends State<UdharApp> {
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
-              children: [2, 3, 4, 5, 6].map((count) {
-                final isSelected = split.participantCount == count;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: ChoiceChip(
-                    label: Text('$count People',
-                        style: const TextStyle(fontSize: 12)),
-                    selected: isSelected,
-                    selectedColor: const Color(0xFFD6EDE0),
-                    onSelected: (val) {
-                      final updated = split.copyWith(
-                          participantCount: val ? count : null);
-                      _updateMultiSplit(draft, updated);
-                    },
+              children: [
+                ...[2, 3, 4, 5, 6].map((count) {
+                  final isSelected = split.participantCount == count;
+                  return Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text('$count People',
+                          style: const TextStyle(fontSize: 12)),
+                      selected: isSelected,
+                      selectedColor: const Color(0xFFD6EDE0),
+                      onSelected: (val) {
+                        final updated = split.copyWith(
+                            participantCount: val ? count : null);
+                        _updateMultiSplit(draft, updated);
+                      },
+                    ),
+                  );
+                }),
+                if (split.participantCount != null &&
+                    split.participantCount! > 6)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: ChoiceChip(
+                      label: Text('${split.participantCount} People',
+                          style: const TextStyle(fontSize: 12)),
+                      selected: true,
+                      selectedColor: const Color(0xFFD6EDE0),
+                      onSelected: (_) {},
+                    ),
                   ),
-                );
-              }).toList(),
+                ActionChip(
+                  avatar: const Icon(Icons.add, size: 14),
+                  label:
+                      const Text('Custom...', style: TextStyle(fontSize: 12)),
+                  onPressed: () async {
+                    final custom = await _promptNumber(
+                      context,
+                      'Number of people sharing',
+                      min: 2,
+                      hintText: 'e.g. 7, 8, 12',
+                    );
+                    if (custom != null && custom >= 2) {
+                      final updated =
+                          split.copyWith(participantCount: custom);
+                      _updateMultiSplit(draft, updated);
+                    }
+                  },
+                ),
+              ],
             ),
           ),
 
@@ -1345,6 +1412,30 @@ class _UdharAppState extends State<UdharApp> {
                           draft, split.copyWith(contributions: updatedContr));
                     },
                   ),
+                ActionChip(
+                  avatar: const Icon(Icons.person_add_alt_1, size: 14),
+                  label: const Text('+ Other / Custom',
+                      style: TextStyle(fontSize: 11)),
+                  onPressed: () async {
+                    final custom = await _showCustomContributorDialog(
+                      context,
+                      remainingGap: remainingGap,
+                    );
+                    if (custom != null &&
+                        custom.name.isNotEmpty &&
+                        custom.amount.paisa > 0) {
+                      final updatedContr =
+                          Map<String, Money>.from(split.contributions);
+                      final curr =
+                          updatedContr[custom.name] ?? Money.fromPaisa(0);
+                      updatedContr[custom.name] = curr + custom.amount;
+                      _updateMultiSplit(
+                        draft,
+                        split.copyWith(contributions: updatedContr),
+                      );
+                    }
+                  },
+                ),
               ],
             ),
           ],
@@ -1408,8 +1499,15 @@ class _UdharAppState extends State<UdharApp> {
                         style: TextStyle(fontSize: 12))
                   else
                     ...result.transferInstructions.map((transfer) {
+                      final debtor = result.participants
+                          .where((p) =>
+                              !p.isSelf &&
+                              p.owes &&
+                              transfer.contains(p.name) &&
+                              transfer.contains('to You'))
+                          .firstOrNull;
                       return Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
+                        padding: const EdgeInsets.only(bottom: 6),
                         child: Row(
                           children: [
                             const Icon(Icons.arrow_forward_rounded,
@@ -1424,6 +1522,49 @@ class _UdharAppState extends State<UdharApp> {
                                     color: Color(0xFF223832)),
                               ),
                             ),
+                            if (debtor != null)
+                              InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () {
+                                  final matched = people
+                                      .where((x) =>
+                                          x.name.toLowerCase() ==
+                                          debtor.name.toLowerCase())
+                                      .firstOrNull;
+                                  _showReminderDialog(
+                                    context,
+                                    recipientName: debtor.name,
+                                    amount: debtor.absoluteDifference,
+                                    reason: '${split.title} share',
+                                    phoneNumber: matched?.phone,
+                                  );
+                                },
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFEAF5EE),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                        color: const Color(0xFFC5E5D3)),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.chat_bubble_outline_rounded,
+                                          size: 12, color: Color(0xFF25D366)),
+                                      SizedBox(width: 4),
+                                      Text(
+                                        'Remind',
+                                        style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w700,
+                                            color: Color(0xFF18765E)),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
                           ],
                         ),
                       );
@@ -1811,6 +1952,23 @@ class _UdharAppState extends State<UdharApp> {
                               icon: const Icon(Icons.check_circle_outline,
                                   size: 14),
                               label: const Text('Settle up'),
+                            ),
+                          ],
+                          if (netPaisa > 0) ...[
+                            OutlinedButton.icon(
+                              onPressed: () => _showReminderDialog(
+                                context,
+                                recipientName: p.name,
+                                amount: Money.fromPaisa(netPaisa),
+                                phoneNumber: p.phone,
+                              ),
+                              icon: const Icon(Icons.chat_bubble_outline_rounded,
+                                  size: 14, color: Color(0xFF25D366)),
+                              label: const Text('Send Reminder'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: const Color(0xFF18765E),
+                              ),
                             ),
                           ],
                         ],
@@ -2631,6 +2789,292 @@ class _UdharAppState extends State<UdharApp> {
             child: const Text('Continue'),
           ),
         ],
+      ),
+    );
+  }
+
+  Future<int?> _promptNumber(
+    BuildContext context,
+    String title, {
+    int min = 1,
+    String? hintText,
+    String prefix = '',
+  }) {
+    final ctrl = TextEditingController();
+    String? errorText;
+
+    return showDialog<int>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: Text(title),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            keyboardType: TextInputType.number,
+            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+            decoration: InputDecoration(
+              prefixText: prefix.isNotEmpty ? prefix : null,
+              hintText: hintText ?? 'Enter a number',
+              errorText: errorText,
+            ),
+            onSubmitted: (val) {
+              final parsed = int.tryParse(val.trim());
+              if (parsed == null || parsed < min) {
+                setDialogState(() => errorText = 'Minimum value is $min');
+              } else {
+                Navigator.pop(ctx, parsed);
+              }
+            },
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final parsed = int.tryParse(ctrl.text.trim());
+                if (parsed == null || parsed < min) {
+                  setDialogState(() => errorText = 'Minimum value is $min');
+                } else {
+                  Navigator.pop(ctx, parsed);
+                }
+              },
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF18765E),
+              ),
+              child: const Text('Confirm'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<({String name, Money amount})?> _showCustomContributorDialog(
+    BuildContext context, {
+    required Money remainingGap,
+  }) {
+    final nameCtrl = TextEditingController();
+    final amtCtrl = TextEditingController(text: remainingGap.rupees.toString());
+    String? errorText;
+
+    return showDialog<({String name, Money amount})>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('Add Contributor'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              TextField(
+                controller: nameCtrl,
+                autofocus: true,
+                decoration: const InputDecoration(
+                  labelText: 'Person Name',
+                  hintText: 'e.g. Bilal, Usman',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: amtCtrl,
+                keyboardType: TextInputType.number,
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                decoration: InputDecoration(
+                  labelText: 'Amount Contributed',
+                  prefixText: 'Rs ',
+                  errorText: errorText,
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                final name = nameCtrl.text.trim();
+                final rupees = int.tryParse(amtCtrl.text.trim()) ?? 0;
+                if (name.isEmpty) {
+                  setDialogState(() => errorText = 'Name cannot be empty');
+                  return;
+                }
+                if (rupees <= 0) {
+                  setDialogState(
+                      () => errorText = 'Amount must be greater than 0');
+                  return;
+                }
+                Navigator.pop(
+                    ctx, (name: name, amount: Money.fromRupees(rupees)));
+              },
+              style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF18765E),
+              ),
+              child: const Text('Add Contribution'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showReminderDialog(
+    BuildContext context, {
+    required String recipientName,
+    required Money amount,
+    String? reason,
+    String? phoneNumber,
+  }) {
+    const reminderService = ReminderService();
+    var language = ReminderLanguage.english;
+    final messageCtrl = TextEditingController(
+      text: reminderService.generateMessage(
+        recipientName: recipientName,
+        amount: amount,
+        reason: reason,
+        language: language,
+      ),
+    );
+
+    return showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          void updateLang(ReminderLanguage newLang) {
+            setDialogState(() {
+              language = newLang;
+              messageCtrl.text = reminderService.generateMessage(
+                recipientName: recipientName,
+                amount: amount,
+                reason: reason,
+                language: language,
+              );
+            });
+          }
+
+          return AlertDialog(
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEAF5EE),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(Icons.share_rounded,
+                      color: Color(0xFF18765E), size: 18),
+                ),
+                const SizedBox(width: 10),
+                Text('Remind $recipientName',
+                    style: const TextStyle(
+                        fontSize: 16, fontWeight: FontWeight.w800)),
+              ],
+            ),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Text('Language: ',
+                          style: TextStyle(
+                              fontSize: 12, fontWeight: FontWeight.w700)),
+                      const Spacer(),
+                      SegmentedButton<ReminderLanguage>(
+                        segments: const [
+                          ButtonSegment(
+                            value: ReminderLanguage.english,
+                            label: Text('English',
+                                style: TextStyle(fontSize: 11)),
+                          ),
+                          ButtonSegment(
+                            value: ReminderLanguage.romanUrdu,
+                            label: Text('Roman Urdu',
+                                style: TextStyle(fontSize: 11)),
+                          ),
+                        ],
+                        selected: {language},
+                        onSelectionChanged: (val) {
+                          if (val.isNotEmpty) updateLang(val.first);
+                        },
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  const Text('Message Preview (editable):',
+                      style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF7A8D83))),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: messageCtrl,
+                    maxLines: 4,
+                    decoration: InputDecoration(
+                      filled: true,
+                      fillColor: const Color(0xFFF7FAF8),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: Color(0xFFD6EDE0)),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Close'),
+              ),
+              OutlinedButton.icon(
+                icon: const Icon(Icons.copy_rounded, size: 16),
+                label: const Text('Copy Text'),
+                onPressed: () {
+                  Clipboard.setData(ClipboardData(text: messageCtrl.text));
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                        content: Text('Reminder copied to clipboard!')),
+                  );
+                  Navigator.pop(ctx);
+                },
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.chat_bubble_outline_rounded, size: 16),
+                label: const Text('Open WhatsApp'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF25D366),
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () async {
+                  final uri = reminderService.buildWhatsAppUri(
+                    message: messageCtrl.text,
+                    phoneNumber: phoneNumber,
+                  );
+                  if (await canLaunchUrl(uri)) {
+                    await launchUrl(uri, mode: LaunchMode.externalApplication);
+                  } else {
+                    Clipboard.setData(ClipboardData(text: messageCtrl.text));
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                            content: Text(
+                                'Could not launch WhatsApp. Copied to clipboard!')),
+                      );
+                    }
+                  }
+                  if (ctx.mounted) Navigator.pop(ctx);
+                },
+              ),
+            ],
+          );
+        },
       ),
     );
   }
