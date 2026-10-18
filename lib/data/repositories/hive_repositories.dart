@@ -2,6 +2,7 @@ import 'package:hive/hive.dart';
 import 'dart:convert';
 import '../../core/domain/entities.dart';
 import '../../domain/repositories/repositories.dart';
+import '../../features/reminders/reminder_model.dart';
 
 class HivePersonRepository implements IPersonRepository {
   HivePersonRepository(this.box);
@@ -88,6 +89,30 @@ class HiveSettlementRepository implements ISettlementRepository {
   @override
   Future<void> save(Settlement settlement) async =>
       box.put(settlement.id, _encode(settlement.toJson()));
+  @override
+  Future<void> delete(String id) async => box.delete(id);
+}
+
+class HiveReminderRepository implements IReminderRepository {
+  HiveReminderRepository(this.box);
+  final Box<String> box;
+
+  @override
+  Future<List<ScheduledReminder>> getAll() async => box.values
+      .map((s) => ScheduledReminder.fromJson(_decode(s)))
+      .toList()
+    ..sort((a, b) => a.scheduledDate.compareTo(b.scheduledDate));
+
+  @override
+  Future<List<ScheduledReminder>> getPendingReminders() async {
+    final all = await getAll();
+    return all.where((r) => r.status == ReminderStatus.scheduled).toList();
+  }
+
+  @override
+  Future<void> save(ScheduledReminder reminder) async =>
+      box.put(reminder.id, _encode(reminder.toJson()));
+
   @override
   Future<void> delete(String id) async => box.delete(id);
 }

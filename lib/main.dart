@@ -16,15 +16,18 @@ Future<void> main() async {
   final workspacesBox = await Hive.openBox<String>('workspaces_v1');
   final expensesBox = await Hive.openBox<String>('shared_expenses_v1');
   final settlementBox = await Hive.openBox<String>('settlements_v1');
+  final remindersBox = await Hive.openBox<String>('reminders_v1');
   final people = HivePersonRepository(peopleBox);
   final transactions = HiveTransactionRepository(transactionsBox);
   final workspaces = HiveWorkspaceRepository(workspacesBox);
   final expenses = HiveSharedExpenseRepository(expensesBox);
+  final reminders = HiveReminderRepository(remindersBox);
   await SeedData.load(
       people: people,
       transactions: transactions,
       workspaces: workspaces,
-      expenses: expenses);
+      expenses: expenses,
+      reminders: reminders);
   runApp(MultiProvider(
       providers: [
         Provider<IPersonRepository>.value(value: people),
@@ -33,6 +36,7 @@ Future<void> main() async {
         Provider<ISharedExpenseRepository>.value(value: expenses),
         Provider<ISettlementRepository>.value(
             value: HiveSettlementRepository(settlementBox)),
+        Provider<IReminderRepository>.value(value: reminders),
         Provider<ILlmGateway>.value(value: MockLlmGateway())
       ],
       child: MaterialApp(

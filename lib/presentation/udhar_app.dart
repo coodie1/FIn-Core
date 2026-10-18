@@ -16,6 +16,8 @@ import '../features/nlp/draft_transaction.dart';
 import '../features/nlp/llm_gateway.dart';
 import '../features/nlp/multi_payer_split.dart';
 import '../features/reminders/reminder_service.dart';
+import '../features/reminders/reminder_model.dart';
+import '../features/reminders/reminder_gateway.dart';
 
 class UdharApp extends StatefulWidget {
   const UdharApp({super.key});
@@ -89,6 +91,7 @@ class _UdharAppState extends State<UdharApp> {
     final personRepo = context.read<IPersonRepository>();
     final wsRepo = context.read<IWorkspaceRepository>();
     final expRepo = context.read<ISharedExpenseRepository>();
+    final remRepo = context.read<IReminderRepository>();
 
     return Scaffold(
       body: SafeArea(
@@ -102,6 +105,7 @@ class _UdharAppState extends State<UdharApp> {
                   personRepo.getAll(),
                   wsRepo.getAll(),
                   expRepo.getAll(),
+                  remRepo.getAll(),
                 ]),
                 builder: (context, snapshot) {
                   if (!snapshot.hasData) {
@@ -114,6 +118,8 @@ class _UdharAppState extends State<UdharApp> {
                   final workspaces = snapshot.data![2] as List<Workspace>;
                   final sharedExpenses =
                       snapshot.data![3] as List<SharedExpense>;
+                  final reminders =
+                      snapshot.data![4] as List<ScheduledReminder>;
 
                   final filteredTransactions =
                       _activeWorkspaceName == 'All workspaces'
@@ -135,6 +141,7 @@ class _UdharAppState extends State<UdharApp> {
                           people,
                           workspaces,
                           sharedExpenses,
+                          reminders,
                         ),
                       ),
                     ],
@@ -349,7 +356,22 @@ class _UdharAppState extends State<UdharApp> {
       child: Row(
         children: [
           if (!wide) ...[
-            _buildBrand(),
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: const Color(0xFF18765E),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: const Icon(Icons.account_balance_wallet_rounded,
+                  color: Colors.white, size: 18),
+            ),
+            const SizedBox(width: 8),
+            const Text('udharbook',
+                style: TextStyle(
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.5)),
             const Spacer(),
           ] else ...[
             Text(_todayLabel(),
@@ -360,7 +382,7 @@ class _UdharAppState extends State<UdharApp> {
             const Spacer(),
           ],
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
             decoration: BoxDecoration(
               color: Colors.white,
               borderRadius: BorderRadius.circular(12),
@@ -377,11 +399,18 @@ class _UdharAppState extends State<UdharApp> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         const Icon(Icons.grid_view_rounded,
-                            size: 14, color: Color(0xFF18765E)),
-                        const SizedBox(width: 6),
-                        Text(x,
+                            size: 13, color: Color(0xFF18765E)),
+                        const SizedBox(width: 4),
+                        ConstrainedBox(
+                          constraints:
+                              BoxConstraints(maxWidth: wide ? 140 : 85),
+                          child: Text(
+                            x,
+                            overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                                fontSize: 12, fontWeight: FontWeight.w600)),
+                                fontSize: 11, fontWeight: FontWeight.w600),
+                          ),
+                        ),
                       ],
                     ),
                   );
@@ -391,33 +420,43 @@ class _UdharAppState extends State<UdharApp> {
               ),
             ),
           ),
-          const SizedBox(width: 10),
-          IconButton(
-            tooltip: 'Reset sample data',
-            icon: const Icon(Icons.restart_alt_rounded,
-                size: 20, color: Color(0xFF788780)),
-            onPressed: _confirmResetData,
-          ),
+          if (wide) ...[
+            const SizedBox(width: 8),
+            IconButton(
+              tooltip: 'Reset sample data',
+              icon: const Icon(Icons.restart_alt_rounded,
+                  size: 20, color: Color(0xFF788780)),
+              onPressed: _confirmResetData,
+            ),
+          ],
           PopupMenuButton<String>(
-            tooltip: 'Backup settings',
+            tooltip: 'Settings & data',
             icon: const Icon(Icons.settings_outlined,
                 size: 20, color: Color(0xFF788780)),
-            onSelected: (action) =>
-                action == 'export' ? _exportBackup() : _importBackup(),
-            itemBuilder: (context) => const [
-              PopupMenuItem(value: 'export', child: Text('Export backup')),
-              PopupMenuItem(value: 'import', child: Text('Import backup')),
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(),
+            onSelected: (action) {
+              if (action == 'export') _exportBackup();
+              if (action == 'import') _importBackup();
+              if (action == 'reset') _confirmResetData();
+            },
+            itemBuilder: (context) => [
+              if (!wide)
+                const PopupMenuItem(
+                    value: 'reset', child: Text('Reset sample data')),
+              const PopupMenuItem(value: 'export', child: Text('Export backup')),
+              const PopupMenuItem(value: 'import', child: Text('Import backup')),
             ],
           ),
-          const SizedBox(width: 4),
+          const SizedBox(width: 6),
           const CircleAvatar(
-            radius: 17,
+            radius: 14,
             backgroundColor: Color(0xFFE5EEE8),
             child: Text('U',
                 style: TextStyle(
                     color: Color(0xFF18765E),
                     fontWeight: FontWeight.bold,
-                    fontSize: 13)),
+                    fontSize: 11)),
           ),
         ],
       ),
@@ -459,6 +498,7 @@ class _UdharAppState extends State<UdharApp> {
     List<Person> people,
     List<Workspace> workspaces,
     List<SharedExpense> sharedExpenses,
+    List<ScheduledReminder> reminders,
   ) {
     if (_selectedNav == 1) {
       return _buildPeoplePage(context, people, transactions, wide);
@@ -470,6 +510,25 @@ class _UdharAppState extends State<UdharApp> {
     if (_selectedNav == 3) {
       return _buildWorkspacePage(context, workspaces, wide);
     }
+
+    return _buildDashboardPage(
+      context,
+      wide,
+      transactions,
+      people,
+      workspaces,
+      reminders,
+    );
+  }
+
+  Widget _buildDashboardPage(
+    BuildContext context,
+    bool wide,
+    List<LedgerTransaction> transactions,
+    List<Person> people,
+    List<Workspace> workspaces,
+    List<ScheduledReminder> reminders,
+  ) {
 
     final receivable = transactions
         .where((t) => [
@@ -533,6 +592,7 @@ class _UdharAppState extends State<UdharApp> {
             ],
           ),
           const SizedBox(height: 20),
+          _buildDueRemindersBanner(context, reminders),
           _buildHero(),
           const SizedBox(height: 16),
           _buildMetrics(receivable, payable, transactions, people.length),
@@ -1506,6 +1566,13 @@ class _UdharAppState extends State<UdharApp> {
                               transfer.contains(p.name) &&
                               transfer.contains('to You'))
                           .firstOrNull;
+                      final matched = debtor == null
+                          ? null
+                          : people
+                              .where((p) =>
+                                  p.name.toLowerCase() ==
+                                  debtor.name.toLowerCase())
+                              .firstOrNull;
                       return Padding(
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Row(
@@ -1522,15 +1589,46 @@ class _UdharAppState extends State<UdharApp> {
                                     color: Color(0xFF223832)),
                               ),
                             ),
-                            if (debtor != null)
+                            if (debtor != null) ...[
+                              InkWell(
+                                borderRadius: BorderRadius.circular(8),
+                                onTap: () => _showScheduleReminderDialog(
+                                  context,
+                                  recipientName: debtor.name,
+                                  amount: debtor.absoluteDifference,
+                                  reason: '${split.title} share',
+                                  phoneNumber: matched?.phone,
+                                ),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 6, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFF3F7F5),
+                                    borderRadius: BorderRadius.circular(8),
+                                    border: Border.all(
+                                        color: const Color(0xFFD6EDE0)),
+                                  ),
+                                  child: const Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.schedule_rounded,
+                                          size: 11, color: Color(0xFF18765E)),
+                                      SizedBox(width: 3),
+                                      Text(
+                                        'Schedule',
+                                        style: TextStyle(
+                                            fontSize: 9,
+                                            fontWeight: FontWeight.w700,
+                                            color: Color(0xFF18765E)),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
                               InkWell(
                                 borderRadius: BorderRadius.circular(8),
                                 onTap: () {
-                                  final matched = people
-                                      .where((x) =>
-                                          x.name.toLowerCase() ==
-                                          debtor.name.toLowerCase())
-                                      .firstOrNull;
                                   _showReminderDialog(
                                     context,
                                     recipientName: debtor.name,
@@ -1565,6 +1663,7 @@ class _UdharAppState extends State<UdharApp> {
                                   ),
                                 ),
                               ),
+                            ],
                           ],
                         ),
                       );
@@ -1955,6 +2054,21 @@ class _UdharAppState extends State<UdharApp> {
                             ),
                           ],
                           if (netPaisa > 0) ...[
+                            OutlinedButton.icon(
+                              onPressed: () => _showScheduleReminderDialog(
+                                context,
+                                recipientName: p.name,
+                                amount: Money.fromPaisa(netPaisa),
+                                phoneNumber: p.phone,
+                              ),
+                              icon: const Icon(Icons.schedule_send_rounded,
+                                  size: 14, color: Color(0xFF18765E)),
+                              label: const Text('Schedule Bot Notice'),
+                              style: OutlinedButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                foregroundColor: const Color(0xFF18765E),
+                              ),
+                            ),
                             OutlinedButton.icon(
                               onPressed: () => _showReminderDialog(
                                 context,
@@ -2750,6 +2864,7 @@ class _UdharAppState extends State<UdharApp> {
       final tRepo = context.read<ITransactionRepository>();
       final wRepo = context.read<IWorkspaceRepository>();
       final eRepo = context.read<ISharedExpenseRepository>();
+      final remRepo = context.read<IReminderRepository>();
       setState(() => _resetting = true);
       try {
         await SeedData.reset(
@@ -2757,6 +2872,7 @@ class _UdharAppState extends State<UdharApp> {
           transactions: tRepo,
           workspaces: wRepo,
           expenses: eRepo,
+          reminders: remRepo,
         );
         if (mounted) {
           messenger.showSnackBar(
@@ -3070,6 +3186,401 @@ class _UdharAppState extends State<UdharApp> {
                     }
                   }
                   if (ctx.mounted) Navigator.pop(ctx);
+                },
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _buildDueRemindersBanner(
+      BuildContext context, List<ScheduledReminder> reminders) {
+    final due = reminders.where((r) => r.isDue).toList();
+    if (due.isEmpty) return const SizedBox.shrink();
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 20),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFF0F8F4),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFC7E6D4)),
+        boxShadow: [
+          BoxShadow(
+            color: const Color(0xFF18765E).withValues(alpha: 0.05),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF18765E),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(Icons.smart_toy_rounded,
+                    color: Colors.white, size: 16),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'Automated Bot Reminders Due (${due.length})',
+                style: const TextStyle(
+                    fontWeight: FontWeight.w800,
+                    fontSize: 13,
+                    color: Color(0xFF18765E)),
+              ),
+              const Spacer(),
+              Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: const Color(0xFF18765E).withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: const Text(
+                  'ZERO AWKWARDNESS',
+                  style: TextStyle(
+                      fontSize: 8,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF18765E),
+                      letterSpacing: 0.5),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ...due.map((rem) {
+            return Container(
+              margin: const EdgeInsets.only(bottom: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: const Color(0xFFE2EBE5)),
+              ),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${rem.referenceId} • ${rem.recipientName} (${rem.amount.formatted})',
+                          style: const TextStyle(
+                              fontWeight: FontWeight.w700, fontSize: 12),
+                        ),
+                        Text(
+                          '${rem.reason} • Scheduled ${rem.intervalLabel}',
+                          style: const TextStyle(
+                              fontSize: 10, color: Color(0xFF7A8D83)),
+                        ),
+                      ],
+                    ),
+                  ),
+                  FilledButton.icon(
+                    onPressed: () => _dispatchAutomatedReminder(context, rem),
+                    icon: const Icon(Icons.send_rounded, size: 12),
+                    label: const Text('Dispatch Bot Notice',
+                        style: TextStyle(fontSize: 11)),
+                    style: FilledButton.styleFrom(
+                      backgroundColor: const Color(0xFF18765E),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _dispatchAutomatedReminder(
+      BuildContext context, ScheduledReminder reminder) async {
+    const service = ReminderService();
+    final remRepo = context.read<IReminderRepository>();
+    final messenger = ScaffoldMessenger.of(context);
+
+    final msg = service.generateMessage(
+      recipientName: reminder.recipientName,
+      amount: reminder.amount,
+      reason: reminder.reason,
+      referenceId: reminder.referenceId,
+      senderName: 'Umair',
+      language: ReminderLanguage.english,
+      formalBotStyle: true,
+    );
+
+    const gateway = LocalReminderGateway();
+    final sent = await gateway.dispatchReminder(reminder, msg);
+
+    // Update status to dispatched
+    final updated = reminder.copyWith(status: ReminderStatus.dispatched);
+    await remRepo.save(updated);
+
+    if (context.mounted) {
+      setState(() {});
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            sent
+                ? 'Automated bot notice dispatched for ${reminder.recipientName} (${reminder.referenceId})!'
+                : 'Bot notice copied for ${reminder.recipientName} (${reminder.referenceId}).',
+          ),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showScheduleReminderDialog(
+    BuildContext context, {
+    required String recipientName,
+    required Money amount,
+    String? reason,
+    String? phoneNumber,
+  }) async {
+    final remRepo = context.read<IReminderRepository>();
+    const service = ReminderService();
+    var language = ReminderLanguage.english;
+    var formalBotStyle = true;
+    var selectedInterval = '3 Days';
+    var targetDate = DateTime.now().add(const Duration(days: 3));
+    final hex = DateTime.now().millisecondsSinceEpoch.toRadixString(16).toUpperCase();
+    final refId = 'UB-${hex.length > 4 ? hex.substring(hex.length - 4) : hex}';
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final previewText = service.generateMessage(
+            recipientName: recipientName,
+            amount: amount,
+            reason: reason,
+            referenceId: refId,
+            senderName: 'Umair',
+            language: language,
+            formalBotStyle: formalBotStyle,
+          );
+
+          void selectInterval(String label, Duration duration) {
+            setDialogState(() {
+              selectedInterval = label;
+              targetDate = DateTime.now().add(duration);
+            });
+          }
+
+          return AlertDialog(
+            title: Row(
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFEAF5EE),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: const Icon(Icons.smart_toy_rounded,
+                      color: Color(0xFF18765E), size: 18),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Schedule Bot Reminder',
+                          style: const TextStyle(
+                              fontSize: 15, fontWeight: FontWeight.w800)),
+                      Text('Official non-awkward notice for $recipientName',
+                          style: const TextStyle(
+                              fontSize: 11, color: Color(0xFF7A8D83))),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            content: SizedBox(
+              width: 460,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Send reminder after:',
+                        style: TextStyle(
+                            fontSize: 12, fontWeight: FontWeight.w700)),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        ChoiceChip(
+                          label: const Text('3 Days', style: TextStyle(fontSize: 11)),
+                          selected: selectedInterval == '3 Days',
+                          selectedColor: const Color(0xFFD6EDE0),
+                          onSelected: (_) => selectInterval('3 Days', const Duration(days: 3)),
+                        ),
+                        ChoiceChip(
+                          label: const Text('1 Week', style: TextStyle(fontSize: 11)),
+                          selected: selectedInterval == '1 Week',
+                          selectedColor: const Color(0xFFD6EDE0),
+                          onSelected: (_) => selectInterval('1 Week', const Duration(days: 7)),
+                        ),
+                        ChoiceChip(
+                          label: const Text('15 Days', style: TextStyle(fontSize: 11)),
+                          selected: selectedInterval == '15 Days',
+                          selectedColor: const Color(0xFFD6EDE0),
+                          onSelected: (_) => selectInterval('15 Days', const Duration(days: 15)),
+                        ),
+                        ChoiceChip(
+                          label: const Text('End of Month', style: TextStyle(fontSize: 11)),
+                          selected: selectedInterval == 'End of Month',
+                          selectedColor: const Color(0xFFD6EDE0),
+                          onSelected: (_) {
+                            final now = DateTime.now();
+                            final endOfMonth = DateTime(now.year, now.month + 1, 0, 18);
+                            setDialogState(() {
+                              selectedInterval = 'End of Month';
+                              targetDate = endOfMonth;
+                            });
+                          },
+                        ),
+                        ActionChip(
+                          avatar: const Icon(Icons.calendar_today, size: 12),
+                          label: Text(
+                            selectedInterval.startsWith('Custom') ? selectedInterval : 'Custom Date',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          onPressed: () async {
+                            final picked = await showDatePicker(
+                              context: context,
+                              initialDate: targetDate,
+                              firstDate: DateTime.now(),
+                              lastDate: DateTime.now().add(const Duration(days: 365)),
+                            );
+                            if (picked != null) {
+                              setDialogState(() {
+                                selectedInterval = 'Custom (${DateFormat('d MMM').format(picked)})';
+                                targetDate = picked;
+                              });
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        const Text('Language:',
+                            style: TextStyle(
+                                fontSize: 12, fontWeight: FontWeight.w700)),
+                        const Spacer(),
+                        SegmentedButton<ReminderLanguage>(
+                          showSelectedIcon: false,
+                          style: SegmentedButton.styleFrom(
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          segments: const [
+                            ButtonSegment(
+                              value: ReminderLanguage.english,
+                              label: Text('English', style: TextStyle(fontSize: 11)),
+                            ),
+                            ButtonSegment(
+                              value: ReminderLanguage.romanUrdu,
+                              label: Text('Roman Urdu', style: TextStyle(fontSize: 11)),
+                            ),
+                          ],
+                          selected: {language},
+                          onSelectionChanged: (val) {
+                            if (val.isNotEmpty) {
+                              setDialogState(() => language = val.first);
+                            }
+                          },
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 12),
+                    SwitchListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      value: formalBotStyle,
+                      title: const Text('Send as Official UdharBook Bot Notice',
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                      subtitle: const Text(
+                          'Avoids personal awkwardness by presenting it as a formal system ledger receipt.',
+                          style: TextStyle(fontSize: 10, color: Color(0xFF7A8D83))),
+                      onChanged: (v) => setDialogState(() => formalBotStyle = v),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text('Receipt Preview:',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF7A8D83))),
+                    const SizedBox(height: 6),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF7FAF8),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: const Color(0xFFD6EDE0)),
+                      ),
+                      child: Text(
+                        previewText,
+                        style: const TextStyle(
+                            fontSize: 11,
+                            fontFamily: 'monospace',
+                            height: 1.4,
+                            color: Color(0xFF223832)),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              FilledButton.icon(
+                icon: const Icon(Icons.check_rounded, size: 16),
+                label: const Text('Confirm Schedule'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: const Color(0xFF18765E),
+                ),
+                onPressed: () async {
+                  final reminder = ScheduledReminder(
+                    recipientName: recipientName,
+                    recipientPhone: phoneNumber,
+                    amount: amount,
+                    reason: reason ?? 'Outstanding balance',
+                    scheduledDate: targetDate,
+                    intervalLabel: selectedInterval,
+                    referenceId: refId,
+                  );
+                  await remRepo.save(reminder);
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  if (context.mounted) {
+                    setState(() {});
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Automated Bot Reminder scheduled for $recipientName ($selectedInterval).',
+                        ),
+                      ),
+                    );
+                  }
                 },
               ),
             ],

@@ -1,4 +1,5 @@
 import '../../core/domain/entities.dart';
+import '../../features/reminders/reminder_model.dart';
 
 abstract interface class IPersonRepository {
   Future<List<Person>> getAll();
@@ -32,3 +33,11 @@ abstract interface class ISettlementRepository {
   Future<void> save(Settlement settlement);
   Future<void> delete(String id);
 }
+
+abstract interface class IReminderRepository {
+  Future<List<ScheduledReminder>> getAll();
+  Future<List<ScheduledReminder>> getPendingReminders();
+  Future<void> save(ScheduledReminder reminder);
+  Future<void> delete(String id);
+}
+
