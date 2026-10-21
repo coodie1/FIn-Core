@@ -46,13 +46,19 @@ class DbService {
   /// Run query with RLS user context set
   Future<R> withUserContext<R>(
     String userId,
-    Future<R> Function(Session session) operation,
-  ) async {
+    Future<R> Function(Session session) operation, {
+    bool enforceAppRole = true,
+  }) async {
     if (_pool == null || !_isAvailable) {
       throw StateError('Database pool is not connected.');
     }
 
     return await _pool!.runTx((session) async {
+      if (enforceAppRole && config.dbUser != config.appDbUser) {
+        // Demote connection to unprivileged application role for this transaction to enforce Row-Level Security
+        await session.execute('SET LOCAL ROLE udharbook_app');
+      }
+
       // Set session setting for Row Level Security parameterized
       await session.execute(
         "SELECT set_config('app.current_user_id', \$1, true)",

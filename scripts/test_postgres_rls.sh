@@ -39,6 +39,17 @@ until docker exec "${CONTAINER_NAME}" pg_isready -U postgres > /dev/null 2>&1; d
 done
 echo "PostgreSQL 16 is ready."
 
+# Provision unprivileged runtime role udharbook_app for Row-Level Security enforcement
+docker exec "${CONTAINER_NAME}" psql -U postgres -d udharbook -c "
+DO \$\$ BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'udharbook_app') THEN
+        CREATE ROLE udharbook_app WITH LOGIN PASSWORD 'udharbook_app_pw'
+            NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+        GRANT CONNECT ON DATABASE udharbook TO udharbook_app;
+    END IF;
+END \$\$;
+" > /dev/null 2>&1 || true
+
 echo "[3/4] Running live RLS, migration, and financial atomicity test suite in strict mode..."
 cd server
 STRICT_RLS=true dart test test/postgres_rls_integration_test.dart

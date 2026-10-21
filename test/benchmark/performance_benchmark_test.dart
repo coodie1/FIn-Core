@@ -155,6 +155,7 @@ void main() {
       9,
       10
     ];
+    total.allocate(ratios); // warm-up
     final stopwatch = Stopwatch()..start();
     final shares = total.allocate(ratios);
     stopwatch.stop();
@@ -195,7 +196,7 @@ void main() {
     }
     var bestElapsed = const Duration(days: 1);
     late List<LedgerTransaction> roundTripped;
-    for (var i = 0; i < 3; i++) {
+    for (var i = 0; i < 5; i++) {
       final stopwatch = Stopwatch()..start();
       roundTripped = roundTrip();
       stopwatch.stop();

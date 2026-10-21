@@ -11,18 +11,25 @@ import 'package:server/db/migration_runner.dart';
 void main() {
   group('Live PostgreSQL RLS & Schema Migrations Integration Suite', () {
     late EnvConfig config;
-    late DbService dbService;
+    late DbService adminDbService;
+    late DbService appDbService;
     bool isDbReachable = false;
 
     setUpAll(() async {
       config = EnvConfig.fromEnv();
-      dbService = DbService(config);
+      adminDbService = DbService(config);
+      appDbService = DbService(config.toAppRoleConfig());
 
       // Attempt live TCP socket connection to PostgreSQL
       try {
         final socket = await Socket.connect(config.dbHost, config.dbPort, timeout: const Duration(seconds: 2));
         await socket.close();
-        isDbReachable = await dbService.initialize();
+        isDbReachable = await adminDbService.initialize();
+        if (isDbReachable) {
+          final runner = MigrationRunner();
+          await adminDbService.pool!.withConnection((conn) => runner.runPending(conn));
+          await appDbService.initialize();
+        }
       } catch (_) {
         isDbReachable = false;
       }
@@ -39,7 +46,8 @@ void main() {
     });
 
     tearDownAll(() async {
-      await dbService.close();
+      await appDbService.close();
+      await adminDbService.close();
     });
 
     void reportBlocked(String testName) {
@@ -60,8 +68,7 @@ void main() {
       }
 
       final runner = MigrationRunner();
-      await dbService.pool!.withConnection((conn) => runner.runPending(conn));
-      final allApplied = await dbService.pool!.withConnection((conn) => runner.getAppliedVersions(conn));
+      final allApplied = await adminDbService.pool!.withConnection((conn) => runner.getAppliedVersions(conn));
       expect(allApplied, containsAll([1, 2, 3, 4]));
     });
 
@@ -76,7 +83,8 @@ void main() {
       final ws1 = '11111111-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
       final ws2 = '22222222-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 
-      await dbService.pool!.withConnection((conn) async {
+      // Seed fixture records using privileged admin connection
+      await adminDbService.pool!.withConnection((conn) async {
         await conn.execute(
           '''
           INSERT INTO users (id, auth_provider_id, display_name)
@@ -100,21 +108,78 @@ void main() {
         );
       });
 
-      // User 1 can only see Workspace 1, never Workspace 2
-      await dbService.withUserContext(user1, (session) async {
+      // User 1 can only see Workspace 1, never Workspace 2 under unprivileged application role
+      await appDbService.withUserContext(user1, (session) async {
         final res = await session.execute("SELECT id::text FROM workspaces WHERE id IN ('$ws1', '$ws2')");
         final ids = res.map((r) => r[0] as String).toList();
         expect(ids, contains(ws1));
         expect(ids, isNot(contains(ws2)));
       });
 
-      // User 2 can only see Workspace 2, never Workspace 1
-      await dbService.withUserContext(user2, (session) async {
+      // User 2 can only see Workspace 2, never Workspace 1 under unprivileged application role
+      await appDbService.withUserContext(user2, (session) async {
         final res = await session.execute("SELECT id::text FROM workspaces WHERE id IN ('$ws1', '$ws2')");
         final ids = res.map((r) => r[0] as String).toList();
         expect(ids, contains(ws2));
         expect(ids, isNot(contains(ws1)));
       });
+
+      // Also verify that privileged connection demoted via SET LOCAL ROLE enforces the same tenant isolation
+      await adminDbService.withUserContext(user1, (session) async {
+        final res = await session.execute("SELECT id::text FROM workspaces WHERE id IN ('$ws1', '$ws2')");
+        final ids = res.map((r) => r[0] as String).toList();
+        expect(ids, contains(ws1));
+        expect(ids, isNot(contains(ws2)));
+      }, enforceAppRole: true);
+    });
+
+    test('verifies missing, empty, or malformed user context denies access to tenant workspaces', () async {
+      if (!isDbReachable) {
+        reportBlocked('missing context access denial');
+        return;
+      }
+
+      final ws1 = '11111111-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+      final ws2 = '22222222-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+      // Empty user context must yield 0 records
+      await appDbService.withUserContext('', (session) async {
+        final res = await session.execute("SELECT id::text FROM workspaces WHERE id IN ('$ws1', '$ws2')");
+        final ids = res.map((r) => r[0] as String).toList();
+        expect(ids, isEmpty, reason: 'Unauthenticated or empty user context must deny access to all tenant rows');
+      });
+
+      // Non-member alien user ID must yield 0 records
+      final alienUser = '99999999-9999-9999-9999-999999999999';
+      await appDbService.withUserContext(alienUser, (session) async {
+        final res = await session.execute("SELECT id::text FROM workspaces WHERE id IN ('$ws1', '$ws2')");
+        final ids = res.map((r) => r[0] as String).toList();
+        expect(ids, isEmpty, reason: 'Non-member user must receive empty list from tenant table');
+      });
+
+      // Malformed non-UUID user string must fail closed (yield 0 records, not throw 500)
+      await appDbService.withUserContext('malformed-not-a-uuid', (session) async {
+        final res = await session.execute("SELECT id::text FROM workspaces WHERE id IN ('$ws1', '$ws2')");
+        final ids = res.map((r) => r[0] as String).toList();
+        expect(ids, isEmpty, reason: 'Malformed user context must safely fail closed and return 0 rows');
+      });
+    });
+
+    test('verifies privileged administrative role can inspect cross-tenant records for auditing', () async {
+      if (!isDbReachable) {
+        reportBlocked('privileged admin role inspection');
+        return;
+      }
+
+      final ws1 = '11111111-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
+      final ws2 = '22222222-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+
+      // Privileged role (without SET LOCAL ROLE demotion) can inspect both workspaces for system administration
+      await adminDbService.withUserContext('admin-bypass-test', (session) async {
+        final res = await session.execute("SELECT id::text FROM workspaces WHERE id IN ('$ws1', '$ws2')");
+        final ids = res.map((r) => r[0] as String).toList();
+        expect(ids, containsAll([ws1, ws2]));
+      }, enforceAppRole: false);
     });
 
     test('verifies composite financial mutation atomicity in PostgreSQL', () async {
@@ -127,7 +192,7 @@ void main() {
       final testWorkspaceId = '44444444-4444-4444-4444-444444444444';
       final testExpenseId = '55555555-5555-5555-5555-555555555555';
 
-      await dbService.pool!.withConnection((conn) async {
+      await adminDbService.pool!.withConnection((conn) async {
         await conn.execute(
           '''
           INSERT INTO users (id, auth_provider_id, display_name)
@@ -153,7 +218,7 @@ void main() {
 
       // Execute composite transaction: inserting shared expense then an invalid participant
       await expectLater(
-        dbService.withUserContext(testUserId, (session) async {
+        appDbService.withUserContext(testUserId, (session) async {
           await session.execute(
             '''
             INSERT INTO shared_expenses (id, workspace_id, description, total_paisa, split_method, date, created_by)
@@ -172,7 +237,7 @@ void main() {
       );
 
       // PROVE ATOMICITY: Parent shared_expense must have rolled back completely (count == 0)
-      final checkRes = await dbService.pool!.withConnection(
+      final checkRes = await adminDbService.pool!.withConnection(
         (conn) => conn.execute("SELECT count(*) FROM shared_expenses WHERE id = '$testExpenseId'"),
       );
       final count = checkRes.first[0] as int;

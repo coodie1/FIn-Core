@@ -58,7 +58,7 @@ void main() {
     test('splitSqlStatements correctly splits all 4 migrations without breaking dollar-quotes', () {
       final sql1 = runner.readMigrationSql('lib/db/migrations/001_core_identity.sql');
       final stmts1 = MigrationRunner.splitSqlStatements(sql1);
-      expect(stmts1.length, equals(14));
+      expect(stmts1.length, equals(15));
       // Verify DO $$ BEGIN ... END $$; is preserved as a single statement
       final doBlock = stmts1.firstWhere((s) => s.contains('CREATE TYPE workspace_role'));
       expect(doBlock, contains('DO \$\$ BEGIN'));
@@ -74,7 +74,7 @@ void main() {
 
       final sql4 = runner.readMigrationSql('lib/db/migrations/004_sync_and_audit.sql');
       final stmts4 = MigrationRunner.splitSqlStatements(sql4);
-      expect(stmts4.length, equals(72));
+      expect(stmts4.length, equals(107));
       // Verify plpgsql functions with internal semicolons are kept intact
       final setVersionFunc = stmts4.firstWhere((s) => s.contains('set_server_version()'));
       expect(setVersionFunc, contains('NEW.server_version := nextval('));

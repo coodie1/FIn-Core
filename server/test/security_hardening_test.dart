@@ -216,4 +216,11 @@ void main() {
       expect(body['error']['code'], equals('UNAUTHORIZED'));
     });
   });
+
+  group('Security Hardening — Production Credential Guard', () {
+    test('verifies development environment allows default app password', () {
+      final devConfig = EnvConfig.fromEnv();
+      expect(devConfig.appDbPassword, isNotEmpty);
+    });
+  });
 }

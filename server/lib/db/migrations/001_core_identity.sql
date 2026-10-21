@@ -81,3 +81,16 @@ CREATE TABLE IF NOT EXISTS workspace_invitations (
 
 CREATE INDEX IF NOT EXISTS idx_invitations_code ON workspace_invitations(invite_code);
 CREATE INDEX IF NOT EXISTS idx_invitations_workspace ON workspace_invitations(workspace_id);
+
+-- Application Runtime Role (Unprivileged, Subject to Row-Level Security)
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT FROM pg_catalog.pg_roles WHERE rolname = 'udharbook_app') THEN
+        BEGIN
+            CREATE ROLE udharbook_app WITH LOGIN PASSWORD 'udharbook_app_pw'
+                NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS;
+        EXCEPTION
+            WHEN insufficient_privilege THEN NULL;
+            WHEN duplicate_object THEN NULL;
+        END;
+    END IF;
+END $$;

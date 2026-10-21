@@ -15,6 +15,8 @@ class EnvConfig {
   final bool enableMockAuth;
   final String environment;
   final List<String> trustedProxies;
+  final String appDbUser;
+  final String appDbPassword;
 
   EnvConfig({
     required this.host,
@@ -31,10 +33,42 @@ class EnvConfig {
     required this.enableMockAuth,
     required this.environment,
     this.trustedProxies = const ['127.0.0.1', '::1'],
+    this.appDbUser = 'udharbook_app',
+    this.appDbPassword = 'udharbook_app_pw',
   });
+
+  EnvConfig toAppRoleConfig() {
+    return EnvConfig(
+      host: host,
+      port: port,
+      dbHost: dbHost,
+      dbPort: dbPort,
+      dbName: dbName,
+      dbUser: appDbUser,
+      dbPassword: appDbPassword,
+      dbSsl: dbSsl,
+      jwtSecret: jwtSecret,
+      refreshSecret: refreshSecret,
+      firebaseProjectId: firebaseProjectId,
+      enableMockAuth: enableMockAuth,
+      environment: environment,
+      trustedProxies: trustedProxies,
+      appDbUser: appDbUser,
+      appDbPassword: appDbPassword,
+    );
+  }
 
   factory EnvConfig.fromEnv() {
     final env = Platform.environment;
+    final environment = env['ENVIRONMENT'] ?? 'development';
+    final isProd = environment.toLowerCase() == 'production';
+
+    final appDbPassword = env['APP_DB_PASSWORD'] ?? (isProd ? '' : 'udharbook_app_pw');
+    if (isProd && (appDbPassword.isEmpty || appDbPassword == 'udharbook_app_pw')) {
+      throw StateError(
+        'SECURITY CRITICAL: Production environment requires an explicitly configured APP_DB_PASSWORD and cannot use default credential.',
+      );
+    }
 
     return EnvConfig(
       host: env['HOST'] ?? '0.0.0.0',
@@ -49,7 +83,7 @@ class EnvConfig {
       refreshSecret: env['REFRESH_SECRET'] ?? 'udharbook_super_secret_refresh_key_2026_production_grade',
       firebaseProjectId: env['FIREBASE_PROJECT_ID'] ?? 'udharbook-app',
       enableMockAuth: (env['ENABLE_MOCK_AUTH'] ?? 'true').toLowerCase() == 'true',
-      environment: env['ENVIRONMENT'] ?? 'development',
+      environment: environment,
       trustedProxies: env['TRUSTED_PROXIES'] != null
           ? env['TRUSTED_PROXIES']!
               .split(',')
@@ -57,6 +91,8 @@ class EnvConfig {
               .where((e) => e.isNotEmpty)
               .toList()
           : const ['127.0.0.1', '::1'],
+      appDbUser: env['APP_DB_USER'] ?? 'udharbook_app',
+      appDbPassword: appDbPassword,
     );
   }
 }
