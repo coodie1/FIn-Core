@@ -1,0 +1,90 @@
+name: UdharBook CI & Live PostgreSQL RLS Integration
+
+on:
+  push:
+    branches: [ main, develop, 'release/**' ]
+  pull_request:
+    branches: [ main, develop ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres-rls-integration:
+    name: PostgreSQL 16 Live RLS & Server Suite
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Dart SDK
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: stable
+
+      - name: Install server dependencies
+        run: |
+          cd server
+          dart pub get
+
+      - name: Verify server static analysis
+        run: |
+          cd server
+          dart analyze --fatal-infos
+
+      - name: Run server unit & middleware tests
+        run: |
+          cd server
+          dart test --exclude-tags=postgres-live
+
+      - name: Execute live PostgreSQL 16 container & RLS integration suite
+        env:
+          CI: "true"
+          STRICT_RLS: "true"
+        run: |
+          chmod +x scripts/test_postgres_rls.sh
+          ./scripts/test_postgres_rls.sh
+
+  flutter-client-validation:
+    name: Flutter Client Quality & Security Suite
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.x'
+          channel: 'stable'
+          cache: true
+
+      - name: Install Flutter dependencies
+        run: flutter pub get
+
+      - name: Verify Flutter static analysis
+        run: dart analyze lib test --fatal-infos
+
+      - name: Run Flutter test suite (Security, E2E & Financial Integrity)
+        run: flutter test
+
+      - name: Verify release build fails safely when signing secrets are absent
+        run: |
+          cd android
+          chmod +x gradlew
+          if ./gradlew assembleRelease; then
+            echo "SECURITY VIOLATION: assembleRelease succeeded without release signing secrets!"
+            exit 1
+          else
+            echo "CONFIRMED: assembleRelease failed closed safely as expected when secrets are missing."
+          fi

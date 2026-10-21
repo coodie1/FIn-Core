@@ -1,0 +1,3 @@
+tags:
+  postgres-live:
+    description: "Tests requiring a live PostgreSQL 16 instance with Row-Level Security."

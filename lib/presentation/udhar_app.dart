@@ -1,5 +1,6 @@
 // ignore_for_file: curly_braces_in_flow_control_structures
 
+import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -18,6 +19,19 @@ import '../features/nlp/multi_payer_split.dart';
 import '../features/reminders/reminder_service.dart';
 import '../features/reminders/reminder_model.dart';
 import '../features/reminders/reminder_gateway.dart';
+import '../theme/app_theme.dart';
+import '../theme/app_animations.dart';
+import '../features/import_notes/note_import_dialog.dart';
+import '../features/shared_expenses/shared_finance_dashboard_view.dart';
+import '../features/shared_expenses/shared_expense_models.dart';
+import '../features/statements/statement_export_dialog.dart';
+import '../features/budgeting/budget_models.dart';
+import '../core/sync/sync_engine.dart';
+import '../features/auth/auth_session_service.dart';
+import '../features/auth/auth_dialogs.dart';
+import '../features/workspaces/invitation_dialogs.dart';
+import '../features/workspaces/audit_log_dialog.dart';
+import 'widgets/sync_status_indicator.dart';
 
 class UdharApp extends StatefulWidget {
   const UdharApp({super.key});
@@ -30,6 +44,7 @@ class _UdharAppState extends State<UdharApp> {
   int _selectedNav = 0;
   String _activeWorkspaceName = 'All workspaces';
   final _inputController = TextEditingController();
+  final _ledgerSearchController = TextEditingController();
   final _parser = RuleBasedParser();
 
   DraftTransaction? _draft;
@@ -39,9 +54,14 @@ class _UdharAppState extends State<UdharApp> {
   bool _saving = false;
   bool _resetting = false;
 
+  String _ledgerSearchQuery = '';
+  TransactionType? _ledgerFilterType;
+  String _ledgerDateFilter = 'all';
+
   @override
   void dispose() {
     _inputController.dispose();
+    _ledgerSearchController.dispose();
     super.dispose();
   }
 
@@ -92,94 +112,209 @@ class _UdharAppState extends State<UdharApp> {
     final wsRepo = context.read<IWorkspaceRepository>();
     final expRepo = context.read<ISharedExpenseRepository>();
     final remRepo = context.read<IReminderRepository>();
+    final billRepo = context.read<IRecurringBillRepository>();
+    final budgetRepo = context.read<IBudgetRepository>();
 
     return Scaffold(
-      body: SafeArea(
-        child: Row(
-          children: [
-            if (wide) _buildSidebar(context),
-            Expanded(
-              child: FutureBuilder<List<dynamic>>(
-                future: Future.wait([
-                  txRepo.getAll(),
-                  personRepo.getAll(),
-                  wsRepo.getAll(),
-                  expRepo.getAll(),
-                  remRepo.getAll(),
-                ]),
-                builder: (context, snapshot) {
-                  if (!snapshot.hasData) {
-                    return const Center(child: CircularProgressIndicator());
-                  }
+      backgroundColor: AppTheme.canvas,
+      extendBody: true,
+      body: Container(
+        decoration: const BoxDecoration(
+          gradient: AppTheme.backgroundGradient,
+        ),
+        child: SafeArea(
+          bottom: false,
+          child: Row(
+            children: [
+              if (wide) _buildSidebar(context),
+              Expanded(
+                child: FutureBuilder<List<dynamic>>(
+                  future: Future.wait([
+                    txRepo.getAll(),
+                    personRepo.getAll(),
+                    wsRepo.getAll(),
+                    expRepo.getAll(),
+                    remRepo.getAll(),
+                    billRepo.getAll(),
+                    budgetRepo.getAll(),
+                  ]),
+                  builder: (context, snapshot) {
+                    if (!snapshot.hasData) {
+                      return const Center(child: CircularProgressIndicator());
+                    }
 
-                  final allTransactions =
-                      snapshot.data![0] as List<LedgerTransaction>;
-                  final people = snapshot.data![1] as List<Person>;
-                  final workspaces = snapshot.data![2] as List<Workspace>;
-                  final sharedExpenses =
-                      snapshot.data![3] as List<SharedExpense>;
-                  final reminders =
-                      snapshot.data![4] as List<ScheduledReminder>;
+                    final allTransactions =
+                        snapshot.data![0] as List<LedgerTransaction>;
+                    final people = snapshot.data![1] as List<Person>;
+                    final workspaces = snapshot.data![2] as List<Workspace>;
+                    final sharedExpenses =
+                        snapshot.data![3] as List<SharedExpense>;
+                    final reminders =
+                        snapshot.data![4] as List<ScheduledReminder>;
+                    final recurringBills =
+                        snapshot.data![5] as List<RecurringBill>;
+                    final budgets =
+                        snapshot.data![6] as List<CategoryBudget>;
 
-                  final filteredTransactions =
-                      _activeWorkspaceName == 'All workspaces'
-                          ? allTransactions
-                          : allTransactions.where((t) {
-                              return workspaces.any((w) =>
-                                  w.id == t.workspaceId &&
-                                  w.name == _activeWorkspaceName);
-                            }).toList();
+                    final filteredTransactions =
+                        _activeWorkspaceName == 'All workspaces'
+                            ? allTransactions
+                            : allTransactions.where((t) {
+                                return workspaces.any((w) =>
+                                     w.id == t.workspaceId &&
+                                    w.name == _activeWorkspaceName);
+                              }).toList();
 
-                  return Column(
-                    children: [
-                      _buildTopBar(context, wide, workspaces),
-                      Expanded(
-                        child: _buildMainContent(
-                          context,
-                          wide,
-                          filteredTransactions,
-                          people,
-                          workspaces,
-                          sharedExpenses,
-                          reminders,
+                    return Column(
+                      children: [
+                        _buildTopBar(context, wide, workspaces),
+                        Expanded(
+                          child: _buildMainContent(
+                            context,
+                            wide,
+                            filteredTransactions,
+                            people,
+                            workspaces,
+                            sharedExpenses,
+                            recurringBills,
+                            budgets,
+                            reminders,
+                          ),
                         ),
-                      ),
-                    ],
-                  );
-                },
+                      ],
+                    );
+                  },
+                ),
               ),
+            ],
+          ),
+        ),
+      ),
+      bottomNavigationBar: wide ? null : _buildGlassBottomNav(),
+    );
+  }
+
+  Widget _buildGlassBottomNav() {
+    final destinations = [
+      (Icons.space_dashboard_outlined, Icons.space_dashboard_rounded, 'Home', 0),
+      (Icons.people_outline, Icons.people_rounded, 'People', 1),
+      (Icons.receipt_long_outlined, Icons.receipt_long_rounded, 'Ledger', 4),
+      (Icons.call_split_outlined, Icons.call_split_rounded, 'Splits', 2),
+      (Icons.grid_view_outlined, Icons.grid_view_rounded, 'Spaces', 3),
+    ];
+
+    return SafeArea(
+      child: Container(
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        height: 64,
+        decoration: BoxDecoration(
+          color: const Color(0xFF0C241F).withValues(alpha: 0.94),
+          borderRadius: BorderRadius.circular(32),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.12),
+            width: 1,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.40),
+              blurRadius: 20,
+              offset: const Offset(0, 8),
+            ),
+            BoxShadow(
+              color: AppTheme.emerald.withValues(alpha: 0.15),
+              blurRadius: 16,
+              offset: const Offset(0, 2),
             ),
           ],
         ),
-      ),
-      bottomNavigationBar: wide
-          ? null
-          : NavigationBar(
-              selectedIndex: _selectedNav,
-              onDestinationSelected: (v) => setState(() => _selectedNav = v),
-              destinations: const [
-                NavigationDestination(
-                  icon: Icon(Icons.space_dashboard_outlined),
-                  selectedIcon: Icon(Icons.space_dashboard_rounded),
-                  label: 'Home',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.people_outline),
-                  selectedIcon: Icon(Icons.people_rounded),
-                  label: 'People',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.call_split_outlined),
-                  selectedIcon: Icon(Icons.call_split_rounded),
-                  label: 'Splits',
-                ),
-                NavigationDestination(
-                  icon: Icon(Icons.grid_view_outlined),
-                  selectedIcon: Icon(Icons.grid_view_rounded),
-                  label: 'Spaces',
-                ),
-              ],
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(32),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceAround,
+                children: List.generate(destinations.length, (index) {
+                  final item = destinations[index];
+                  final isSelected = _selectedNav == item.$4;
+                  return AppScaleTap(
+                    onTap: () => setState(() => _selectedNav = item.$4),
+                    pressedScale: 0.94,
+                    child: AnimatedContainer(
+                      duration: AppMotion.shortDuration,
+                      curve: AppMotion.curveEnter,
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isSelected ? 12 : 8,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: isSelected
+                            ? AppTheme.emerald.withValues(alpha: 0.28)
+                            : Colors.transparent,
+                        borderRadius: BorderRadius.circular(20),
+                        border: isSelected
+                            ? Border.all(
+                                color: AppTheme.brightEmerald
+                                    .withValues(alpha: 0.5),
+                                width: 1,
+                              )
+                            : null,
+                        boxShadow: isSelected
+                            ? [
+                                BoxShadow(
+                                  color: AppTheme.emerald
+                                      .withValues(alpha: 0.25),
+                                  blurRadius: 10,
+                                  offset: const Offset(0, 2),
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          AnimatedScale(
+                            scale: isSelected ? 1.08 : 1.0,
+                            duration: AppMotion.shortDuration,
+                            curve: AppMotion.curveSpring,
+                            child: Icon(
+                              isSelected ? item.$2 : item.$1,
+                              size: 20,
+                              color: isSelected ? Colors.white : Colors.white60,
+                            ),
+                          ),
+                          AnimatedSize(
+                            duration: AppMotion.shortDuration,
+                            curve: AppMotion.curveEnter,
+                            child: isSelected
+                                ? Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const SizedBox(width: 8),
+                                      Text(
+                                        item.$3,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.2,
+                                        ),
+                                      ),
+                                    ],
+                                  )
+                                : const SizedBox.shrink(),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+              ),
             ),
+          ),
+        ),
+      ),
     );
   }
 
@@ -188,8 +323,9 @@ class _UdharAppState extends State<UdharApp> {
       width: 220,
       padding: const EdgeInsets.fromLTRB(18, 20, 14, 16),
       decoration: const BoxDecoration(
-        color: Colors.white,
-        border: Border(right: BorderSide(color: Color(0xFFE9EDE8))),
+        color: AppTheme.darkTeal,
+        border:
+            Border(right: BorderSide(color: AppTheme.borderColor, width: 0.8)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -198,15 +334,16 @@ class _UdharAppState extends State<UdharApp> {
           const SizedBox(height: 32),
           _buildNavItem(Icons.space_dashboard_outlined, 'Overview', 0),
           _buildNavItem(Icons.people_outline, 'People & ledgers', 1),
+          _buildNavItem(Icons.receipt_long_outlined, 'Transactions', 4),
           _buildNavItem(Icons.call_split_outlined, 'Shared expenses', 2),
           _buildNavItem(Icons.grid_view_rounded, 'Workspaces', 3),
           const Spacer(),
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFFF3F7F5),
+              color: AppTheme.surfaceCard,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFE1EBE6)),
+              border: Border.all(color: AppTheme.borderColor),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -214,7 +351,7 @@ class _UdharAppState extends State<UdharApp> {
                 const Row(
                   children: [
                     Icon(Icons.shield_outlined,
-                        size: 14, color: Color(0xFF18765E)),
+                        size: 14, color: AppTheme.brightEmerald),
                     SizedBox(width: 6),
                     Text(
                       'LOCAL PROTOTYPE',
@@ -222,7 +359,7 @@ class _UdharAppState extends State<UdharApp> {
                         fontSize: 9,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 1.1,
-                        color: Color(0xFF18765E),
+                        color: AppTheme.brightEmerald,
                       ),
                     ),
                   ],
@@ -231,7 +368,7 @@ class _UdharAppState extends State<UdharApp> {
                 const Text(
                   'Records are stored locally in your browser IndexedDB. No cloud sync.',
                   style: TextStyle(
-                      fontSize: 10, color: Color(0xFF6B7B74), height: 1.3),
+                      fontSize: 10, color: AppTheme.mutedLight, height: 1.3),
                 ),
                 const SizedBox(height: 8),
                 TextButton.icon(
@@ -242,7 +379,7 @@ class _UdharAppState extends State<UdharApp> {
                   style: TextButton.styleFrom(
                     padding: EdgeInsets.zero,
                     visualDensity: VisualDensity.compact,
-                    foregroundColor: const Color(0xFF8B5E34),
+                    foregroundColor: AppTheme.amber,
                   ),
                 ),
                 TextButton.icon(
@@ -252,6 +389,7 @@ class _UdharAppState extends State<UdharApp> {
                       style: TextStyle(fontSize: 10)),
                   style: TextButton.styleFrom(
                       padding: EdgeInsets.zero,
+                      foregroundColor: AppTheme.mutedLight,
                       visualDensity: VisualDensity.compact),
                 ),
                 TextButton.icon(
@@ -261,6 +399,7 @@ class _UdharAppState extends State<UdharApp> {
                       style: TextStyle(fontSize: 10)),
                   style: TextButton.styleFrom(
                       padding: EdgeInsets.zero,
+                      foregroundColor: AppTheme.mutedLight,
                       visualDensity: VisualDensity.compact),
                 ),
               ],
@@ -278,12 +417,12 @@ class _UdharAppState extends State<UdharApp> {
           width: 38,
           height: 38,
           decoration: BoxDecoration(
-            color: const Color(0xFF18765E),
+            color: AppTheme.emerald,
             borderRadius: BorderRadius.circular(12),
             boxShadow: [
               BoxShadow(
-                color: const Color(0xFF18765E).withValues(alpha: 0.25),
-                blurRadius: 8,
+                color: AppTheme.emerald.withValues(alpha: 0.35),
+                blurRadius: 10,
                 offset: const Offset(0, 3),
               ),
             ],
@@ -297,6 +436,7 @@ class _UdharAppState extends State<UdharApp> {
           children: [
             Text('udharbook',
                 style: TextStyle(
+                    color: Colors.white,
                     fontSize: 18,
                     fontWeight: FontWeight.w800,
                     letterSpacing: -0.6)),
@@ -305,7 +445,7 @@ class _UdharAppState extends State<UdharApp> {
                     fontSize: 8,
                     fontWeight: FontWeight.w700,
                     letterSpacing: 1.3,
-                    color: Color(0xFF87928D))),
+                    color: AppTheme.mutedLight)),
           ],
         ),
       ],
@@ -320,21 +460,21 @@ class _UdharAppState extends State<UdharApp> {
         color: Colors.transparent,
         child: ListTile(
           dense: true,
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
           selected: isSelected,
-          selectedTileColor: const Color(0xFFEAF4EF),
+          selectedTileColor: AppTheme.glassEmerald,
           leading: Icon(
             icon,
             size: 19,
-            color: isSelected ? const Color(0xFF18765E) : const Color(0xFF788780),
+            color: isSelected ? AppTheme.brightEmerald : AppTheme.mutedLight,
           ),
           title: Text(
             text,
             style: TextStyle(
               fontSize: 13,
               fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-              color:
-                  isSelected ? const Color(0xFF18765E) : const Color(0xFF33413E),
+              color: isSelected ? Colors.white : AppTheme.mutedLight,
             ),
           ),
           onTap: () => setState(() => _selectedNav = index),
@@ -360,8 +500,15 @@ class _UdharAppState extends State<UdharApp> {
               width: 32,
               height: 32,
               decoration: BoxDecoration(
-                color: const Color(0xFF18765E),
+                color: AppTheme.emerald,
                 borderRadius: BorderRadius.circular(10),
+                boxShadow: [
+                  BoxShadow(
+                    color: AppTheme.emerald.withValues(alpha: 0.3),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ],
               ),
               child: const Icon(Icons.account_balance_wallet_rounded,
                   color: Colors.white, size: 18),
@@ -369,6 +516,7 @@ class _UdharAppState extends State<UdharApp> {
             const SizedBox(width: 8),
             const Text('udharbook',
                 style: TextStyle(
+                    color: Colors.white,
                     fontSize: 16,
                     fontWeight: FontWeight.w800,
                     letterSpacing: -0.5)),
@@ -376,20 +524,21 @@ class _UdharAppState extends State<UdharApp> {
           ] else ...[
             Text(_todayLabel(),
                 style: const TextStyle(
-                    color: Color(0xFF7A8982),
+                    color: AppTheme.mutedLight,
                     fontSize: 13,
                     fontWeight: FontWeight.w500)),
             const Spacer(),
           ],
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
             decoration: BoxDecoration(
-              color: Colors.white,
+              color: AppTheme.surfaceCard,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFE2E8E1)),
+              border: Border.all(color: AppTheme.borderColor),
             ),
             child: DropdownButtonHideUnderline(
               child: DropdownButton<String>(
+                dropdownColor: AppTheme.darkTeal,
                 value: value,
                 isDense: true,
                 items: names.map((x) {
@@ -399,8 +548,8 @@ class _UdharAppState extends State<UdharApp> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         const Icon(Icons.grid_view_rounded,
-                            size: 13, color: Color(0xFF18765E)),
-                        const SizedBox(width: 4),
+                            size: 13, color: AppTheme.brightEmerald),
+                        const SizedBox(width: 6),
                         ConstrainedBox(
                           constraints:
                               BoxConstraints(maxWidth: wide ? 140 : 85),
@@ -408,7 +557,9 @@ class _UdharAppState extends State<UdharApp> {
                             x,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                                fontSize: 11, fontWeight: FontWeight.w600),
+                                color: Colors.white,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600),
                           ),
                         ),
                       ],
@@ -420,43 +571,154 @@ class _UdharAppState extends State<UdharApp> {
               ),
             ),
           ),
+          const SizedBox(width: 8),
+          SyncStatusIndicator(
+            syncEngine: context.watch<SyncEngine>(),
+            activeWorkspaceId: workspaces
+                    .where((w) => w.name == _activeWorkspaceName)
+                    .firstOrNull
+                    ?.id ??
+                'default-workspace',
+          ),
+          if (workspaces.any((w) => w.name == _activeWorkspaceName)) ...[
+            const SizedBox(width: 4),
+            IconButton(
+              tooltip: 'Invite member to workspace',
+              icon: const Icon(Icons.group_add_rounded,
+                  size: 19, color: AppTheme.brightEmerald),
+              onPressed: () {
+                final ws = workspaces
+                    .firstWhere((w) => w.name == _activeWorkspaceName);
+                InvitationDialogs.showInviteModal(
+                  context,
+                  workspaceId: ws.id,
+                  workspaceName: ws.name,
+                  authService: context.read<AuthSessionService>(),
+                );
+              },
+            ),
+            IconButton(
+              tooltip: 'Manage workspace members',
+              icon: const Icon(Icons.people_outline_rounded,
+                  size: 19, color: AppTheme.mutedLight),
+              onPressed: () {
+                final ws = workspaces
+                    .firstWhere((w) => w.name == _activeWorkspaceName);
+                InvitationDialogs.showManageMembersModal(
+                  context,
+                  workspaceId: ws.id,
+                  workspaceName: ws.name,
+                  authService: context.read<AuthSessionService>(),
+                );
+              },
+            ),
+          ],
+          IconButton(
+            tooltip: 'Join workspace with code',
+            icon: const Icon(Icons.vpn_key_outlined,
+                size: 18, color: AppTheme.mutedLight),
+            onPressed: () {
+              InvitationDialogs.showJoinModal(
+                context,
+                authService: context.read<AuthSessionService>(),
+                onJoined: () => setState(() {}),
+              );
+            },
+          ),
           if (wide) ...[
-            const SizedBox(width: 8),
+            const SizedBox(width: 4),
             IconButton(
               tooltip: 'Reset sample data',
               icon: const Icon(Icons.restart_alt_rounded,
-                  size: 20, color: Color(0xFF788780)),
+                  size: 20, color: AppTheme.mutedLight),
               onPressed: _confirmResetData,
             ),
           ],
           PopupMenuButton<String>(
             tooltip: 'Settings & data',
             icon: const Icon(Icons.settings_outlined,
-                size: 20, color: Color(0xFF788780)),
+                size: 20, color: AppTheme.mutedLight),
             padding: EdgeInsets.zero,
+            color: AppTheme.darkTeal,
             constraints: const BoxConstraints(),
             onSelected: (action) {
               if (action == 'export') _exportBackup();
               if (action == 'import') _importBackup();
               if (action == 'reset') _confirmResetData();
+              if (action == 'audit_log') {
+                final ws = workspaces.firstWhere(
+                  (w) => w.name == _activeWorkspaceName,
+                  orElse: () => workspaces.isNotEmpty
+                      ? workspaces.first
+                      : Workspace(id: 'default-workspace', name: 'Default'),
+                );
+                AuditLogDialog.show(
+                  context,
+                  workspaceId: ws.id,
+                  workspaceName: ws.name,
+                  authService: context.read<AuthSessionService>(),
+                );
+              }
             },
             itemBuilder: (context) => [
               if (!wide)
                 const PopupMenuItem(
-                    value: 'reset', child: Text('Reset sample data')),
-              const PopupMenuItem(value: 'export', child: Text('Export backup')),
-              const PopupMenuItem(value: 'import', child: Text('Import backup')),
+                    value: 'reset',
+                    child: Text('Reset sample data',
+                        style: TextStyle(color: Colors.white))),
+              const PopupMenuItem(
+                  value: 'export',
+                  child: Text('Export backup',
+                      style: TextStyle(color: Colors.white))),
+              const PopupMenuItem(
+                  value: 'import',
+                  child: Text('Import backup',
+                      style: TextStyle(color: Colors.white))),
+              const PopupMenuItem(
+                  value: 'audit_log',
+                  child: Row(
+                    children: [
+                      Icon(Icons.security_rounded,
+                          size: 16, color: AppTheme.softEmerald),
+                      SizedBox(width: 8),
+                      Text('Audit Trail',
+                          style: TextStyle(color: Colors.white)),
+                    ],
+                  )),
             ],
           ),
           const SizedBox(width: 6),
-          const CircleAvatar(
-            radius: 14,
-            backgroundColor: Color(0xFFE5EEE8),
-            child: Text('U',
-                style: TextStyle(
-                    color: Color(0xFF18765E),
-                    fontWeight: FontWeight.bold,
-                    fontSize: 11)),
+          Consumer<AuthSessionService>(
+            builder: (context, auth, _) {
+              return InkWell(
+                borderRadius: BorderRadius.circular(16),
+                onTap: () {
+                  if (auth.isAuthenticated) {
+                    AuthDialogs.showProfileModal(context, auth);
+                  } else {
+                    AuthDialogs.showLoginModal(context, auth);
+                  }
+                },
+                child: CircleAvatar(
+                  radius: 14,
+                  backgroundColor: auth.isAuthenticated
+                      ? AppTheme.emerald
+                      : AppTheme.surfaceCard,
+                  child: Text(
+                    auth.currentUser?.displayName.isNotEmpty == true
+                        ? auth.currentUser!.displayName[0].toUpperCase()
+                        : 'U',
+                    style: TextStyle(
+                      color: auth.isAuthenticated
+                          ? Colors.white
+                          : AppTheme.brightEmerald,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 11,
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
         ],
       ),
@@ -498,26 +760,43 @@ class _UdharAppState extends State<UdharApp> {
     List<Person> people,
     List<Workspace> workspaces,
     List<SharedExpense> sharedExpenses,
+    List<RecurringBill> recurringBills,
+    List<CategoryBudget> budgets,
     List<ScheduledReminder> reminders,
   ) {
+    final Widget page;
     if (_selectedNav == 1) {
-      return _buildPeoplePage(context, people, transactions, wide);
-    }
-    if (_selectedNav == 2) {
-      return _buildExpensesPage(
-          context, transactions, people, workspaces, sharedExpenses, wide);
-    }
-    if (_selectedNav == 3) {
-      return _buildWorkspacePage(context, workspaces, wide);
+      page = _buildPeoplePage(context, people, transactions, workspaces, wide);
+    } else if (_selectedNav == 2) {
+      page = _buildExpensesPage(
+        context,
+        transactions,
+        people,
+        workspaces,
+        sharedExpenses,
+        recurringBills,
+        budgets,
+        wide,
+      );
+    } else if (_selectedNav == 3) {
+      page = _buildWorkspacePage(context, workspaces, wide);
+    } else if (_selectedNav == 4) {
+      page = _buildTransactionsPage(
+          context, transactions, people, workspaces, wide);
+    } else {
+      page = _buildDashboardPage(
+        context,
+        wide,
+        transactions,
+        people,
+        workspaces,
+        reminders,
+      );
     }
 
-    return _buildDashboardPage(
-      context,
-      wide,
-      transactions,
-      people,
-      workspaces,
-      reminders,
+    return AppTabContentSwitcher(
+      selectedIndex: _selectedNav,
+      child: page,
     );
   }
 
@@ -557,90 +836,170 @@ class _UdharAppState extends State<UdharApp> {
                     : -t.amount.paisa));
 
     return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 4, wide ? 32 : 16, 28),
+      padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 4, wide ? 32 : 16, wide ? 28 : 96),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
+          AppStaggeredEntrance(
+            index: 0,
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('Good afternoon, Umair',
+                          style: TextStyle(
+                              color: Colors.white,
+                              fontSize: wide ? 26 : 22,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.7)),
+                      const SizedBox(height: 4),
+                      const Text(
+                          'Keep every debt, payment, and split in clear view.',
+                          style: TextStyle(
+                              color: AppTheme.mutedLight, fontSize: 13)),
+                    ],
+                  ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text('Good afternoon, Umair',
-                        style: TextStyle(
-                            fontSize: wide ? 26 : 22,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.7)),
-                    const SizedBox(height: 4),
-                    const Text(
-                        'Keep every debt, payment, and split in clear view.',
-                        style:
-                            TextStyle(color: Color(0xFF7A8982), fontSize: 13)),
+                    AppScaleTap(
+                      onTap: () => showNoteImportDialog(
+                        context,
+                        people: people,
+                        workspaces: workspaces,
+                        activeWorkspaceName: _activeWorkspaceName,
+                        onImportSuccess: () => setState(() {}),
+                      ),
+                      child: FilledButton.tonalIcon(
+                        onPressed: () => showNoteImportDialog(
+                          context,
+                          people: people,
+                          workspaces: workspaces,
+                          activeWorkspaceName: _activeWorkspaceName,
+                          onImportSuccess: () => setState(() {}),
+                        ),
+                        icon: const Icon(Icons.document_scanner_rounded,
+                            size: 15, color: AppTheme.brightEmerald),
+                        label: const Text('Import Notes',
+                            style: TextStyle(fontSize: 12)),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppTheme.glassEmerald,
+                          foregroundColor: Colors.white,
+                          side: BorderSide(
+                              color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    AppScaleTap(
+                      onTap: () => _showAddPersonDialog(context),
+                      child: OutlinedButton.icon(
+                        onPressed: () => _showAddPersonDialog(context),
+                        icon: const Icon(Icons.person_add_alt_1,
+                            size: 15, color: AppTheme.brightEmerald),
+                        label: const Text('Add person',
+                            style: TextStyle(fontSize: 12, color: Colors.white)),
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor: AppTheme.surfaceCard,
+                          side: const BorderSide(color: AppTheme.borderColor),
+                          shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14)),
+                        ),
+                      ),
+                    ),
                   ],
                 ),
-              ),
-              OutlinedButton.icon(
-                onPressed: () => _showAddPersonDialog(context),
-                icon: const Icon(Icons.person_add_alt_1, size: 16),
-                label: const Text('Add person'),
-                style: OutlinedButton.styleFrom(
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
           const SizedBox(height: 20),
           _buildDueRemindersBanner(context, reminders),
-          _buildHero(),
+          AppStaggeredEntrance(
+            index: 1,
+            child: _buildHero(),
+          ),
           const SizedBox(height: 16),
-          _buildMetrics(receivable, payable, transactions, people.length),
+          AppStaggeredEntrance(
+            index: 2,
+            child: _buildMetrics(receivable, payable, transactions, people.length),
+          ),
           const SizedBox(height: 22),
-          _buildQuickAddCard(context, people, workspaces),
+          AppStaggeredEntrance(
+            index: 3,
+            child: _buildQuickAddCard(context, people, workspaces),
+          ),
           const SizedBox(height: 26),
-          Row(
-            children: [
-              const Expanded(
-                  child: Text('Recent activity',
-                      style: TextStyle(
-                          fontSize: 18, fontWeight: FontWeight.w800))),
-              TextButton(
-                onPressed: () => setState(() => _selectedNav = 1),
-                child: const Text('View ledger'),
-              ),
-            ],
+          AppStaggeredEntrance(
+            index: 4,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                        child: Text('Recent activity',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800))),
+                    TextButton(
+                      onPressed: () => setState(() => _selectedNav = 4),
+                      style: TextButton.styleFrom(
+                          foregroundColor: AppTheme.brightEmerald),
+                      child: const Text('View ledger'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (transactions.isEmpty)
+                  Container(
+                    padding: const EdgeInsets.all(24),
+                    alignment: Alignment.center,
+                    child: const Text('No transactions recorded for this workspace.',
+                        style: TextStyle(color: AppTheme.mutedLight)),
+                  )
+                else
+                  ...transactions
+                      .take(6)
+                      .map((t) => _buildTransactionTile(t, people)),
+              ],
+            ),
           ),
-          const SizedBox(height: 8),
-          if (transactions.isEmpty)
-            Container(
-              padding: const EdgeInsets.all(24),
-              alignment: Alignment.center,
-              child: const Text('No transactions recorded for this workspace.',
-                  style: TextStyle(color: Color(0xFF85918B))),
-            )
-          else
-            ...transactions
-                .take(6)
-                .map((t) => _buildTransactionTile(t, people)),
           const SizedBox(height: 24),
-          Row(
-            children: [
-              const Expanded(
-                  child: Text('Your spaces',
-                      style: TextStyle(
-                          fontSize: 18, fontWeight: FontWeight.w800))),
-              TextButton(
-                onPressed: () => setState(() => _selectedNav = 3),
-                child: const Text('Manage spaces'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Wrap(
-            spacing: 12,
-            runSpacing: 12,
-            children: workspaces.map(_buildWorkspaceCard).toList(),
+          AppStaggeredEntrance(
+            index: 5,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                        child: Text('Your spaces',
+                            style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 18,
+                                fontWeight: FontWeight.w800))),
+                    TextButton(
+                      onPressed: () => setState(() => _selectedNav = 3),
+                      style: TextButton.styleFrom(
+                          foregroundColor: AppTheme.brightEmerald),
+                      child: const Text('Manage spaces'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 12,
+                  children: workspaces.map(_buildWorkspaceCard).toList(),
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -653,15 +1012,17 @@ class _UdharAppState extends State<UdharApp> {
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
         gradient: const LinearGradient(
-          colors: [Color(0xFF134E41), Color(0xFF18765E), Color(0xFF289476)],
+          colors: [Color(0xFF0E382E), Color(0xFF135342), Color(0xFF19775E)],
           begin: Alignment.topLeft,
           end: Alignment.bottomRight,
         ),
-        borderRadius: BorderRadius.circular(22),
+        borderRadius: BorderRadius.circular(24),
+        border:
+            Border.all(color: Colors.white.withValues(alpha: 0.14), width: 0.8),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF18765E).withValues(alpha: 0.22),
-            blurRadius: 22,
+            color: const Color(0xFF1B8E6E).withValues(alpha: 0.28),
+            blurRadius: 24,
             offset: const Offset(0, 8),
           ),
         ],
@@ -683,7 +1044,7 @@ class _UdharAppState extends State<UdharApp> {
               Row(
                 children: [
                   const Icon(Icons.auto_awesome_rounded,
-                      color: Color(0xFFF9D48F), size: 16),
+                      color: AppTheme.amber, size: 16),
                   const SizedBox(width: 8),
                   Text(
                     'FINANCIAL CLARITY',
@@ -735,14 +1096,14 @@ class _UdharAppState extends State<UdharApp> {
   }
 
   Widget _buildHeroButton(String label, IconData icon, VoidCallback onTap) {
-    return InkWell(
+    return AppScaleTap(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(12),
+      pressedScale: 0.95,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(12),
+          color: Colors.white.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(14),
           border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
         ),
         child: Row(
@@ -778,14 +1139,16 @@ class _UdharAppState extends State<UdharApp> {
                 'You will get',
                 Money.fromPaisa(receivable).formatted,
                 Icons.south_west_rounded,
-                const Color(0xFF18805E)),
+                AppTheme.brightEmerald,
+                moneyValue: Money.fromPaisa(receivable)),
             _buildMetricCard(
                 'You will give',
                 Money.fromPaisa(payable).formatted,
                 Icons.north_east_rounded,
-                const Color(0xFFE28E3A)),
+                AppTheme.amber,
+                moneyValue: Money.fromPaisa(payable)),
             _buildMetricCard('Active contacts', '$peopleCount people',
-                Icons.people_alt_outlined, const Color(0xFF5B6FD1)),
+                Icons.people_alt_outlined, AppTheme.softEmerald),
             _buildMetricCard('Transactions', '${transactions.length} entries',
                 Icons.receipt_long_outlined, const Color(0xFF388BAE)),
           ],
@@ -795,30 +1158,64 @@ class _UdharAppState extends State<UdharApp> {
   }
 
   Widget _buildMetricCard(
-      String title, String value, IconData icon, Color color) {
-    return Container(
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFE8ECE6)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, color: color, size: 20),
-          const Spacer(),
-          Text(title,
-              style: const TextStyle(fontSize: 11, color: Color(0xFF85918B))),
-          const SizedBox(height: 4),
-          Text(
-            value,
-            style: const TextStyle(
-                fontSize: 16, fontWeight: FontWeight.w800, letterSpacing: -0.3),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-          ),
-        ],
+      String title, String value, IconData icon, Color color,
+      {Money? moneyValue}) {
+    return AppScaleTap(
+      pressedScale: 0.97,
+      child: Container(
+        padding: const EdgeInsets.all(15),
+        decoration: BoxDecoration(
+          color: AppTheme.surfaceCard,
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: AppTheme.borderColor, width: 0.8),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.18),
+              blurRadius: 10,
+              offset: const Offset(0, 4),
+            ),
+          ],
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: 0.15),
+                shape: BoxShape.circle,
+              ),
+              child: Icon(icon, color: color, size: 18),
+            ),
+            const Spacer(),
+            Text(title,
+                style: const TextStyle(
+                    fontSize: 11,
+                    color: AppTheme.mutedLight,
+                    fontWeight: FontWeight.w500)),
+            const SizedBox(height: 4),
+            if (moneyValue != null)
+              AnimatedMoneyText(
+                money: moneyValue,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3),
+              )
+            else
+              Text(
+                value,
+                style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 16,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -828,9 +1225,16 @@ class _UdharAppState extends State<UdharApp> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: const Color(0xFFEAF4EF),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0xFFD5E8DD)),
+        color: AppTheme.surfaceCard,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: AppTheme.borderColor, width: 0.8),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.20),
+            blurRadius: 16,
+            offset: const Offset(0, 4),
+          ),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -838,30 +1242,37 @@ class _UdharAppState extends State<UdharApp> {
           Row(
             children: [
               Container(
-                width: 32,
-                height: 32,
+                width: 34,
+                height: 34,
                 decoration: BoxDecoration(
-                  color: Colors.white,
+                  color: AppTheme.emerald.withValues(alpha: 0.20),
                   borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                      color: AppTheme.emerald.withValues(alpha: 0.40)),
                 ),
                 child: const Icon(Icons.auto_awesome,
-                    color: Color(0xFF18765E), size: 18),
+                    color: AppTheme.softEmerald, size: 18),
               ),
               const SizedBox(width: 10),
               const Text('Smart Assistant',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800)),
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w800)),
               const Spacer(),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF18765E).withValues(alpha: 0.12),
+                  color: AppTheme.emerald.withValues(alpha: 0.20),
                   borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                      color: AppTheme.emerald.withValues(alpha: 0.35)),
                 ),
                 child: const Text(
                   'DRAFT FIRST',
                   style: TextStyle(
                       fontSize: 9,
-                      color: Color(0xFF18765E),
+                      color: AppTheme.brightEmerald,
                       fontWeight: FontWeight.w800,
                       letterSpacing: 0.8),
                 ),
@@ -872,18 +1283,21 @@ class _UdharAppState extends State<UdharApp> {
           TextField(
             controller: _inputController,
             onChanged: _onInputChanged,
+            style: const TextStyle(color: Colors.white),
             decoration: InputDecoration(
+              filled: true,
+              fillColor: AppTheme.deepTeal,
               hintText:
                   'e.g. “Gave Ali 5k for dinner” or “Received 25000 rent from Sara”',
               hintStyle:
-                  const TextStyle(color: Color(0xFF919E97), fontSize: 13),
-              prefixIcon:
-                  const Icon(Icons.edit_note_rounded, color: Color(0xFF7A8D83)),
+                  const TextStyle(color: AppTheme.muted, fontSize: 13),
+              prefixIcon: const Icon(Icons.edit_note_rounded,
+                  color: AppTheme.mutedLight),
               suffixIcon: IconButton(
                 icon: const Icon(Icons.send_rounded,
                     color: Colors.white, size: 18),
                 style: IconButton.styleFrom(
-                  backgroundColor: const Color(0xFF18765E),
+                  backgroundColor: AppTheme.emerald,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12)),
                 ),
@@ -896,6 +1310,48 @@ class _UdharAppState extends State<UdharApp> {
           if (_draft != null) ...[
             const SizedBox(height: 14),
             _buildInteractiveDraftCard(context, people, workspaces),
+          ] else ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Icon(Icons.tips_and_updates_outlined,
+                    size: 13, color: AppTheme.mutedLight),
+                const SizedBox(width: 6),
+                const Text(
+                  'Have notes in Keep or Apple Notes?',
+                  style: TextStyle(fontSize: 11, color: AppTheme.mutedLight),
+                ),
+                const Spacer(),
+                AppScaleTap(
+                  onTap: () => showNoteImportDialog(
+                    context,
+                    people: people,
+                    workspaces: workspaces,
+                    activeWorkspaceName: _activeWorkspaceName,
+                    onImportSuccess: () => setState(() {}),
+                  ),
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 2),
+                      visualDensity: VisualDensity.compact,
+                      foregroundColor: AppTheme.brightEmerald,
+                    ),
+                    onPressed: () => showNoteImportDialog(
+                      context,
+                      people: people,
+                      workspaces: workspaces,
+                      activeWorkspaceName: _activeWorkspaceName,
+                      onImportSuccess: () => setState(() {}),
+                    ),
+                    icon: const Icon(Icons.document_scanner_rounded, size: 14),
+                    label: const Text('Import Keep / Notes',
+                        style: TextStyle(
+                            fontSize: 11, fontWeight: FontWeight.w700)),
+                  ),
+                ),
+              ],
+            ),
           ],
         ],
       ),
@@ -924,9 +1380,9 @@ class _UdharAppState extends State<UdharApp> {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: const Color(0xFFDFE7E2)),
+        color: AppTheme.surfaceCardLight,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: AppTheme.borderColor),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -934,24 +1390,29 @@ class _UdharAppState extends State<UdharApp> {
           Row(
             children: [
               const Icon(Icons.fact_check_outlined,
-                  color: Color(0xFF18765E), size: 18),
+                  color: AppTheme.brightEmerald, size: 18),
               const SizedBox(width: 8),
               const Text('Draft Transaction Review',
-                  style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13)),
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13)),
               const Spacer(),
               if (effectiveAmount != null)
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEAF5EE),
+                    color: AppTheme.glassEmerald,
                     borderRadius: BorderRadius.circular(8),
+                    border: Border.all(
+                        color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
                   ),
                   child: Text(
                     effectiveAmount.formatted,
                     style: const TextStyle(
                         fontWeight: FontWeight.w800,
-                        color: Color(0xFF18765E),
+                        color: AppTheme.brightEmerald,
                         fontSize: 13),
                   ),
                 ),
@@ -962,7 +1423,7 @@ class _UdharAppState extends State<UdharApp> {
             d.description?.isEmpty == true
                 ? d.rawText
                 : d.description ?? d.rawText,
-            style: const TextStyle(fontSize: 12, color: Color(0xFF5E6D66)),
+            style: const TextStyle(fontSize: 12, color: AppTheme.mutedLight),
           ),
           const Divider(height: 20),
 
@@ -972,7 +1433,7 @@ class _UdharAppState extends State<UdharApp> {
             style: TextStyle(
                 fontSize: 11,
                 fontWeight: FontWeight.w700,
-                color: Color(0xFF7A8D83)),
+                color: AppTheme.mutedLight),
           ),
           const SizedBox(height: 8),
 
@@ -981,7 +1442,10 @@ class _UdharAppState extends State<UdharApp> {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               const Text('Contact: ',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600)),
               const SizedBox(width: 6),
               Expanded(
                 child: SingleChildScrollView(
@@ -995,9 +1459,13 @@ class _UdharAppState extends State<UdharApp> {
                           padding: const EdgeInsets.only(right: 6),
                           child: ChoiceChip(
                             label: Text(p.name,
-                                style: const TextStyle(fontSize: 11)),
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: selected
+                                        ? Colors.white
+                                        : AppTheme.mutedLight)),
                             selected: selected,
-                            selectedColor: const Color(0xFFD6EDE0),
+                            selectedColor: AppTheme.emerald.withValues(alpha: 0.4),
                             onSelected: (val) {
                               setState(() {
                                 _selectedPersonName = val ? p.name : null;
@@ -1006,6 +1474,43 @@ class _UdharAppState extends State<UdharApp> {
                           ),
                         );
                       }),
+                      if (matchedPerson == null &&
+                          effectivePersonName != null &&
+                          effectivePersonName.trim().isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ActionChip(
+                            avatar: const Icon(Icons.person_add_alt_1,
+                                size: 14, color: AppTheme.brightEmerald),
+                            label: Text('+ Add "$effectivePersonName"',
+                                style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.brightEmerald)),
+                            backgroundColor:
+                                AppTheme.emerald.withValues(alpha: 0.2),
+                            side: const BorderSide(
+                                color: AppTheme.brightEmerald, width: 0.8),
+                            onPressed: () async {
+                              final personRepo =
+                                  context.read<IPersonRepository>();
+                              final messenger = ScaffoldMessenger.of(context);
+                              final newPerson =
+                                  Person(name: effectivePersonName.trim());
+                              await personRepo.save(newPerson);
+                              if (mounted) {
+                                setState(() =>
+                                    _selectedPersonName = newPerson.name);
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                      content: Text(
+                                          'Added "${newPerson.name}" to contacts.')),
+                                );
+                              }
+                            },
+                          ),
+                        ),
+                      ],
                       ActionChip(
                         avatar: const Icon(Icons.add, size: 14),
                         label:
@@ -1036,7 +1541,10 @@ class _UdharAppState extends State<UdharApp> {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               const Text('Amount: ',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600)),
               const SizedBox(width: 6),
               Expanded(
                 child: SingleChildScrollView(
@@ -1049,9 +1557,14 @@ class _UdharAppState extends State<UdharApp> {
                           padding: const EdgeInsets.only(right: 6),
                           child: ChoiceChip(
                             label: Text('Rs $rupees',
-                                style: const TextStyle(fontSize: 11)),
+                                style: TextStyle(
+                                    fontSize: 11,
+                                    color: selected
+                                        ? Colors.white
+                                        : AppTheme.mutedLight)),
                             selected: selected,
-                            selectedColor: const Color(0xFFD6EDE0),
+                            selectedColor:
+                                AppTheme.emerald.withValues(alpha: 0.4),
                             onSelected: (val) {
                               setState(() {
                                 _overrideAmount =
@@ -1068,9 +1581,11 @@ class _UdharAppState extends State<UdharApp> {
                           padding: const EdgeInsets.only(right: 6),
                           child: ChoiceChip(
                             label: Text(effectiveAmount.formatted,
-                                style: const TextStyle(fontSize: 11)),
+                                style: const TextStyle(
+                                    fontSize: 11, color: Colors.white)),
                             selected: true,
-                            selectedColor: const Color(0xFFD6EDE0),
+                            selectedColor:
+                                AppTheme.emerald.withValues(alpha: 0.4),
                             onSelected: (_) {},
                           ),
                         ),
@@ -1105,7 +1620,10 @@ class _UdharAppState extends State<UdharApp> {
             crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               const Text('Intent: ',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600)),
               const SizedBox(width: 6),
               Expanded(
                 child: SingleChildScrollView(
@@ -1130,10 +1648,15 @@ class _UdharAppState extends State<UdharApp> {
                       return Padding(
                         padding: const EdgeInsets.only(right: 6),
                         child: ChoiceChip(
-                          label:
-                              Text(label, style: const TextStyle(fontSize: 11)),
+                          label: Text(label,
+                              style: TextStyle(
+                                  fontSize: 11,
+                                  color: selected
+                                      ? Colors.white
+                                      : AppTheme.mutedLight)),
                           selected: selected,
-                          selectedColor: const Color(0xFFD6EDE0),
+                          selectedColor:
+                              AppTheme.emerald.withValues(alpha: 0.4),
                           onSelected: (val) {
                             setState(() {
                               _overrideIntent = val ? intent : null;
@@ -1160,8 +1683,8 @@ class _UdharAppState extends State<UdharApp> {
                     fontSize: 11,
                     fontWeight: FontWeight.w600,
                     color: isComplete
-                        ? const Color(0xFF18765E)
-                        : const Color(0xFFB5702A),
+                        ? AppTheme.brightEmerald
+                        : AppTheme.amber,
                   ),
                 ),
               ),
@@ -1169,7 +1692,7 @@ class _UdharAppState extends State<UdharApp> {
                 icon: const Icon(Icons.check, size: 16),
                 label: Text(_saving ? 'Saving…' : 'Confirm & Save'),
                 style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF18765E),
+                  backgroundColor: AppTheme.emerald,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12)),
                 ),
@@ -1203,12 +1726,12 @@ class _UdharAppState extends State<UdharApp> {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: AppTheme.surfaceCardLight,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: const Color(0xFFDFE7E2)),
+        border: Border.all(color: AppTheme.borderColor),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF18765E).withValues(alpha: 0.06),
+            color: Colors.black.withValues(alpha: 0.25),
             blurRadius: 16,
             offset: const Offset(0, 4),
           ),
@@ -1224,11 +1747,13 @@ class _UdharAppState extends State<UdharApp> {
                 width: 32,
                 height: 32,
                 decoration: BoxDecoration(
-                  color: const Color(0xFFEAF5EE),
+                  color: AppTheme.glassEmerald,
                   borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                      color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
                 ),
                 child: const Icon(Icons.calculate_outlined,
-                    color: Color(0xFF18765E), size: 18),
+                    color: AppTheme.brightEmerald, size: 18),
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -1238,12 +1763,14 @@ class _UdharAppState extends State<UdharApp> {
                     Text(
                       'Shared ${split.title} Breakdown',
                       style: const TextStyle(
-                          fontWeight: FontWeight.w800, fontSize: 14),
+                          color: Colors.white,
+                          fontWeight: FontWeight.w800,
+                          fontSize: 14),
                     ),
                     Text(
                       'Total bill: ${split.totalAmount.formatted}',
                       style: const TextStyle(
-                          fontSize: 11, color: Color(0xFF7A8D83)),
+                          fontSize: 11, color: AppTheme.mutedLight),
                     ),
                   ],
                 ),
@@ -1252,14 +1779,16 @@ class _UdharAppState extends State<UdharApp> {
                 padding:
                     const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFEAF5EE),
+                  color: AppTheme.glassEmerald,
                   borderRadius: BorderRadius.circular(8),
+                  border: Border.all(
+                      color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
                 ),
                 child: Text(
                   split.totalAmount.formatted,
                   style: const TextStyle(
                       fontWeight: FontWeight.w800,
-                      color: Color(0xFF18765E),
+                      color: AppTheme.brightEmerald,
                       fontSize: 13),
                 ),
               ),
@@ -1271,9 +1800,9 @@ class _UdharAppState extends State<UdharApp> {
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
-              color: const Color(0xFFF7FAF8),
+              color: AppTheme.deepTeal,
               borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: const Color(0xFFE5EDE8)),
+              border: Border.all(color: AppTheme.borderColor),
             ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -1282,7 +1811,7 @@ class _UdharAppState extends State<UdharApp> {
                     style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
-                        color: Color(0xFF7A8D83))),
+                        color: AppTheme.mutedLight)),
                 const SizedBox(height: 6),
                 Wrap(
                   spacing: 12,
@@ -1295,8 +1824,8 @@ class _UdharAppState extends State<UdharApp> {
                         CircleAvatar(
                           radius: 9,
                           backgroundColor: isUser
-                              ? const Color(0xFF18765E)
-                              : const Color(0xFFE5EEE8),
+                              ? AppTheme.emerald
+                              : AppTheme.surfaceCardLight,
                           child: Text(
                             isUser ? 'Y' : e.key[0].toUpperCase(),
                             style: TextStyle(
@@ -1304,7 +1833,7 @@ class _UdharAppState extends State<UdharApp> {
                               fontWeight: FontWeight.w800,
                               color: isUser
                                   ? Colors.white
-                                  : const Color(0xFF18765E),
+                                  : AppTheme.brightEmerald,
                             ),
                           ),
                         ),
@@ -1316,8 +1845,8 @@ class _UdharAppState extends State<UdharApp> {
                             fontWeight:
                                 isUser ? FontWeight.w800 : FontWeight.w600,
                             color: isUser
-                                ? const Color(0xFF18765E)
-                                : const Color(0xFF33413E),
+                                ? AppTheme.brightEmerald
+                                : Colors.white,
                           ),
                         ),
                       ],
@@ -1329,13 +1858,13 @@ class _UdharAppState extends State<UdharApp> {
                   Row(
                     children: [
                       const Icon(Icons.warning_amber_rounded,
-                          size: 14, color: Color(0xFFB5702A)),
+                          size: 14, color: AppTheme.amber),
                       const SizedBox(width: 6),
                       Text(
                         'Unaccounted gap: ${remainingGap.formatted} (Total paid: ${split.totalPaid.formatted} of ${split.totalAmount.formatted})',
                         style: const TextStyle(
                             fontSize: 11,
-                            color: Color(0xFFB5702A),
+                            color: AppTheme.amber,
                             fontWeight: FontWeight.w600),
                       ),
                     ],
@@ -1350,13 +1879,16 @@ class _UdharAppState extends State<UdharApp> {
           Row(
             children: [
               const Text('Number of people sharing: ',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                  style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700)),
               const Spacer(),
               if (split.participantCount == null)
                 const Text('Required to calculate',
                     style: TextStyle(
                         fontSize: 10,
-                        color: Color(0xFFB5702A),
+                        color: AppTheme.amber,
                         fontWeight: FontWeight.w600)),
             ],
           ),
@@ -1371,9 +1903,13 @@ class _UdharAppState extends State<UdharApp> {
                     padding: const EdgeInsets.only(right: 8),
                     child: ChoiceChip(
                       label: Text('$count People',
-                          style: const TextStyle(fontSize: 12)),
+                          style: TextStyle(
+                              fontSize: 12,
+                              color: isSelected
+                                  ? Colors.white
+                                  : AppTheme.mutedLight)),
                       selected: isSelected,
-                      selectedColor: const Color(0xFFD6EDE0),
+                      selectedColor: AppTheme.emerald.withValues(alpha: 0.4),
                       onSelected: (val) {
                         final updated = split.copyWith(
                             participantCount: val ? count : null);
@@ -1388,9 +1924,10 @@ class _UdharAppState extends State<UdharApp> {
                     padding: const EdgeInsets.only(right: 8),
                     child: ChoiceChip(
                       label: Text('${split.participantCount} People',
-                          style: const TextStyle(fontSize: 12)),
+                          style: const TextStyle(
+                              fontSize: 12, color: Colors.white)),
                       selected: true,
-                      selectedColor: const Color(0xFFD6EDE0),
+                      selectedColor: AppTheme.emerald.withValues(alpha: 0.4),
                       onSelected: (_) {},
                     ),
                   ),
@@ -1419,10 +1956,12 @@ class _UdharAppState extends State<UdharApp> {
           // Clarification 2: If there is an unaccounted gap, show quick assign chips
           if (remainingGap.paisa > 0) ...[
             const SizedBox(height: 12),
-            Text(
-              'Who covered the remaining ${remainingGap.formatted}?',
-              style:
-                  const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+            const Text(
+              'Who covered the remaining bill?',
+              style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700),
             ),
             const SizedBox(height: 6),
             Wrap(
@@ -1507,13 +2046,13 @@ class _UdharAppState extends State<UdharApp> {
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: result.userIsOwed
-                    ? const Color(0xFFEAF5EE)
-                    : const Color(0xFFFFF6ED),
+                    ? AppTheme.emerald.withValues(alpha: 0.15)
+                    : AppTheme.amber.withValues(alpha: 0.12),
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(
                   color: result.userIsOwed
-                      ? const Color(0xFFC5E5D3)
-                      : const Color(0xFFF3DEC8),
+                      ? AppTheme.emerald.withValues(alpha: 0.40)
+                      : AppTheme.amber.withValues(alpha: 0.35),
                 ),
               ),
               child: Column(
@@ -1526,8 +2065,8 @@ class _UdharAppState extends State<UdharApp> {
                             ? Icons.check_circle_rounded
                             : Icons.info_outline_rounded,
                         color: result.userIsOwed
-                            ? const Color(0xFF18765E)
-                            : const Color(0xFFB5702A),
+                            ? AppTheme.brightEmerald
+                            : AppTheme.amber,
                         size: 20,
                       ),
                       const SizedBox(width: 8),
@@ -1540,8 +2079,8 @@ class _UdharAppState extends State<UdharApp> {
                             fontSize: 13,
                             fontWeight: FontWeight.w800,
                             color: result.userIsOwed
-                                ? const Color(0xFF18765E)
-                                : const Color(0xFFB5702A),
+                                ? AppTheme.brightEmerald
+                                : AppTheme.amber,
                           ),
                         ),
                       ),
@@ -1552,11 +2091,11 @@ class _UdharAppState extends State<UdharApp> {
                       style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF5E6D66))),
+                          color: AppTheme.mutedLight)),
                   const SizedBox(height: 6),
                   if (result.transferInstructions.isEmpty)
                     const Text('Everyone is fully settled.',
-                        style: TextStyle(fontSize: 12))
+                        style: TextStyle(fontSize: 12, color: Colors.white))
                   else
                     ...result.transferInstructions.map((transfer) {
                       final debtor = result.participants
@@ -1578,7 +2117,7 @@ class _UdharAppState extends State<UdharApp> {
                         child: Row(
                           children: [
                             const Icon(Icons.arrow_forward_rounded,
-                                size: 14, color: Color(0xFF18765E)),
+                                size: 14, color: AppTheme.brightEmerald),
                             const SizedBox(width: 6),
                             Expanded(
                               child: Text(
@@ -1586,7 +2125,7 @@ class _UdharAppState extends State<UdharApp> {
                                 style: const TextStyle(
                                     fontSize: 12,
                                     fontWeight: FontWeight.w700,
-                                    color: Color(0xFF223832)),
+                                    color: Colors.white),
                               ),
                             ),
                             if (debtor != null) ...[
@@ -1603,23 +2142,24 @@ class _UdharAppState extends State<UdharApp> {
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 6, vertical: 4),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFFF3F7F5),
+                                    color: AppTheme.surfaceCard,
                                     borderRadius: BorderRadius.circular(8),
                                     border: Border.all(
-                                        color: const Color(0xFFD6EDE0)),
+                                        color: AppTheme.borderColor),
                                   ),
                                   child: const Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
                                       Icon(Icons.schedule_rounded,
-                                          size: 11, color: Color(0xFF18765E)),
+                                          size: 11,
+                                          color: AppTheme.brightEmerald),
                                       SizedBox(width: 3),
                                       Text(
                                         'Schedule',
                                         style: TextStyle(
                                             fontSize: 9,
                                             fontWeight: FontWeight.w700,
-                                            color: Color(0xFF18765E)),
+                                            color: AppTheme.brightEmerald),
                                       ),
                                     ],
                                   ),
@@ -1641,10 +2181,10 @@ class _UdharAppState extends State<UdharApp> {
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 8, vertical: 4),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFFEAF5EE),
+                                    color: AppTheme.surfaceCard,
                                     borderRadius: BorderRadius.circular(8),
                                     border: Border.all(
-                                        color: const Color(0xFFC5E5D3)),
+                                        color: AppTheme.borderColor),
                                   ),
                                   child: const Row(
                                     mainAxisSize: MainAxisSize.min,
@@ -1657,7 +2197,7 @@ class _UdharAppState extends State<UdharApp> {
                                         style: TextStyle(
                                             fontSize: 10,
                                             fontWeight: FontWeight.w700,
-                                            color: Color(0xFF18765E)),
+                                            color: AppTheme.brightEmerald),
                                       ),
                                     ],
                                   ),
@@ -1677,7 +2217,7 @@ class _UdharAppState extends State<UdharApp> {
                 style: TextStyle(
                     fontSize: 11,
                     fontWeight: FontWeight.w700,
-                    color: Color(0xFF7A8D83))),
+                    color: AppTheme.mutedLight)),
             const SizedBox(height: 6),
             ...result.participants.map((p) {
               final isPositive = p.netBalance.paisa > 0;
@@ -1689,6 +2229,7 @@ class _UdharAppState extends State<UdharApp> {
                     Text(
                       p.isSelf ? 'You' : p.name,
                       style: TextStyle(
+                        color: Colors.white,
                         fontSize: 12,
                         fontWeight:
                             p.isSelf ? FontWeight.w800 : FontWeight.w600,
@@ -1698,7 +2239,7 @@ class _UdharAppState extends State<UdharApp> {
                     Text(
                       '(Paid: ${p.amountPaid.formatted} • Share: ${p.fairShare.formatted})',
                       style: const TextStyle(
-                          fontSize: 11, color: Color(0xFF7A8D83)),
+                          fontSize: 11, color: AppTheme.mutedLight),
                     ),
                     const Spacer(),
                     Text(
@@ -1709,10 +2250,10 @@ class _UdharAppState extends State<UdharApp> {
                         fontSize: 12,
                         fontWeight: FontWeight.w800,
                         color: isZero
-                            ? const Color(0xFF7A8D83)
+                            ? AppTheme.mutedLight
                             : isPositive
-                                ? const Color(0xFF18765E)
-                                : const Color(0xFFB5702A),
+                                ? AppTheme.brightEmerald
+                                : AppTheme.amber,
                       ),
                     ),
                   ],
@@ -1738,7 +2279,7 @@ class _UdharAppState extends State<UdharApp> {
                 icon: const Icon(Icons.check, size: 16),
                 label: Text(_saving ? 'Saving…' : 'Save Shared Bill & Debts'),
                 style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF18765E),
+                  backgroundColor: AppTheme.emerald,
                   shape: RoundedRectangleBorder(
                       borderRadius: BorderRadius.circular(12)),
                 ),
@@ -1941,6 +2482,7 @@ class _UdharAppState extends State<UdharApp> {
     BuildContext context,
     List<Person> people,
     List<LedgerTransaction> transactions,
+    List<Workspace> workspaces,
     bool wide,
   ) {
     return Column(
@@ -1949,16 +2491,65 @@ class _UdharAppState extends State<UdharApp> {
         _buildPageHeader(
           'People & ledgers',
           'Track open debts, repayments, and full contact transaction history.',
-          action: OutlinedButton.icon(
-            onPressed: () => _showAddPersonDialog(context),
-            icon: const Icon(Icons.person_add_alt_1, size: 16),
-            label: const Text('Add person'),
+          action: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AppScaleTap(
+                onTap: () => showNoteImportDialog(
+                  context,
+                  people: people,
+                  workspaces: workspaces,
+                  activeWorkspaceName: _activeWorkspaceName,
+                  onImportSuccess: () => setState(() {}),
+                ),
+                child: FilledButton.tonalIcon(
+                  onPressed: () => showNoteImportDialog(
+                    context,
+                    people: people,
+                    workspaces: workspaces,
+                    activeWorkspaceName: _activeWorkspaceName,
+                    onImportSuccess: () => setState(() {}),
+                  ),
+                  icon: const Icon(Icons.document_scanner_rounded,
+                      size: 15, color: AppTheme.brightEmerald),
+                  label: const Text('Import Keep / Notes',
+                      style: TextStyle(fontSize: 12)),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppTheme.glassEmerald,
+                    foregroundColor: Colors.white,
+                    side: BorderSide(
+                        color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              AppScaleTap(
+                onTap: () => _showAddPersonDialog(context),
+                child: OutlinedButton.icon(
+                  onPressed: () => _showAddPersonDialog(context),
+                  icon: const Icon(Icons.person_add_alt_1,
+                      size: 15, color: AppTheme.brightEmerald),
+                  label: const Text('Add person',
+                      style: TextStyle(fontSize: 12, color: Colors.white)),
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: AppTheme.surfaceCard,
+                    side: const BorderSide(color: AppTheme.borderColor),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
         Expanded(
           child: ListView(
-            padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 0, wide ? 32 : 16, 24),
-            children: people.map((p) {
+            padding:
+                EdgeInsets.fromLTRB(wide ? 28 : 16, 0, wide ? 32 : 16, wide ? 24 : 96),
+            children: List.generate(people.length, (index) {
+              final p = people[index];
               final entries = transactions
                   .where((t) => t.parties.any((x) => x.personId == p.id))
                   .toList();
@@ -1976,122 +2567,218 @@ class _UdharAppState extends State<UdharApp> {
                         _ => 0,
                       });
 
-              return Card(
-                margin: const EdgeInsets.only(bottom: 10),
-                child: ExpansionTile(
-                  leading: CircleAvatar(
-                    backgroundColor: const Color(0xFFEAF4EF),
-                    child: Text(
-                      p.name.isEmpty ? '?' : p.name[0].toUpperCase(),
-                      style: const TextStyle(
-                          color: Color(0xFF18765E),
-                          fontWeight: FontWeight.w800),
-                    ),
+              return AppStaggeredEntrance(
+                index: index,
+                child: Card(
+                  color: AppTheme.surfaceCard,
+                  margin: const EdgeInsets.only(bottom: 10),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(18),
+                    side: const BorderSide(color: AppTheme.borderColor, width: 0.8),
                   ),
-                  title: Text(p.name,
-                      style: const TextStyle(fontWeight: FontWeight.w700)),
-                  subtitle: Text(
-                    '${entries.length} entries • ${p.phone ?? 'No phone'}',
-                    style:
-                        const TextStyle(fontSize: 12, color: Color(0xFF7A8D83)),
-                  ),
-                  trailing: Text(
-                    netPaisa == 0
-                        ? 'Rs 0.00'
-                        : '${netPaisa >= 0 ? '+' : '−'}${Money.fromPaisa(netPaisa.abs()).formatted}',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 14,
-                      color: netPaisa >= 0
-                          ? const Color(0xFF18805E)
-                          : const Color(0xFFE18D34),
-                    ),
-                  ),
-                  children: [
-                    if (entries.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.all(16),
+                  child: ExpansionTile(
+                    leading: Hero(
+                      tag: 'person_avatar_${p.id}',
+                      child: CircleAvatar(
+                        backgroundColor: AppTheme.darkTeal,
                         child: Text(
-                            'No transactions recorded for this contact yet.',
-                            style: TextStyle(color: Color(0xFF85918B))),
-                      )
-                    else
-                      ...entries.map((t) => _buildTransactionTile(t, people)),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                      child: Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          FilledButton.icon(
-                            onPressed: () => _showRecordMoneyDialog(context, p,
-                                isGiving: true),
-                            icon: const Icon(Icons.arrow_upward_rounded,
-                                size: 14),
-                            label: const Text('Gave money'),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: const Color(0xFF18765E),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          ),
-                          OutlinedButton.icon(
-                            onPressed: () => _showRecordMoneyDialog(context, p,
-                                isGiving: false),
-                            icon: const Icon(Icons.arrow_downward_rounded,
-                                size: 14),
-                            label: const Text('Received money'),
-                            style: OutlinedButton.styleFrom(
-                              visualDensity: VisualDensity.compact,
-                            ),
-                          ),
-                          if (netPaisa != 0) ...[
-                            FilledButton.tonalIcon(
-                              onPressed: () => _confirmSettlement(
-                                  context, p, Money.fromPaisa(netPaisa)),
-                              icon: const Icon(Icons.check_circle_outline,
-                                  size: 14),
-                              label: const Text('Settle up'),
-                            ),
-                          ],
-                          if (netPaisa > 0) ...[
-                            OutlinedButton.icon(
-                              onPressed: () => _showScheduleReminderDialog(
-                                context,
-                                recipientName: p.name,
-                                amount: Money.fromPaisa(netPaisa),
-                                phoneNumber: p.phone,
-                              ),
-                              icon: const Icon(Icons.schedule_send_rounded,
-                                  size: 14, color: Color(0xFF18765E)),
-                              label: const Text('Schedule Bot Notice'),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                foregroundColor: const Color(0xFF18765E),
-                              ),
-                            ),
-                            OutlinedButton.icon(
-                              onPressed: () => _showReminderDialog(
-                                context,
-                                recipientName: p.name,
-                                amount: Money.fromPaisa(netPaisa),
-                                phoneNumber: p.phone,
-                              ),
-                              icon: const Icon(Icons.chat_bubble_outline_rounded,
-                                  size: 14, color: Color(0xFF25D366)),
-                              label: const Text('Send Reminder'),
-                              style: OutlinedButton.styleFrom(
-                                visualDensity: VisualDensity.compact,
-                                foregroundColor: const Color(0xFF18765E),
-                              ),
-                            ),
-                          ],
-                        ],
+                          p.name.isEmpty ? '?' : p.name[0].toUpperCase(),
+                          style: const TextStyle(
+                              color: AppTheme.brightEmerald,
+                              fontWeight: FontWeight.w800),
+                        ),
                       ),
                     ),
-                  ],
+                    title: Text(p.name,
+                        style: const TextStyle(
+                            fontWeight: FontWeight.w700, color: Colors.white)),
+                    subtitle: Text(
+                      '${entries.length} entries • ${p.phone ?? 'No phone'}',
+                      style: const TextStyle(
+                          fontSize: 12, color: AppTheme.mutedLight),
+                    ),
+                    trailing: Text(
+                      netPaisa == 0
+                          ? 'Rs 0.00'
+                          : '${netPaisa >= 0 ? '+' : '−'}${Money.fromPaisa(netPaisa.abs()).formatted}',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w800,
+                        fontSize: 14,
+                        color: netPaisa >= 0
+                            ? AppTheme.brightEmerald
+                            : AppTheme.amber,
+                      ),
+                    ),
+                    children: [
+                      if (entries.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Text(
+                              'No transactions recorded for this contact yet.',
+                              style: TextStyle(color: AppTheme.mutedLight)),
+                        )
+                      else
+                        ...entries.map((t) => _buildTransactionTile(t, people)),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            AppScaleTap(
+                              onTap: () => _showRecordMoneyDialog(context, p,
+                                  isGiving: true),
+                              child: FilledButton.icon(
+                                onPressed: () => _showRecordMoneyDialog(context, p,
+                                    isGiving: true),
+                                icon: const Icon(Icons.arrow_upward_rounded,
+                                    size: 14),
+                                label: const Text('Gave money'),
+                                style: FilledButton.styleFrom(
+                                  backgroundColor: AppTheme.emerald,
+                                  foregroundColor: Colors.white,
+                                  visualDensity: VisualDensity.compact,
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12)),
+                                ),
+                              ),
+                            ),
+                            AppScaleTap(
+                              onTap: () => _showRecordMoneyDialog(context, p,
+                                  isGiving: false),
+                              child: OutlinedButton.icon(
+                                onPressed: () => _showRecordMoneyDialog(context, p,
+                                    isGiving: false),
+                                icon: const Icon(Icons.arrow_downward_rounded,
+                                    size: 14, color: AppTheme.brightEmerald),
+                                label: const Text('Received money',
+                                    style: TextStyle(color: Colors.white)),
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: AppTheme.surfaceCard,
+                                  side: const BorderSide(
+                                      color: AppTheme.borderColor),
+                                  visualDensity: VisualDensity.compact,
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12)),
+                                ),
+                              ),
+                            ),
+                            if (netPaisa != 0) ...[
+                              AppScaleTap(
+                                onTap: () => _confirmSettlement(
+                                    context, p, Money.fromPaisa(netPaisa)),
+                                child: FilledButton.tonalIcon(
+                                  onPressed: () => _confirmSettlement(
+                                      context, p, Money.fromPaisa(netPaisa)),
+                                  icon: const Icon(Icons.check_circle_outline,
+                                      size: 14),
+                                  label: const Text('Settle up'),
+                                  style: FilledButton.styleFrom(
+                                    backgroundColor: AppTheme.surfaceCardLight,
+                                    foregroundColor: Colors.white,
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12)),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (netPaisa > 0) ...[
+                              AppScaleTap(
+                                onTap: () => _showScheduleReminderDialog(
+                                  context,
+                                  recipientName: p.name,
+                                  amount: Money.fromPaisa(netPaisa),
+                                  phoneNumber: p.phone,
+                                ),
+                                child: OutlinedButton.icon(
+                                  onPressed: () => _showScheduleReminderDialog(
+                                    context,
+                                    recipientName: p.name,
+                                    amount: Money.fromPaisa(netPaisa),
+                                    phoneNumber: p.phone,
+                                  ),
+                                  icon: const Icon(Icons.schedule_send_rounded,
+                                      size: 14, color: AppTheme.brightEmerald),
+                                  label: const Text('Schedule Bot Notice',
+                                      style: TextStyle(color: Colors.white)),
+                                  style: OutlinedButton.styleFrom(
+                                    backgroundColor: AppTheme.surfaceCard,
+                                    side: const BorderSide(
+                                        color: AppTheme.borderColor),
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12)),
+                                  ),
+                                ),
+                              ),
+                              AppScaleTap(
+                                onTap: () => _showReminderDialog(
+                                  context,
+                                  recipientName: p.name,
+                                  amount: Money.fromPaisa(netPaisa),
+                                  phoneNumber: p.phone,
+                                ),
+                                child: OutlinedButton.icon(
+                                  onPressed: () => _showReminderDialog(
+                                    context,
+                                    recipientName: p.name,
+                                    amount: Money.fromPaisa(netPaisa),
+                                    phoneNumber: p.phone,
+                                  ),
+                                  icon: const Icon(
+                                      Icons.chat_bubble_outline_rounded,
+                                      size: 14,
+                                      color: Color(0xFF25D366)),
+                                  label: const Text('Send Reminder',
+                                      style: TextStyle(color: Colors.white)),
+                                  style: OutlinedButton.styleFrom(
+                                    backgroundColor: AppTheme.surfaceCard,
+                                    side: const BorderSide(
+                                        color: AppTheme.borderColor),
+                                    visualDensity: VisualDensity.compact,
+                                    shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(12)),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            AppScaleTap(
+                              onTap: () => _showContactStatementDialog(
+                                context,
+                                person: p,
+                                entries: entries,
+                                netPaisa: netPaisa,
+                              ),
+                              child: OutlinedButton.icon(
+                                onPressed: () => _showContactStatementDialog(
+                                  context,
+                                  person: p,
+                                  entries: entries,
+                                  netPaisa: netPaisa,
+                                ),
+                                icon: const Icon(Icons.receipt_long_outlined,
+                                    size: 14, color: AppTheme.amber),
+                                label: const Text('Statement',
+                                    style: TextStyle(color: Colors.white)),
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: AppTheme.surfaceCard,
+                                  side: const BorderSide(
+                                      color: AppTheme.borderColor),
+                                  visualDensity: VisualDensity.compact,
+                                  shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12)),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               );
-            }).toList(),
+            }),
           ),
         ),
       ],
@@ -2103,7 +2790,7 @@ class _UdharAppState extends State<UdharApp> {
     final contactOwes = !balance.isNegative;
     final action =
         contactOwes ? 'receive from ${person.name}' : 'pay ${person.name}';
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('Settle this balance?'),
@@ -2131,6 +2818,19 @@ class _UdharAppState extends State<UdharApp> {
         ?.id;
     await service.settle(person.id, balance, workspaceId: workspaceId);
     if (mounted) setState(() {});
+  }
+
+  Future<void> _showContactStatementDialog(
+    BuildContext context, {
+    required Person person,
+    required List<LedgerTransaction> entries,
+    required int netPaisa,
+  }) async {
+    await showStatementExportDialog(
+      context,
+      person: person,
+      transactions: entries,
+    );
   }
 
   DataMigrationService _migrationService(BuildContext context) =>
@@ -2162,7 +2862,7 @@ class _UdharAppState extends State<UdharApp> {
     try {
       final json = await service.pickBackupJson();
       if (json == null || !mounted) return;
-      final restore = await showDialog<bool>(
+      final restore = await showAppDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
           title: const Text('Import backup'),
@@ -2202,155 +2902,20 @@ class _UdharAppState extends State<UdharApp> {
     List<Person> people,
     List<Workspace> workspaces,
     List<SharedExpense> sharedExpenses,
+    List<RecurringBill> recurringBills,
+    List<CategoryBudget> budgets,
     bool wide,
   ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildPageHeader(
-          'Shared expenses',
-          'Split household or dinner bills with exact integer paisa allocation.',
-          action: FilledButton.icon(
-            onPressed: () =>
-                _showAddSharedExpenseDialog(context, people, workspaces),
-            icon: const Icon(Icons.call_split_rounded, size: 16),
-            label: const Text('Add shared bill'),
-            style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF18765E)),
-          ),
-        ),
-        Expanded(
-          child: ListView(
-            padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 0, wide ? 32 : 16, 24),
-            children: [
-              Container(
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEAF4EF),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: const Color(0xFFD6EAE0)),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(Icons.info_outline,
-                        color: Color(0xFF18765E), size: 20),
-                    SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        'All bill splits use the Largest Remainder Method (Hare-Niemeyer). Any odd remainder paisa is distributed deterministically with zero loss.',
-                        style: TextStyle(
-                            fontSize: 12,
-                            height: 1.4,
-                            color: Color(0xFF294E44)),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              if (sharedExpenses.isEmpty)
-                const Center(
-                  child: Padding(
-                    padding: EdgeInsets.all(32),
-                    child: Text(
-                        'No shared expenses created yet. Click “Add shared bill” above.',
-                        style: TextStyle(color: Color(0xFF85918B))),
-                  ),
-                )
-              else
-                ...sharedExpenses.map((exp) {
-                  return Card(
-                    margin: const EdgeInsets.only(bottom: 12),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Container(
-                                width: 36,
-                                height: 36,
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFFE9F4EF),
-                                  borderRadius: BorderRadius.circular(10),
-                                ),
-                                child: const Icon(Icons.receipt_rounded,
-                                    color: Color(0xFF18765E), size: 18),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(exp.description,
-                                        style: const TextStyle(
-                                            fontWeight: FontWeight.w800,
-                                            fontSize: 14)),
-                                    Text(
-                                      '${exp.splitMethod.name.toUpperCase()} split • ${_formatDate(exp.date)}',
-                                      style: const TextStyle(
-                                          fontSize: 11,
-                                          color: Color(0xFF7A8D83)),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              Text(
-                                exp.totalAmount.formatted,
-                                style: const TextStyle(
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 15,
-                                    color: Color(0xFF18765E)),
-                              ),
-                            ],
-                          ),
-                          const Divider(height: 22),
-                          const Text('Participant Allocation:',
-                              style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: Color(0xFF7A8D83))),
-                          const SizedBox(height: 6),
-                          ...exp.participants.map((part) {
-                            final person = people
-                                .where((p) => p.id == part.personId)
-                                .firstOrNull;
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 3),
-                              child: Row(
-                                children: [
-                                  CircleAvatar(
-                                    radius: 10,
-                                    backgroundColor: const Color(0xFFE5EEE8),
-                                    child: Text(person?.name[0] ?? '?',
-                                        style: const TextStyle(
-                                            fontSize: 10,
-                                            color: Color(0xFF18765E))),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Text(person?.name ?? 'Unknown',
-                                      style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600)),
-                                  const Spacer(),
-                                  Text(part.assignedShare.formatted,
-                                      style: const TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700)),
-                                ],
-                              ),
-                            );
-                          }),
-                        ],
-                      ),
-                    ),
-                  );
-                }),
-            ],
-          ),
-        ),
-      ],
+    return SharedFinanceDashboardView(
+      transactions: transactions,
+      people: people,
+      workspaces: workspaces,
+      sharedExpenses: sharedExpenses,
+      recurringBills: recurringBills,
+      budgets: budgets,
+      activeWorkspaceName: _activeWorkspaceName,
+      wide: wide,
+      onDataChanged: () => setState(() {}),
     );
   }
 
@@ -2366,6 +2931,14 @@ class _UdharAppState extends State<UdharApp> {
             onPressed: () => _showAddWorkspaceDialog(context),
             icon: const Icon(Icons.add, size: 16),
             label: const Text('New workspace'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: Colors.white,
+              backgroundColor: AppTheme.surfaceCard,
+              side: const BorderSide(color: AppTheme.borderColor),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
           ),
         ),
         Expanded(
@@ -2376,14 +2949,15 @@ class _UdharAppState extends State<UdharApp> {
               final color = Color(
                   int.parse(w.color.substring(1), radix: 16) + 0xFF000000);
               return Card(
+                color: AppTheme.surfaceCard,
                 margin: const EdgeInsets.only(bottom: 12),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(16),
                   side: BorderSide(
                       color: active
-                          ? const Color(0xFF18765E)
-                          : const Color(0xFFE8ECE6),
-                      width: active ? 1.5 : 1),
+                          ? AppTheme.emerald
+                          : AppTheme.borderColor,
+                      width: active ? 1.5 : 0.8),
                 ),
                 child: ListTile(
                   contentPadding:
@@ -2394,6 +2968,7 @@ class _UdharAppState extends State<UdharApp> {
                     decoration: BoxDecoration(
                       color: color.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: color.withValues(alpha: 0.3)),
                     ),
                     child: Icon(
                       switch (w.type) {
@@ -2409,22 +2984,28 @@ class _UdharAppState extends State<UdharApp> {
                   ),
                   title: Text(w.name,
                       style: const TextStyle(
-                          fontWeight: FontWeight.w800, fontSize: 15)),
+                          fontWeight: FontWeight.w800,
+                          fontSize: 15,
+                          color: Colors.white)),
                   subtitle: Text(
                       '${w.type.name.toUpperCase()} • Local browser workspace',
-                      style: const TextStyle(fontSize: 11)),
+                      style: const TextStyle(fontSize: 11, color: AppTheme.mutedLight)),
                   trailing: active
-                      ? const Chip(
-                          label: Text('ACTIVE',
+                      ? Chip(
+                          label: const Text('ACTIVE',
                               style: TextStyle(
                                   fontSize: 10,
                                   fontWeight: FontWeight.w800,
-                                  color: Color(0xFF18765E))),
-                          backgroundColor: Color(0xFFEAF5EE),
+                                  color: AppTheme.brightEmerald)),
+                          backgroundColor: AppTheme.glassEmerald,
+                          side: BorderSide(color: AppTheme.emerald.withValues(alpha: 0.5)),
                         )
                       : TextButton(
                           onPressed: () =>
                               setState(() => _activeWorkspaceName = w.name),
+                          style: TextButton.styleFrom(
+                            foregroundColor: AppTheme.brightEmerald,
+                          ),
                           child: const Text('Switch'),
                         ),
                 ),
@@ -2433,6 +3014,1167 @@ class _UdharAppState extends State<UdharApp> {
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildTransactionsPage(
+    BuildContext context,
+    List<LedgerTransaction> transactions,
+    List<Person> people,
+    List<Workspace> workspaces,
+    bool wide,
+  ) {
+    final now = DateTime.now();
+    final query = _ledgerSearchQuery.trim().toLowerCase();
+
+    final filtered = transactions.where((t) {
+      // Type filter
+      if (_ledgerFilterType != null && t.type != _ledgerFilterType) {
+        return false;
+      }
+      // Date filter
+      if (_ledgerDateFilter == 'today') {
+        if (t.date.year != now.year ||
+            t.date.month != now.month ||
+            t.date.day != now.day) {
+          return false;
+        }
+      } else if (_ledgerDateFilter == 'week') {
+        if (t.date.isBefore(now.subtract(const Duration(days: 7)))) {
+          return false;
+        }
+      } else if (_ledgerDateFilter == 'month') {
+        if (t.date.isBefore(now.subtract(const Duration(days: 30)))) {
+          return false;
+        }
+      }
+      // Search query
+      if (query.isNotEmpty) {
+        final matchesDesc = t.description.toLowerCase().contains(query);
+        final matchesCat = (t.category ?? '').toLowerCase().contains(query);
+        final matchesParty = t.parties.any((party) {
+          final p = people.where((x) => x.id == party.personId).firstOrNull;
+          return p != null && p.name.toLowerCase().contains(query);
+        });
+        if (!matchesDesc && !matchesCat && !matchesParty) {
+          return false;
+        }
+      }
+      return true;
+    }).toList();
+
+    filtered.sort((a, b) => b.date.compareTo(a.date));
+
+    final totalPaisa =
+        filtered.fold<int>(0, (sum, t) => sum + t.amount.paisa);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _buildPageHeader(
+          'Transaction ledger',
+          '${filtered.length} entries matching filters • Total volume: ${Money.fromPaisa(totalPaisa).formatted}',
+          action: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              AppScaleTap(
+                onTap: () => showStatementExportDialog(
+                  context,
+                  transactions: filtered,
+                ),
+                child: OutlinedButton.icon(
+                  onPressed: () => showStatementExportDialog(
+                    context,
+                    transactions: filtered,
+                  ),
+                  icon: const Icon(Icons.file_download_outlined,
+                      size: 15, color: AppTheme.brightEmerald),
+                  label: const Text('Export Statement / CSV',
+                      style: TextStyle(fontSize: 12, color: Colors.white)),
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: AppTheme.surfaceCard,
+                    side: const BorderSide(color: AppTheme.borderColor),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              AppScaleTap(
+                onTap: () => showNoteImportDialog(
+                  context,
+                  people: people,
+                  workspaces: workspaces,
+                  activeWorkspaceName: _activeWorkspaceName,
+                  onImportSuccess: () => setState(() {}),
+                ),
+                child: FilledButton.tonalIcon(
+                  onPressed: () => showNoteImportDialog(
+                    context,
+                    people: people,
+                    workspaces: workspaces,
+                    activeWorkspaceName: _activeWorkspaceName,
+                    onImportSuccess: () => setState(() {}),
+                  ),
+                  icon: const Icon(Icons.document_scanner_rounded,
+                      size: 15, color: AppTheme.brightEmerald),
+                  label: const Text('Import Keep / Notes',
+                      style: TextStyle(fontSize: 12)),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppTheme.glassEmerald,
+                    foregroundColor: Colors.white,
+                    side: BorderSide(
+                        color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              FilledButton.icon(
+                onPressed: () =>
+                    _showAddTransactionDialog(context, people, workspaces),
+                icon: const Icon(Icons.add_rounded, size: 16),
+                label: const Text('Add transaction'),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.emerald,
+                  foregroundColor: Colors.white,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        // Search & Filter Bar
+        Padding(
+          padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 0, wide ? 32 : 16, 12),
+          child: Column(
+            children: [
+              // Search input
+              Container(
+                height: 44,
+                decoration: BoxDecoration(
+                  color: AppTheme.surfaceCard,
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: AppTheme.borderColor),
+                ),
+                child: TextField(
+                  controller: _ledgerSearchController,
+                  style: const TextStyle(fontSize: 13, color: Colors.white),
+                  onChanged: (val) =>
+                      setState(() => _ledgerSearchQuery = val),
+                  decoration: InputDecoration(
+                    hintText:
+                        'Search by note, description, category, or person…',
+                    hintStyle: const TextStyle(
+                        fontSize: 12, color: AppTheme.mutedLight),
+                    prefixIcon: const Icon(Icons.search_rounded,
+                        size: 18, color: AppTheme.brightEmerald),
+                    suffixIcon: _ledgerSearchQuery.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear_rounded,
+                                size: 16, color: AppTheme.mutedLight),
+                            onPressed: () {
+                              _ledgerSearchController.clear();
+                              setState(() => _ledgerSearchQuery = '');
+                            },
+                          )
+                        : null,
+                    border: InputBorder.none,
+                    contentPadding: const EdgeInsets.symmetric(
+                        vertical: 11, horizontal: 12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 10),
+              // Type and Date Filter Chips
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    // Date filters
+                    _buildFilterChip(
+                      label: 'All Time',
+                      isSelected: _ledgerDateFilter == 'all',
+                      onTap: () =>
+                          setState(() => _ledgerDateFilter = 'all'),
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      label: 'Today',
+                      isSelected: _ledgerDateFilter == 'today',
+                      onTap: () =>
+                          setState(() => _ledgerDateFilter = 'today'),
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      label: '7 Days',
+                      isSelected: _ledgerDateFilter == 'week',
+                      onTap: () =>
+                          setState(() => _ledgerDateFilter = 'week'),
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      label: '30 Days',
+                      isSelected: _ledgerDateFilter == 'month',
+                      onTap: () =>
+                          setState(() => _ledgerDateFilter = 'month'),
+                    ),
+                    const SizedBox(width: 12),
+                    Container(
+                      height: 20,
+                      width: 1,
+                      color: AppTheme.borderColor,
+                    ),
+                    const SizedBox(width: 12),
+                    // Type filters
+                    _buildFilterChip(
+                      label: 'All Types',
+                      isSelected: _ledgerFilterType == null,
+                      onTap: () =>
+                          setState(() => _ledgerFilterType = null),
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      label: 'Debt Given',
+                      icon: Icons.north_east_rounded,
+                      isSelected:
+                          _ledgerFilterType == TransactionType.debtGiven,
+                      onTap: () => setState(() => _ledgerFilterType =
+                          _ledgerFilterType == TransactionType.debtGiven
+                              ? null
+                              : TransactionType.debtGiven),
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      label: 'Repayment Received',
+                      icon: Icons.south_west_rounded,
+                      isSelected: _ledgerFilterType ==
+                          TransactionType.repaymentReceived,
+                      onTap: () => setState(() => _ledgerFilterType =
+                          _ledgerFilterType ==
+                                  TransactionType.repaymentReceived
+                              ? null
+                              : TransactionType.repaymentReceived),
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      label: 'Shared Bill',
+                      icon: Icons.call_split_rounded,
+                      isSelected:
+                          _ledgerFilterType == TransactionType.sharedExpense,
+                      onTap: () => setState(() => _ledgerFilterType =
+                          _ledgerFilterType == TransactionType.sharedExpense
+                              ? null
+                              : TransactionType.sharedExpense),
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      label: 'Rent',
+                      icon: Icons.home_work_outlined,
+                      isSelected:
+                          _ledgerFilterType == TransactionType.rentPayment,
+                      onTap: () => setState(() => _ledgerFilterType =
+                          _ledgerFilterType == TransactionType.rentPayment
+                              ? null
+                              : TransactionType.rentPayment),
+                    ),
+                    const SizedBox(width: 6),
+                    _buildFilterChip(
+                      label: 'Expense',
+                      icon: Icons.receipt_long_outlined,
+                      isSelected:
+                          _ledgerFilterType == TransactionType.expense,
+                      onTap: () => setState(() => _ledgerFilterType =
+                          _ledgerFilterType == TransactionType.expense
+                              ? null
+                              : TransactionType.expense),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        // Transactions List
+        Expanded(
+          child: filtered.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 54,
+                          height: 54,
+                          decoration: BoxDecoration(
+                            color: AppTheme.surfaceCard,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: AppTheme.borderColor),
+                          ),
+                          child: const Icon(Icons.receipt_long_outlined,
+                              size: 26, color: AppTheme.mutedLight),
+                        ),
+                        const SizedBox(height: 14),
+                        const Text(
+                          'No transactions match your search or filter.',
+                          style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white),
+                        ),
+                        const SizedBox(height: 4),
+                        const Text(
+                          'Try resetting the filters or add a new transaction above.',
+                          style: TextStyle(
+                              fontSize: 11, color: AppTheme.mutedLight),
+                        ),
+                        const SizedBox(height: 14),
+                        OutlinedButton(
+                          onPressed: () {
+                            _ledgerSearchController.clear();
+                            setState(() {
+                              _ledgerSearchQuery = '';
+                              _ledgerFilterType = null;
+                              _ledgerDateFilter = 'all';
+                            });
+                          },
+                          child: const Text('Reset filters'),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : ListView.builder(
+                  padding: EdgeInsets.fromLTRB(
+                      wide ? 28 : 16, 0, wide ? 32 : 16, 24),
+                  itemCount: filtered.length,
+                  itemBuilder: (context, idx) {
+                    final t = filtered[idx];
+                    return _buildEditableTransactionTile(
+                        context, t, people, workspaces);
+                  },
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFilterChip({
+    required String label,
+    required bool isSelected,
+    required VoidCallback onTap,
+    IconData? icon,
+  }) {
+    return AppScaleTap(
+      onTap: onTap,
+      pressedScale: 0.94,
+      child: AnimatedContainer(
+        duration: AppMotion.shortDuration,
+        curve: AppMotion.curveEnter,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+        decoration: BoxDecoration(
+          color: isSelected
+              ? AppTheme.glassEmerald
+              : AppTheme.surfaceCard,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: isSelected
+                ? AppTheme.brightEmerald.withValues(alpha: 0.6)
+                : AppTheme.borderColor,
+            width: isSelected ? 1.2 : 0.8,
+          ),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: AppTheme.emerald.withValues(alpha: 0.2),
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  ),
+                ]
+              : null,
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(
+                icon,
+                size: 13,
+                color: isSelected ? AppTheme.brightEmerald : AppTheme.mutedLight,
+              ),
+              const SizedBox(width: 6),
+            ],
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                color: isSelected ? Colors.white : AppTheme.mutedLight,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildEditableTransactionTile(
+    BuildContext context,
+    LedgerTransaction t,
+    List<Person> people,
+    List<Workspace> workspaces,
+  ) {
+    final party = t.parties.isEmpty
+        ? null
+        : people.where((p) => p.id == t.parties.first.personId).firstOrNull;
+    final ws = t.workspaceId == null
+        ? null
+        : workspaces.where((w) => w.id == t.workspaceId).firstOrNull;
+    final negative = [
+      TransactionType.expense,
+      TransactionType.debtGiven,
+      TransactionType.repaymentGiven,
+    ].contains(t.type);
+
+    return AppScaleTap(
+      onTap: () =>
+          _showEditTransactionDialog(context, t, people, workspaces),
+      pressedScale: 0.98,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: AppTheme.surfaceCard,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppTheme.borderColor, width: 0.8),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(
+                color: negative
+                    ? AppTheme.amber.withValues(alpha: 0.15)
+                    : AppTheme.glassEmerald,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: negative
+                      ? AppTheme.amber.withValues(alpha: 0.3)
+                      : AppTheme.borderColor,
+                ),
+              ),
+              child: Icon(
+                switch (t.type) {
+                  TransactionType.debtGiven => Icons.north_east_rounded,
+                  TransactionType.repaymentReceived => Icons.south_west_rounded,
+                  TransactionType.rentPayment => Icons.home_work_outlined,
+                  TransactionType.sharedExpense => Icons.call_split_rounded,
+                  _ => Icons.receipt_long_outlined,
+                },
+                color: negative ? AppTheme.amber : AppTheme.brightEmerald,
+                size: 19,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    t.description,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w700,
+                      fontSize: 13,
+                      color: Colors.white,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 3),
+                  Row(
+                    children: [
+                      Text(
+                        '${party?.name ?? t.category ?? t.type.name} • ${_formatDate(t.date)}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: AppTheme.mutedLight,
+                        ),
+                      ),
+                      if (ws != null) ...[
+                        const SizedBox(width: 6),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 6, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppTheme.darkTeal,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          child: Text(
+                            ws.name,
+                            style: const TextStyle(
+                              fontSize: 9,
+                              fontWeight: FontWeight.w600,
+                              color: AppTheme.mutedLight,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                Text(
+                  '${negative ? '−' : '+'}${t.amount.formatted}',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w800,
+                    color: negative ? AppTheme.amber : AppTheme.brightEmerald,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.edit_outlined,
+                        size: 11, color: AppTheme.mutedLight),
+                    SizedBox(width: 2),
+                    Text(
+                      'Edit',
+                      style:
+                          TextStyle(fontSize: 10, color: AppTheme.mutedLight),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showEditTransactionDialog(
+    BuildContext context,
+    LedgerTransaction t,
+    List<Person> people,
+    List<Workspace> workspaces,
+  ) async {
+    final descCtrl = TextEditingController(text: t.description);
+    final amtCtrl = TextEditingController(text: '${t.amount.rupees}');
+    TransactionType selectedType = t.type;
+    String? selectedPersonId =
+        t.parties.isNotEmpty ? t.parties.first.personId : null;
+    String? selectedWorkspaceId = t.workspaceId;
+
+    await showAppDialog(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            backgroundColor: AppTheme.darkTeal,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+              side: const BorderSide(color: AppTheme.borderColor),
+            ),
+            title: Row(
+              children: [
+                const Icon(Icons.edit_rounded,
+                    size: 20, color: AppTheme.brightEmerald),
+                const SizedBox(width: 10),
+                const Text('Edit Transaction',
+                    style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white)),
+                const Spacer(),
+                IconButton(
+                  icon: const Icon(Icons.close,
+                      size: 18, color: AppTheme.mutedLight),
+                  onPressed: () => Navigator.pop(dialogCtx),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: SizedBox(
+                width: 440,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Description / Note',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.mutedLight)),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: descCtrl,
+                      style:
+                          const TextStyle(fontSize: 13, color: Colors.white),
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: AppTheme.surfaceCard,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: AppTheme.borderColor),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Amount (Rs)',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.mutedLight)),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: amtCtrl,
+                      keyboardType: TextInputType.number,
+                      style:
+                          const TextStyle(fontSize: 13, color: Colors.white),
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: AppTheme.surfaceCard,
+                        prefixText: 'Rs ',
+                        prefixStyle: const TextStyle(
+                            color: AppTheme.brightEmerald,
+                            fontWeight: FontWeight.bold),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: AppTheme.borderColor),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Transaction Type',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.mutedLight)),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<TransactionType>(
+                      initialValue: selectedType,
+                      dropdownColor: AppTheme.darkTeal,
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: AppTheme.surfaceCard,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: AppTheme.borderColor),
+                        ),
+                      ),
+                      items: [
+                        TransactionType.debtGiven,
+                        TransactionType.repaymentReceived,
+                        TransactionType.sharedExpense,
+                        TransactionType.rentPayment,
+                        TransactionType.expense,
+                        TransactionType.income,
+                      ].map((type) {
+                        return DropdownMenuItem(
+                          value: type,
+                          child: Text(type.name,
+                              style: const TextStyle(
+                                  fontSize: 12, color: Colors.white)),
+                        );
+                      }).toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setDialogState(() => selectedType = val);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Associated Contact',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.mutedLight)),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String?>(
+                      initialValue: selectedPersonId,
+                      dropdownColor: AppTheme.darkTeal,
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: AppTheme.surfaceCard,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: AppTheme.borderColor),
+                        ),
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('None / General',
+                              style: TextStyle(
+                                  fontSize: 12, color: AppTheme.mutedLight)),
+                        ),
+                        ...people.map((p) {
+                          return DropdownMenuItem<String?>(
+                            value: p.id,
+                            child: Text(p.name,
+                                style: const TextStyle(
+                                    fontSize: 12, color: Colors.white)),
+                          );
+                        }),
+                      ],
+                      onChanged: (val) {
+                        setDialogState(() => selectedPersonId = val);
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Workspace',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.mutedLight)),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String?>(
+                      initialValue: selectedWorkspaceId,
+                      dropdownColor: AppTheme.darkTeal,
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: AppTheme.surfaceCard,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: AppTheme.borderColor),
+                        ),
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('Default / Global',
+                              style: TextStyle(
+                                  fontSize: 12, color: AppTheme.mutedLight)),
+                        ),
+                        ...workspaces.map((w) {
+                          return DropdownMenuItem<String?>(
+                            value: w.id,
+                            child: Text(w.name,
+                                style: const TextStyle(
+                                    fontSize: 12, color: Colors.white)),
+                          );
+                        }),
+                      ],
+                      onChanged: (val) {
+                        setDialogState(() => selectedWorkspaceId = val);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton.icon(
+                icon: const Icon(Icons.delete_outline_rounded,
+                    size: 16, color: AppTheme.amber),
+                label: const Text('Delete',
+                    style: TextStyle(color: AppTheme.amber)),
+                onPressed: () {
+                  Navigator.pop(dialogCtx);
+                  _confirmDeleteTransaction(context, t);
+                },
+              ),
+              const Spacer(),
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.emerald,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () async {
+                  final desc = descCtrl.text.trim();
+                  final rupees = int.tryParse(amtCtrl.text.trim());
+                  if (desc.isEmpty || rupees == null || rupees <= 0) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                          content: Text(
+                              'Please enter a valid description and amount.')),
+                    );
+                    return;
+                  }
+
+                  final newAmount = Money.fromPaisa(rupees * 100);
+                  final txRepo = context.read<ITransactionRepository>();
+
+                  final updated = LedgerTransaction(
+                    id: t.id,
+                    workspaceId: selectedWorkspaceId,
+                    type: selectedType,
+                    description: desc,
+                    amount: newAmount,
+                    date: t.date,
+                    status: t.status,
+                    category: t.category,
+                    parties: selectedPersonId != null
+                        ? [
+                            TransactionParty(
+                              personId: selectedPersonId!,
+                              role: PartyRole.participant,
+                              amount: newAmount,
+                            ),
+                          ]
+                        : const [],
+                  );
+
+                  await txRepo.save(updated);
+                  if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                  if (context.mounted) {
+                    setState(() {});
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                          content: Text('Transaction updated successfully.')),
+                    );
+                  }
+                },
+                child: const Text('Save Changes'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _confirmDeleteTransaction(
+    BuildContext context,
+    LedgerTransaction t,
+  ) async {
+    final confirmed = await showAppDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete Transaction?'),
+        content: Text(
+          'Are you sure you want to delete "${t.description}" (${t.amount.formatted})? This will update the ledger and cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.amber),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete Transaction'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !context.mounted) return;
+
+    final txRepo = context.read<ITransactionRepository>();
+    final messenger = ScaffoldMessenger.of(context);
+    await txRepo.delete(t.id);
+    if (mounted) {
+      setState(() {});
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Deleted transaction: ${t.description}'),
+        ),
+      );
+    }
+  }
+
+  Future<void> _showAddTransactionDialog(
+    BuildContext context,
+    List<Person> people,
+    List<Workspace> workspaces,
+  ) async {
+    final descCtrl = TextEditingController();
+    final amtCtrl = TextEditingController();
+    TransactionType selectedType = TransactionType.debtGiven;
+    String? selectedPersonId = people.isNotEmpty ? people.first.id : null;
+    String? selectedWorkspaceId = workspaces
+        .where((w) => w.name == _activeWorkspaceName)
+        .firstOrNull
+        ?.id;
+
+    await showAppDialog(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          return AlertDialog(
+            backgroundColor: AppTheme.darkTeal,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(22),
+              side: const BorderSide(color: AppTheme.borderColor),
+            ),
+            title: Row(
+              children: [
+                const Icon(Icons.add_circle_outline_rounded,
+                    size: 20, color: AppTheme.brightEmerald),
+                const SizedBox(width: 10),
+                const Text('New Transaction',
+                    style: TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white)),
+                const Spacer(),
+                IconButton(
+                  icon: const Icon(Icons.close,
+                      size: 18, color: AppTheme.mutedLight),
+                  onPressed: () => Navigator.pop(dialogCtx),
+                ),
+              ],
+            ),
+            content: SingleChildScrollView(
+              child: SizedBox(
+                width: 440,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Description / Purpose',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.mutedLight)),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: descCtrl,
+                      style:
+                          const TextStyle(fontSize: 13, color: Colors.white),
+                      decoration: InputDecoration(
+                        hintText: 'e.g. Lunch money, Freelance fee, Borrowed',
+                        hintStyle: const TextStyle(
+                            fontSize: 12, color: AppTheme.mutedLight),
+                        filled: true,
+                        fillColor: AppTheme.surfaceCard,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: AppTheme.borderColor),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Amount (Rs)',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.mutedLight)),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: amtCtrl,
+                      keyboardType: TextInputType.number,
+                      style:
+                          const TextStyle(fontSize: 13, color: Colors.white),
+                      decoration: InputDecoration(
+                        hintText: 'e.g. 5000',
+                        hintStyle: const TextStyle(
+                            fontSize: 12, color: AppTheme.mutedLight),
+                        filled: true,
+                        fillColor: AppTheme.surfaceCard,
+                        prefixText: 'Rs ',
+                        prefixStyle: const TextStyle(
+                            color: AppTheme.brightEmerald,
+                            fontWeight: FontWeight.bold),
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: AppTheme.borderColor),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Transaction Type',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.mutedLight)),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<TransactionType>(
+                      initialValue: selectedType,
+                      dropdownColor: AppTheme.darkTeal,
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: AppTheme.surfaceCard,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: AppTheme.borderColor),
+                        ),
+                      ),
+                      items: [
+                        TransactionType.debtGiven,
+                        TransactionType.repaymentReceived,
+                        TransactionType.sharedExpense,
+                        TransactionType.rentPayment,
+                        TransactionType.expense,
+                        TransactionType.income,
+                      ].map((type) {
+                        return DropdownMenuItem(
+                          value: type,
+                          child: Text(type.name,
+                              style: const TextStyle(
+                                  fontSize: 12, color: Colors.white)),
+                        );
+                      }).toList(),
+                      onChanged: (val) {
+                        if (val != null) {
+                          setDialogState(() => selectedType = val);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Contact Person',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.mutedLight)),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String?>(
+                      initialValue: selectedPersonId,
+                      dropdownColor: AppTheme.darkTeal,
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: AppTheme.surfaceCard,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: AppTheme.borderColor),
+                        ),
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('None / General',
+                              style: TextStyle(
+                                  fontSize: 12, color: AppTheme.mutedLight)),
+                        ),
+                        ...people.map((p) {
+                          return DropdownMenuItem<String?>(
+                            value: p.id,
+                            child: Text(p.name,
+                                style: const TextStyle(
+                                    fontSize: 12, color: Colors.white)),
+                          );
+                        }),
+                      ],
+                      onChanged: (val) {
+                        setDialogState(() => selectedPersonId = val);
+                      },
+                    ),
+                    const SizedBox(height: 14),
+                    const Text('Workspace',
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: AppTheme.mutedLight)),
+                    const SizedBox(height: 6),
+                    DropdownButtonFormField<String?>(
+                      initialValue: selectedWorkspaceId,
+                      dropdownColor: AppTheme.darkTeal,
+                      decoration: InputDecoration(
+                        filled: true,
+                        fillColor: AppTheme.surfaceCard,
+                        border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(12),
+                          borderSide:
+                              const BorderSide(color: AppTheme.borderColor),
+                        ),
+                      ),
+                      items: [
+                        const DropdownMenuItem<String?>(
+                          value: null,
+                          child: Text('Default / Global',
+                              style: TextStyle(
+                                  fontSize: 12, color: AppTheme.mutedLight)),
+                        ),
+                        ...workspaces.map((w) {
+                          return DropdownMenuItem<String?>(
+                            value: w.id,
+                            child: Text(w.name,
+                                style: const TextStyle(
+                                    fontSize: 12, color: Colors.white)),
+                          );
+                        }),
+                      ],
+                      onChanged: (val) {
+                        setDialogState(() => selectedWorkspaceId = val);
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.emerald,
+                  foregroundColor: Colors.white,
+                ),
+                onPressed: () async {
+                  final desc = descCtrl.text.trim();
+                  final rupees = int.tryParse(amtCtrl.text.trim());
+                  if (desc.isEmpty || rupees == null || rupees <= 0) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                          content: Text(
+                              'Please enter a valid description and amount.')),
+                    );
+                    return;
+                  }
+
+                  final newAmount = Money.fromPaisa(rupees * 100);
+                  final txRepo = context.read<ITransactionRepository>();
+
+                  final newTx = LedgerTransaction(
+                    workspaceId: selectedWorkspaceId,
+                    type: selectedType,
+                    description: desc,
+                    amount: newAmount,
+                    parties: selectedPersonId != null
+                        ? [
+                            TransactionParty(
+                              personId: selectedPersonId!,
+                              role: PartyRole.participant,
+                              amount: newAmount,
+                            ),
+                          ]
+                        : const [],
+                  );
+
+                  await txRepo.save(newTx);
+                  if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                  if (context.mounted) {
+                    setState(() {});
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                          content: Text(
+                              'Added transaction: $desc (${newAmount.formatted})')),
+                    );
+                  }
+                },
+                child: const Text('Add Transaction'),
+              ),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -2446,66 +4188,72 @@ class _UdharAppState extends State<UdharApp> {
       TransactionType.repaymentGiven
     ].contains(t.type);
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE8ECE6)),
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 38,
-            height: 38,
-            decoration: BoxDecoration(
-              color:
-                  negative ? const Color(0xFFFFF4E8) : const Color(0xFFE8F4ED),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Icon(
-              switch (t.type) {
-                TransactionType.debtGiven => Icons.north_east_rounded,
-                TransactionType.repaymentReceived => Icons.south_west_rounded,
-                TransactionType.rentPayment => Icons.home_work_outlined,
-                TransactionType.sharedExpense => Icons.call_split_rounded,
-                _ => Icons.receipt_long_outlined,
-              },
-              color:
-                  negative ? const Color(0xFFE18D34) : const Color(0xFF18805E),
-              size: 18,
-            ),
-          ),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(t.description,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 13),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis),
-                const SizedBox(height: 3),
-                Text(
-                  '${party?.name ?? t.category ?? t.type.name} • ${_formatDate(t.date)}',
-                  style:
-                      const TextStyle(fontSize: 11, color: Color(0xFF85918B)),
+    return AppScaleTap(
+      pressedScale: 0.98,
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+          color: AppTheme.surfaceCard,
+          borderRadius: BorderRadius.circular(16),
+          border: Border.all(color: AppTheme.borderColor, width: 0.8),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                color:
+                    negative ? AppTheme.amber.withValues(alpha: 0.15) : AppTheme.glassEmerald,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: negative ? AppTheme.amber.withValues(alpha: 0.3) : AppTheme.borderColor,
                 ),
-              ],
+              ),
+              child: Icon(
+                switch (t.type) {
+                  TransactionType.debtGiven => Icons.north_east_rounded,
+                  TransactionType.repaymentReceived => Icons.south_west_rounded,
+                  TransactionType.rentPayment => Icons.home_work_outlined,
+                  TransactionType.sharedExpense => Icons.call_split_rounded,
+                  _ => Icons.receipt_long_outlined,
+                },
+                color:
+                    negative ? AppTheme.amber : AppTheme.brightEmerald,
+                size: 18,
+              ),
             ),
-          ),
-          Text(
-            '${negative ? '−' : '+'}${t.amount.formatted}',
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w800,
-              color:
-                  negative ? const Color(0xFFB66F37) : const Color(0xFF18805E),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(t.description,
+                      style: const TextStyle(
+                          fontWeight: FontWeight.w700, fontSize: 13, color: Colors.white),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis),
+                  const SizedBox(height: 3),
+                  Text(
+                    '${party?.name ?? t.category ?? t.type.name} • ${_formatDate(t.date)}',
+                    style:
+                        const TextStyle(fontSize: 11, color: AppTheme.mutedLight),
+                  ),
+                ],
+              ),
             ),
-          ),
-        ],
+            Text(
+              '${negative ? '−' : '+'}${t.amount.formatted}',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w800,
+                color:
+                    negative ? AppTheme.amber : AppTheme.brightEmerald,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -2514,18 +4262,29 @@ class _UdharAppState extends State<UdharApp> {
     final color =
         Color(int.parse(w.color.substring(1), radix: 16) + 0xFF000000);
     final active = _activeWorkspaceName == w.name;
-    return InkWell(
+    return AppScaleTap(
       onTap: () => setState(() => _activeWorkspaceName = w.name),
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
+      pressedScale: 0.96,
+      child: AnimatedContainer(
+        duration: AppMotion.shortDuration,
+        curve: AppMotion.curveEnter,
         width: 160,
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          color: Colors.white,
+          color: AppTheme.surfaceCard,
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-              color: active ? const Color(0xFF18765E) : const Color(0xFFE8ECE6),
-              width: active ? 1.5 : 1),
+              color: active ? AppTheme.emerald : AppTheme.borderColor,
+              width: active ? 1.5 : 0.8),
+          boxShadow: active
+              ? [
+                  BoxShadow(
+                    color: AppTheme.emerald.withValues(alpha: 0.22),
+                    blurRadius: 10,
+                    offset: const Offset(0, 2),
+                  )
+                ]
+              : null,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -2536,6 +4295,7 @@ class _UdharAppState extends State<UdharApp> {
               decoration: BoxDecoration(
                 color: color.withValues(alpha: 0.15),
                 borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: color.withValues(alpha: 0.3)),
               ),
               child: Icon(
                 switch (w.type) {
@@ -2551,9 +4311,9 @@ class _UdharAppState extends State<UdharApp> {
             const SizedBox(height: 10),
             Text(w.name,
                 style:
-                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w800)),
+                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Colors.white)),
             Text(w.type.name,
-                style: const TextStyle(fontSize: 11, color: Color(0xFF89958F))),
+                style: const TextStyle(fontSize: 11, color: AppTheme.mutedLight)),
           ],
         ),
       ),
@@ -2572,11 +4332,11 @@ class _UdharAppState extends State<UdharApp> {
               children: [
                 Text(title,
                     style: const TextStyle(
-                        fontSize: 22, fontWeight: FontWeight.w800)),
+                        fontSize: 22, fontWeight: FontWeight.w800, color: Colors.white)),
                 const SizedBox(height: 4),
                 Text(subtitle,
                     style: const TextStyle(
-                        fontSize: 12, color: Color(0xFF7A8982))),
+                        fontSize: 12, color: AppTheme.mutedLight)),
               ],
             ),
           ),
@@ -2608,7 +4368,7 @@ class _UdharAppState extends State<UdharApp> {
     final descriptionController = TextEditingController(
         text: isGiving ? 'Debt given' : 'Repayment received');
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(
@@ -2638,7 +4398,7 @@ class _UdharAppState extends State<UdharApp> {
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
             style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF18765E)),
+                backgroundColor: AppTheme.emerald),
             child: const Text('Save Entry'),
           ),
         ],
@@ -2667,162 +4427,6 @@ class _UdharAppState extends State<UdharApp> {
     }
   }
 
-  Future<void> _showAddSharedExpenseDialog(
-    BuildContext context,
-    List<Person> people,
-    List<Workspace> workspaces,
-  ) async {
-    if (people.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Please add at least one person first.')));
-      return;
-    }
-
-    final descCtrl = TextEditingController(text: 'Group dinner');
-    final amountCtrl = TextEditingController(text: '6000');
-    final selectedPeopleIds = people.take(3).map((p) => p.id).toSet();
-
-    await showDialog<void>(
-      context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            final rupees = int.tryParse(amountCtrl.text) ?? 0;
-            final count = selectedPeopleIds.length;
-            final shares = count > 0 && rupees > 0
-                ? Money.fromRupees(rupees).allocate(List.filled(count, 1))
-                : <Money>[];
-
-            return AlertDialog(
-              title: const Text('New Shared Bill'),
-              content: SizedBox(
-                width: 440,
-                child: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TextField(
-                        controller: descCtrl,
-                        decoration: const InputDecoration(
-                            labelText: 'Bill description'),
-                      ),
-                      const SizedBox(height: 12),
-                      TextField(
-                        controller: amountCtrl,
-                        keyboardType: TextInputType.number,
-                        decoration: const InputDecoration(
-                            prefixText: 'Rs ', labelText: 'Total bill amount'),
-                        onChanged: (_) => setDialogState(() {}),
-                      ),
-                      const SizedBox(height: 16),
-                      const Text('Select participants:',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w700, fontSize: 13)),
-                      const SizedBox(height: 8),
-                      ...people.map((p) {
-                        final inList = selectedPeopleIds.contains(p.id);
-                        return CheckboxListTile(
-                          dense: true,
-                          value: inList,
-                          title: Text(p.name),
-                          onChanged: (val) {
-                            setDialogState(() {
-                              if (val == true) {
-                                selectedPeopleIds.add(p.id);
-                              } else if (selectedPeopleIds.length > 1) {
-                                selectedPeopleIds.remove(p.id);
-                              }
-                            });
-                          },
-                        );
-                      }),
-                      if (shares.isNotEmpty) ...[
-                        const Divider(height: 20),
-                        const Text(
-                          'Exact Split (Largest Remainder Method):',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 11,
-                              color: Color(0xFF18765E)),
-                        ),
-                        const SizedBox(height: 6),
-                        ...selectedPeopleIds
-                            .toList()
-                            .asMap()
-                            .entries
-                            .map((entry) {
-                          final p =
-                              people.firstWhere((x) => x.id == entry.value);
-                          final share = shares[entry.key];
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 2),
-                            child: Row(
-                              children: [
-                                Text(p.name,
-                                    style: const TextStyle(fontSize: 12)),
-                                const Spacer(),
-                                Text(share.formatted,
-                                    style: const TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.bold)),
-                              ],
-                            ),
-                          );
-                        }),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-              actions: [
-                TextButton(
-                    onPressed: () => Navigator.pop(ctx),
-                    child: const Text('Cancel')),
-                FilledButton(
-                  onPressed: () async {
-                    if (rupees <= 0 || selectedPeopleIds.isEmpty) return;
-                    final flatWs = workspaces
-                            .where((w) => w.type == WorkspaceType.household)
-                            .firstOrNull ??
-                        workspaces.firstOrNull;
-                    final total = Money.fromRupees(rupees);
-                    final allocated = total
-                        .allocate(List.filled(selectedPeopleIds.length, 1));
-
-                    final participants =
-                        selectedPeopleIds.toList().asMap().entries.map((e) {
-                      return ExpenseParticipant(
-                        personId: e.value,
-                        assignedShare: allocated[e.key],
-                        actualContribution: Money.fromPaisa(0),
-                      );
-                    }).toList();
-
-                    final shared = SharedExpense(
-                      workspaceId: flatWs?.id,
-                      description: descCtrl.text.trim(),
-                      totalAmount: total,
-                      splitMethod: SplitMethod.equal,
-                      participants: participants,
-                    );
-
-                    await context.read<ISharedExpenseRepository>().save(shared);
-                    if (ctx.mounted) Navigator.pop(ctx);
-                    if (context.mounted) setState(() {});
-                  },
-                  style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF18765E)),
-                  child: const Text('Create Shared Expense'),
-                ),
-              ],
-            );
-          },
-        );
-      },
-    );
-  }
-
   Future<void> _showAddWorkspaceDialog(BuildContext context) async {
     final name = await _promptString(
         context, 'Workspace name (e.g. Flat, Office, Freelance)');
@@ -2838,7 +4442,7 @@ class _UdharAppState extends State<UdharApp> {
   }
 
   Future<void> _confirmResetData() async {
-    final confirmed = await showDialog<bool>(
+    final confirmed = await showAppDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Reset Sample Data?'),
@@ -2865,6 +4469,7 @@ class _UdharAppState extends State<UdharApp> {
       final wRepo = context.read<IWorkspaceRepository>();
       final eRepo = context.read<ISharedExpenseRepository>();
       final remRepo = context.read<IReminderRepository>();
+      final billRepo = context.read<IRecurringBillRepository>();
       setState(() => _resetting = true);
       try {
         await SeedData.reset(
@@ -2873,6 +4478,7 @@ class _UdharAppState extends State<UdharApp> {
           workspaces: wRepo,
           expenses: eRepo,
           reminders: remRepo,
+          recurringBills: billRepo,
         );
         if (mounted) {
           messenger.showSnackBar(
@@ -2887,7 +4493,7 @@ class _UdharAppState extends State<UdharApp> {
 
   Future<String?> _promptString(BuildContext context, String title) {
     final ctrl = TextEditingController();
-    return showDialog<String>(
+    return showAppDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text(title),
@@ -2901,7 +4507,7 @@ class _UdharAppState extends State<UdharApp> {
           FilledButton(
             onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
             style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF18765E)),
+                backgroundColor: AppTheme.emerald),
             child: const Text('Continue'),
           ),
         ],
@@ -2919,7 +4525,7 @@ class _UdharAppState extends State<UdharApp> {
     final ctrl = TextEditingController();
     String? errorText;
 
-    return showDialog<int>(
+    return showAppDialog<int>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -2958,7 +4564,7 @@ class _UdharAppState extends State<UdharApp> {
                 }
               },
               style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF18765E),
+                backgroundColor: AppTheme.emerald,
               ),
               child: const Text('Confirm'),
             ),
@@ -2976,7 +4582,7 @@ class _UdharAppState extends State<UdharApp> {
     final amtCtrl = TextEditingController(text: remainingGap.rupees.toString());
     String? errorText;
 
-    return showDialog<({String name, Money amount})>(
+    return showAppDialog<({String name, Money amount})>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) => AlertDialog(
@@ -3028,7 +4634,7 @@ class _UdharAppState extends State<UdharApp> {
                     ctx, (name: name, amount: Money.fromRupees(rupees)));
               },
               style: FilledButton.styleFrom(
-                backgroundColor: const Color(0xFF18765E),
+                backgroundColor: AppTheme.emerald,
               ),
               child: const Text('Add Contribution'),
             ),
@@ -3056,7 +4662,7 @@ class _UdharAppState extends State<UdharApp> {
       ),
     );
 
-    return showDialog<void>(
+    return showAppDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
@@ -3078,16 +4684,17 @@ class _UdharAppState extends State<UdharApp> {
                 Container(
                   padding: const EdgeInsets.all(6),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEAF5EE),
+                    color: AppTheme.glassEmerald,
                     borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppTheme.borderColor),
                   ),
                   child: const Icon(Icons.share_rounded,
-                      color: Color(0xFF18765E), size: 18),
+                      color: AppTheme.brightEmerald, size: 18),
                 ),
                 const SizedBox(width: 10),
                 Text('Remind $recipientName',
                     style: const TextStyle(
-                        fontSize: 16, fontWeight: FontWeight.w800)),
+                        fontSize: 16, fontWeight: FontWeight.w800, color: Colors.white)),
               ],
             ),
             content: SizedBox(
@@ -3100,7 +4707,7 @@ class _UdharAppState extends State<UdharApp> {
                     children: [
                       const Text('Language: ',
                           style: TextStyle(
-                              fontSize: 12, fontWeight: FontWeight.w700)),
+                              fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white)),
                       const Spacer(),
                       SegmentedButton<ReminderLanguage>(
                         segments: const [
@@ -3127,17 +4734,22 @@ class _UdharAppState extends State<UdharApp> {
                       style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: Color(0xFF7A8D83))),
+                          color: AppTheme.mutedLight)),
                   const SizedBox(height: 6),
                   TextField(
                     controller: messageCtrl,
                     maxLines: 4,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
                     decoration: InputDecoration(
                       filled: true,
-                      fillColor: const Color(0xFFF7FAF8),
+                      fillColor: AppTheme.deepTeal,
                       border: OutlineInputBorder(
                         borderRadius: BorderRadius.circular(12),
-                        borderSide: const BorderSide(color: Color(0xFFD6EDE0)),
+                        borderSide: const BorderSide(color: AppTheme.borderColor),
+                      ),
+                      enabledBorder: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12),
+                        borderSide: const BorderSide(color: AppTheme.borderColor),
                       ),
                     ),
                   ),
@@ -3152,6 +4764,10 @@ class _UdharAppState extends State<UdharApp> {
               OutlinedButton.icon(
                 icon: const Icon(Icons.copy_rounded, size: 16),
                 label: const Text('Copy Text'),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: AppTheme.borderColor),
+                ),
                 onPressed: () {
                   Clipboard.setData(ClipboardData(text: messageCtrl.text));
                   ScaffoldMessenger.of(context).showSnackBar(
@@ -3204,12 +4820,12 @@ class _UdharAppState extends State<UdharApp> {
       margin: const EdgeInsets.only(bottom: 20),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: const Color(0xFFF0F8F4),
+        color: AppTheme.surfaceCard,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFC7E6D4)),
+        border: Border.all(color: AppTheme.borderColor),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF18765E).withValues(alpha: 0.05),
+            color: AppTheme.deepTeal.withValues(alpha: 0.3),
             blurRadius: 10,
             offset: const Offset(0, 3),
           ),
@@ -3223,11 +4839,12 @@ class _UdharAppState extends State<UdharApp> {
               Container(
                 padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF18765E),
+                  color: AppTheme.glassEmerald,
                   borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: AppTheme.borderColor),
                 ),
                 child: const Icon(Icons.smart_toy_rounded,
-                    color: Colors.white, size: 16),
+                    color: AppTheme.brightEmerald, size: 16),
               ),
               const SizedBox(width: 8),
               Text(
@@ -3235,22 +4852,23 @@ class _UdharAppState extends State<UdharApp> {
                 style: const TextStyle(
                     fontWeight: FontWeight.w800,
                     fontSize: 13,
-                    color: Color(0xFF18765E)),
+                    color: AppTheme.brightEmerald),
               ),
               const Spacer(),
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
-                  color: const Color(0xFF18765E).withValues(alpha: 0.12),
+                  color: AppTheme.glassEmerald,
                   borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: AppTheme.emerald.withValues(alpha: 0.3)),
                 ),
                 child: const Text(
                   'ZERO AWKWARDNESS',
                   style: TextStyle(
                       fontSize: 8,
                       fontWeight: FontWeight.w800,
-                      color: Color(0xFF18765E),
+                      color: AppTheme.brightEmerald,
                       letterSpacing: 0.5),
                 ),
               ),
@@ -3262,9 +4880,9 @@ class _UdharAppState extends State<UdharApp> {
               margin: const EdgeInsets.only(bottom: 6),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
-                color: Colors.white,
+                color: AppTheme.deepTeal,
                 borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: const Color(0xFFE2EBE5)),
+                border: Border.all(color: AppTheme.borderColor),
               ),
               child: Row(
                 children: [
@@ -3275,12 +4893,12 @@ class _UdharAppState extends State<UdharApp> {
                         Text(
                           '${rem.referenceId} • ${rem.recipientName} (${rem.amount.formatted})',
                           style: const TextStyle(
-                              fontWeight: FontWeight.w700, fontSize: 12),
+                              fontWeight: FontWeight.w700, fontSize: 12, color: Colors.white),
                         ),
                         Text(
                           '${rem.reason} • Scheduled ${rem.intervalLabel}',
                           style: const TextStyle(
-                              fontSize: 10, color: Color(0xFF7A8D83)),
+                              fontSize: 10, color: AppTheme.mutedLight),
                         ),
                       ],
                     ),
@@ -3291,7 +4909,8 @@ class _UdharAppState extends State<UdharApp> {
                     label: const Text('Dispatch Bot Notice',
                         style: TextStyle(fontSize: 11)),
                     style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF18765E),
+                      backgroundColor: AppTheme.emerald,
+                      foregroundColor: Colors.white,
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 6),
                       visualDensity: VisualDensity.compact,
@@ -3359,7 +4978,7 @@ class _UdharAppState extends State<UdharApp> {
     final hex = DateTime.now().millisecondsSinceEpoch.toRadixString(16).toUpperCase();
     final refId = 'UB-${hex.length > 4 ? hex.substring(hex.length - 4) : hex}';
 
-    await showDialog<void>(
+    await showAppDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setDialogState) {
@@ -3386,11 +5005,12 @@ class _UdharAppState extends State<UdharApp> {
                 Container(
                   padding: const EdgeInsets.all(6),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFEAF5EE),
+                    color: AppTheme.glassEmerald,
                     borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: AppTheme.borderColor),
                   ),
                   child: const Icon(Icons.smart_toy_rounded,
-                      color: Color(0xFF18765E), size: 18),
+                      color: AppTheme.brightEmerald, size: 18),
                 ),
                 const SizedBox(width: 10),
                 Expanded(
@@ -3399,10 +5019,10 @@ class _UdharAppState extends State<UdharApp> {
                     children: [
                       Text('Schedule Bot Reminder',
                           style: const TextStyle(
-                              fontSize: 15, fontWeight: FontWeight.w800)),
+                              fontSize: 15, fontWeight: FontWeight.w800, color: Colors.white)),
                       Text('Official non-awkward notice for $recipientName',
                           style: const TextStyle(
-                              fontSize: 11, color: Color(0xFF7A8D83))),
+                              fontSize: 11, color: AppTheme.mutedLight)),
                     ],
                   ),
                 ),
@@ -3417,7 +5037,7 @@ class _UdharAppState extends State<UdharApp> {
                   children: [
                     const Text('Send reminder after:',
                         style: TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w700)),
+                            fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white)),
                     const SizedBox(height: 8),
                     Wrap(
                       spacing: 8,
@@ -3426,25 +5046,29 @@ class _UdharAppState extends State<UdharApp> {
                         ChoiceChip(
                           label: const Text('3 Days', style: TextStyle(fontSize: 11)),
                           selected: selectedInterval == '3 Days',
-                          selectedColor: const Color(0xFFD6EDE0),
+                          selectedColor: AppTheme.emerald.withValues(alpha: 0.3),
+                          side: const BorderSide(color: AppTheme.borderColor),
                           onSelected: (_) => selectInterval('3 Days', const Duration(days: 3)),
                         ),
                         ChoiceChip(
                           label: const Text('1 Week', style: TextStyle(fontSize: 11)),
                           selected: selectedInterval == '1 Week',
-                          selectedColor: const Color(0xFFD6EDE0),
+                          selectedColor: AppTheme.emerald.withValues(alpha: 0.3),
+                          side: const BorderSide(color: AppTheme.borderColor),
                           onSelected: (_) => selectInterval('1 Week', const Duration(days: 7)),
                         ),
                         ChoiceChip(
                           label: const Text('15 Days', style: TextStyle(fontSize: 11)),
                           selected: selectedInterval == '15 Days',
-                          selectedColor: const Color(0xFFD6EDE0),
+                          selectedColor: AppTheme.emerald.withValues(alpha: 0.3),
+                          side: const BorderSide(color: AppTheme.borderColor),
                           onSelected: (_) => selectInterval('15 Days', const Duration(days: 15)),
                         ),
                         ChoiceChip(
                           label: const Text('End of Month', style: TextStyle(fontSize: 11)),
                           selected: selectedInterval == 'End of Month',
-                          selectedColor: const Color(0xFFD6EDE0),
+                          selectedColor: AppTheme.emerald.withValues(alpha: 0.3),
+                          side: const BorderSide(color: AppTheme.borderColor),
                           onSelected: (_) {
                             final now = DateTime.now();
                             final endOfMonth = DateTime(now.year, now.month + 1, 0, 18);
@@ -3455,11 +5079,13 @@ class _UdharAppState extends State<UdharApp> {
                           },
                         ),
                         ActionChip(
-                          avatar: const Icon(Icons.calendar_today, size: 12),
+                          avatar: const Icon(Icons.calendar_today, size: 12, color: AppTheme.brightEmerald),
                           label: Text(
                             selectedInterval.startsWith('Custom') ? selectedInterval : 'Custom Date',
-                            style: const TextStyle(fontSize: 11),
+                            style: const TextStyle(fontSize: 11, color: Colors.white),
                           ),
+                          backgroundColor: AppTheme.surfaceCard,
+                          side: const BorderSide(color: AppTheme.borderColor),
                           onPressed: () async {
                             final picked = await showDatePicker(
                               context: context,
@@ -3482,7 +5108,7 @@ class _UdharAppState extends State<UdharApp> {
                       children: [
                         const Text('Language:',
                             style: TextStyle(
-                                fontSize: 12, fontWeight: FontWeight.w700)),
+                                fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white)),
                         const Spacer(),
                         SegmentedButton<ReminderLanguage>(
                           showSelectedIcon: false,
@@ -3514,10 +5140,10 @@ class _UdharAppState extends State<UdharApp> {
                       contentPadding: EdgeInsets.zero,
                       value: formalBotStyle,
                       title: const Text('Send as Official UdharBook Bot Notice',
-                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: Colors.white)),
                       subtitle: const Text(
                           'Avoids personal awkwardness by presenting it as a formal system ledger receipt.',
-                          style: TextStyle(fontSize: 10, color: Color(0xFF7A8D83))),
+                          style: TextStyle(fontSize: 10, color: AppTheme.mutedLight)),
                       onChanged: (v) => setDialogState(() => formalBotStyle = v),
                     ),
                     const SizedBox(height: 8),
@@ -3525,15 +5151,15 @@ class _UdharAppState extends State<UdharApp> {
                         style: TextStyle(
                             fontSize: 11,
                             fontWeight: FontWeight.w700,
-                            color: Color(0xFF7A8D83))),
+                            color: AppTheme.mutedLight)),
                     const SizedBox(height: 6),
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(12),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFF7FAF8),
+                        color: AppTheme.deepTeal,
                         borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: const Color(0xFFD6EDE0)),
+                        border: Border.all(color: AppTheme.borderColor),
                       ),
                       child: Text(
                         previewText,
@@ -3541,7 +5167,7 @@ class _UdharAppState extends State<UdharApp> {
                             fontSize: 11,
                             fontFamily: 'monospace',
                             height: 1.4,
-                            color: Color(0xFF223832)),
+                            color: AppTheme.ink),
                       ),
                     ),
                   ],
@@ -3557,7 +5183,8 @@ class _UdharAppState extends State<UdharApp> {
                 icon: const Icon(Icons.check_rounded, size: 16),
                 label: const Text('Confirm Schedule'),
                 style: FilledButton.styleFrom(
-                  backgroundColor: const Color(0xFF18765E),
+                  backgroundColor: AppTheme.emerald,
+                  foregroundColor: Colors.white,
                 ),
                 onPressed: () async {
                   final reminder = ScheduledReminder(

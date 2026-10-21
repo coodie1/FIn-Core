@@ -3,6 +3,8 @@ import 'dart:convert';
 import '../../core/domain/entities.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../features/reminders/reminder_model.dart';
+import '../../features/shared_expenses/shared_expense_models.dart';
+import '../../features/budgeting/budget_models.dart';
 
 class HivePersonRepository implements IPersonRepository {
   HivePersonRepository(this.box);
@@ -117,9 +119,75 @@ class HiveReminderRepository implements IReminderRepository {
   Future<void> delete(String id) async => box.delete(id);
 }
 
+class HiveRecurringBillRepository implements IRecurringBillRepository {
+  HiveRecurringBillRepository(this.box);
+  final Box<String> box;
+
+  @override
+  Future<List<RecurringBill>> getAll({String? workspaceId}) async => box.values
+      .map((s) => RecurringBill.fromJson(_decode(s)))
+      .where((b) => workspaceId == null || b.workspaceId == workspaceId)
+      .toList()
+    ..sort((a, b) => a.nextDueDate.compareTo(b.nextDueDate));
+
+  @override
+  Future<RecurringBill?> getById(String id) async {
+    final s = box.get(id);
+    return s == null ? null : RecurringBill.fromJson(_decode(s));
+  }
+
+  @override
+  Future<void> save(RecurringBill bill) async =>
+      box.put(bill.id, _encode(bill.toJson()));
+
+  @override
+  Future<void> delete(String id) async => box.delete(id);
+}
+
+class HiveBudgetRepository implements IBudgetRepository {
+  HiveBudgetRepository(this.box);
+  final Box<String> box;
+
+  @override
+  Future<List<CategoryBudget>> getAll({
+    String? workspaceId,
+    int? month,
+    int? year,
+  }) async {
+    return box.values
+        .map((s) => CategoryBudget.fromJson(_decode(s)))
+        .where((b) {
+          if (workspaceId != null &&
+              workspaceId != 'all' &&
+              b.workspaceId != null &&
+              b.workspaceId != workspaceId) {
+            return false;
+          }
+          if (month != null && b.month != month) return false;
+          if (year != null && b.year != year) return false;
+          return true;
+        })
+        .toList();
+  }
+
+  @override
+  Future<CategoryBudget?> getById(String id) async {
+    final s = box.get(id);
+    return s == null ? null : CategoryBudget.fromJson(_decode(s));
+  }
+
+  @override
+  Future<void> save(CategoryBudget budget) async =>
+      box.put(budget.id, _encode(budget.toJson()));
+
+  @override
+  Future<void> delete(String id) async => box.delete(id);
+}
+
 Map<String, dynamic> _decode(String value) {
   final decoded = jsonDecode(value);
   return Map<String, dynamic>.from(decoded as Map);
 }
 
 String _encode(Map<String, Object?> json) => jsonEncode(json);
+

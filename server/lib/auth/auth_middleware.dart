@@ -1,0 +1,61 @@
+import 'package:shelf/shelf.dart';
+import '../models/api_error.dart';
+import 'jwt_service.dart';
+
+Middleware authMiddleware(
+  JwtService jwtService, {
+  Set<String> publicPaths = const {
+    '/health',
+    '/api/v1/auth/login',
+    '/api/v1/auth/refresh',
+    '/api/v1/version',
+  },
+}) {
+  return (Handler innerHandler) {
+    return (Request request) async {
+      // Allow CORS preflight requests
+      if (request.method == 'OPTIONS') {
+        return innerHandler(request);
+      }
+
+      final path = request.url.path;
+      final fullPath = '/$path';
+
+      // Check if path is public
+      if (publicPaths.contains(fullPath) ||
+          publicPaths.any((p) => fullPath.startsWith(p))) {
+        return innerHandler(request);
+      }
+
+      final authHeader = request.headers['Authorization'] ??
+          request.headers['authorization'];
+
+      if (authHeader == null || !authHeader.startsWith('Bearer ')) {
+        return ApiError.unauthorized(
+          'Missing or malformed Authorization header. Expected Bearer token.',
+        );
+      }
+
+      final token = authHeader.substring(7).trim();
+      if (token.isEmpty) {
+        return ApiError.unauthorized('Empty Bearer token provided.');
+      }
+
+      try {
+        final claims = jwtService.verifyAccessToken(token);
+
+        // Inject claims into context
+        final updatedRequest = request.change(context: {
+          'auth': claims,
+          'userId': claims.userId,
+        });
+
+        return await innerHandler(updatedRequest);
+      } on FormatException catch (e) {
+        return ApiError.unauthorized(e.message);
+      } catch (e) {
+        return ApiError.unauthorized('Invalid or expired authentication token.');
+      }
+    };
+  };
+}

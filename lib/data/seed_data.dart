@@ -1,7 +1,9 @@
 import '../core/domain/entities.dart';
 import '../core/domain/money.dart';
 import '../domain/repositories/repositories.dart';
+import '../features/budgeting/budget_models.dart';
 import '../features/reminders/reminder_model.dart';
+import '../features/shared_expenses/shared_expense_models.dart';
 
 class SeedData {
   static Future<void> load({
@@ -10,6 +12,8 @@ class SeedData {
     required IWorkspaceRepository workspaces,
     required ISharedExpenseRepository expenses,
     IReminderRepository? reminders,
+    IRecurringBillRepository? recurringBills,
+    IBudgetRepository? budgets,
   }) async {
     final existingPeople = await people.getAll();
     if (!existingPeople.any((p) => p.isDemo)) {
@@ -30,7 +34,107 @@ class SeedData {
       ];
       for (final t in rows) { await transactions.save(t); }
       final shares = Money.fromRupees(12480).allocate([1, 1, 1]);
-      await expenses.save(SharedExpense(workspaceId: flat.id, description: 'Electricity bill split', totalAmount: Money.fromRupees(12480), splitMethod: SplitMethod.equal, participants: [contacts['Ali Raza']!, contacts['Ahmed Khan']!, contacts['Bilal Ahmed']!].asMap().entries.map((e) => ExpenseParticipant(personId: e.value.id, assignedShare: shares[e.key], actualContribution: Money.fromPaisa(0))).toList(), isDemo: true));
+      await expenses.save(SharedExpense(
+        workspaceId: flat.id,
+        description: 'Electricity bill split',
+        totalAmount: Money.fromRupees(12480),
+        splitMethod: SplitMethod.equal,
+        participants: [
+          ExpenseParticipant(
+            personId: contacts['Ali Raza']!.id,
+            assignedShare: shares[0],
+            actualContribution: Money.fromRupees(12480), // Ali paid upfront!
+          ),
+          ExpenseParticipant(
+            personId: contacts['Ahmed Khan']!.id,
+            assignedShare: shares[1],
+            actualContribution: Money.fromPaisa(0),
+          ),
+          ExpenseParticipant(
+            personId: contacts['Bilal Ahmed']!.id,
+            assignedShare: shares[2],
+            actualContribution: Money.fromPaisa(0),
+          ),
+        ],
+        isDemo: true,
+      ));
+
+      if (recurringBills != null) {
+        final rentShares = Money.fromRupees(45000).allocate([1, 1, 1]);
+        await recurringBills.save(RecurringBill(
+          workspaceId: flat.id,
+          title: 'Apartment 402 Monthly Rent',
+          category: RecurringCategory.rent,
+          totalAmount: Money.fromRupees(45000),
+          dueDay: 5,
+          nextDueDate: DateTime(now.year, now.month, 5).isBefore(now)
+              ? DateTime(now.year, now.month + 1, 5)
+              : DateTime(now.year, now.month, 5),
+          notes: 'Payable to Landlord Chaudhry Sahib via Raast',
+          members: [
+            RecurringBillMember(
+              personId: contacts['Ali Raza']!.id,
+              shareAmount: rentShares[0],
+              isPaid: true,
+              paidDate: now.subtract(const Duration(days: 1)),
+              paymentMethod: PaymentMethod.bankTransfer,
+              referenceNote: 'Paid via Raast',
+            ),
+            RecurringBillMember(
+              personId: contacts['Ahmed Khan']!.id,
+              shareAmount: rentShares[1],
+              isPaid: true,
+              paidDate: now.subtract(const Duration(days: 2)),
+              paymentMethod: PaymentMethod.cash,
+              referenceNote: 'Handed cash',
+            ),
+            RecurringBillMember(
+              personId: contacts['Bilal Ahmed']!.id,
+              shareAmount: rentShares[2],
+              isPaid: false,
+              referenceNote: 'Pending transfer',
+            ),
+          ],
+          isDemo: true,
+        ));
+
+        final netShares = Money.fromRupees(3900).allocate([1, 1, 1]);
+        await recurringBills.save(RecurringBill(
+          workspaceId: flat.id,
+          title: 'StormFiber 50Mbps Fiber Net',
+          category: RecurringCategory.internet,
+          totalAmount: Money.fromRupees(3900),
+          dueDay: 15,
+          nextDueDate: DateTime(now.year, now.month, 15).isBefore(now)
+              ? DateTime(now.year, now.month + 1, 15)
+              : DateTime(now.year, now.month, 15),
+          notes: 'Account ID: SF-994821',
+          members: [
+            RecurringBillMember(
+              personId: contacts['Ali Raza']!.id,
+              shareAmount: netShares[0],
+              isPaid: true,
+              paidDate: now.subtract(const Duration(days: 3)),
+              paymentMethod: PaymentMethod.mobileWallet,
+            ),
+            RecurringBillMember(
+              personId: contacts['Ahmed Khan']!.id,
+              shareAmount: netShares[1],
+              isPaid: true,
+              paidDate: now.subtract(const Duration(days: 2)),
+              paymentMethod: PaymentMethod.mobileWallet,
+            ),
+            RecurringBillMember(
+              personId: contacts['Bilal Ahmed']!.id,
+              shareAmount: netShares[2],
+              isPaid: true,
+              paidDate: now.subtract(const Duration(days: 1)),
+              paymentMethod: PaymentMethod.cash,
+            ),
+          ],
+          isDemo: true,
+        ));
+      }
     }
 
     if (reminders != null && (await reminders.getAll()).isEmpty) {
@@ -46,6 +150,87 @@ class SeedData {
         status: ReminderStatus.scheduled,
       ));
     }
+
+    if (budgets != null && (await budgets.getAll()).isEmpty) {
+      final now = DateTime.now();
+      final allWs = await workspaces.getAll();
+      final flatWs = allWs.where((w) => w.type == WorkspaceType.household).firstOrNull;
+      final personalWs = allWs.where((w) => w.type == WorkspaceType.personal).firstOrNull;
+
+      final sampleBudgets = [
+        if (flatWs != null) ...[
+          CategoryBudget(
+            workspaceId: flatWs.id,
+            category: 'Utilities',
+            month: now.month,
+            year: now.year,
+            limitAmount: Money.fromRupees(20000),
+            alertThreshold: 0.8,
+            isDemo: true,
+          ),
+          CategoryBudget(
+            workspaceId: flatWs.id,
+            category: 'Groceries',
+            month: now.month,
+            year: now.year,
+            limitAmount: Money.fromRupees(25000),
+            alertThreshold: 0.8,
+            isDemo: true,
+          ),
+          CategoryBudget(
+            workspaceId: flatWs.id,
+            category: 'Rent',
+            month: now.month,
+            year: now.year,
+            limitAmount: Money.fromRupees(45000),
+            alertThreshold: 0.9,
+            isDemo: true,
+          ),
+          CategoryBudget(
+            workspaceId: flatWs.id,
+            category: 'Internet & Wi-Fi',
+            month: now.month,
+            year: now.year,
+            limitAmount: Money.fromRupees(5000),
+            alertThreshold: 0.85,
+            isDemo: true,
+          ),
+          CategoryBudget(
+            workspaceId: flatWs.id,
+            category: 'Flat Maintenance',
+            month: now.month,
+            year: now.year,
+            limitAmount: Money.fromRupees(8000),
+            alertThreshold: 0.75,
+            isDemo: true,
+          ),
+        ],
+        if (personalWs != null) ...[
+          CategoryBudget(
+            workspaceId: personalWs.id,
+            category: 'Dining & Food',
+            month: now.month,
+            year: now.year,
+            limitAmount: Money.fromRupees(12000),
+            alertThreshold: 0.8,
+            isDemo: true,
+          ),
+          CategoryBudget(
+            workspaceId: personalWs.id,
+            category: 'Fuel & Transport',
+            month: now.month,
+            year: now.year,
+            limitAmount: Money.fromRupees(15000),
+            alertThreshold: 0.8,
+            isDemo: true,
+          ),
+        ],
+      ];
+
+      for (final b in sampleBudgets) {
+        await budgets.save(b);
+      }
+    }
   }
 
   static Future<void> reset({
@@ -54,6 +239,8 @@ class SeedData {
     required IWorkspaceRepository workspaces,
     required ISharedExpenseRepository expenses,
     IReminderRepository? reminders,
+    IRecurringBillRepository? recurringBills,
+    IBudgetRepository? budgets,
   }) async {
     for (final p in await people.getAll()) { await people.delete(p.id); }
     for (final t in await transactions.getAll()) { await transactions.delete(t.id); }
@@ -62,6 +249,21 @@ class SeedData {
     if (reminders != null) {
       for (final r in await reminders.getAll()) { await reminders.delete(r.id); }
     }
-    await load(people: people, transactions: transactions, workspaces: workspaces, expenses: expenses, reminders: reminders);
+    if (recurringBills != null) {
+      for (final b in await recurringBills.getAll()) { await recurringBills.delete(b.id); }
+    }
+    if (budgets != null) {
+      for (final bg in await budgets.getAll()) { await budgets.delete(bg.id); }
+    }
+    await load(
+      people: people,
+      transactions: transactions,
+      workspaces: workspaces,
+      expenses: expenses,
+      reminders: reminders,
+      recurringBills: recurringBills,
+      budgets: budgets,
+    );
   }
 }
+

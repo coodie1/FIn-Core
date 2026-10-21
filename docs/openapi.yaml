@@ -1,0 +1,536 @@
+openapi: 3.1.0
+info:
+  title: UdharBook Cloud API
+  summary: High-performance, multi-user local-first ledger and synchronization backend
+  description: |
+    UdharBook Cloud API provides authoritative synchronization, multi-tenant workspace isolation,
+    role-based access control (RBAC), optimistic concurrency with Server-Wins financial invariants,
+    and immutable cryptographic audit trails for multi-user ledger management.
+  version: 1.0.0
+  contact:
+    name: UdharBook Engineering
+    email: dev@udharbook.app
+
+servers:
+  - url: https://api.udharbook.app
+    description: Production Cloud Run cluster
+  - url: http://localhost:8080
+    description: Local development instance
+
+paths:
+  /health:
+    get:
+      summary: Health check endpoint
+      description: Returns service health status and database connectivity.
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: healthy
+                  timestamp:
+                    type: string
+                    format: date-time
+
+  /api/v1/version:
+    get:
+      summary: API version and capability check
+      responses:
+        '200':
+          description: Current API version and enabled feature flags
+
+  /api/v1/auth/login:
+    post:
+      summary: Authenticate with Firebase or IdToken
+      description: Verifies Firebase ID token or provider credentials and issues JWT token pair.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - idToken
+              properties:
+                idToken:
+                  type: string
+                deviceId:
+                  type: string
+      responses:
+        '200':
+          description: Authentication successful
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthLoginResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/auth/refresh:
+    post:
+      summary: Rotate expired access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - refresh_token
+              properties:
+                refresh_token:
+                  type: string
+      responses:
+        '200':
+          description: Fresh access token generated
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /api/v1/auth/me:
+    get:
+      summary: Get current authenticated user profile
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: User profile and active workspace claims
+
+  /api/v1/workspaces:
+    get:
+      summary: List user workspaces
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: List of workspaces accessible to the user
+    post:
+      summary: Create new workspace
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWorkspaceRequest'
+      responses:
+        '201':
+          description: Workspace created with caller as Owner
+
+  /api/v1/workspaces/{workspace_id}/members:
+    get:
+      summary: List workspace members
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: workspace_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Active members and assigned roles
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/v1/workspaces/{workspace_id}/invitations:
+    post:
+      summary: Generate invitation code
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: workspace_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - email
+                - role
+              properties:
+                email:
+                  type: string
+                role:
+                  type: string
+                  enum: [admin, editor, viewer]
+      responses:
+        '200':
+          description: 12-char hex invite code valid for 7 days
+
+  /api/v1/invitations/accept:
+    post:
+      summary: Accept workspace invitation
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - invite_code
+              properties:
+                invite_code:
+                  type: string
+      responses:
+        '200':
+          description: Membership granted
+
+  /api/v1/workspaces/{workspace_id}/transactions:
+    post:
+      summary: Create or validate ledger transaction
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: workspace_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransactionPayload'
+      responses:
+        '200':
+          description: Transaction validated and persisted
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /api/v1/workspaces/{workspace_id}/sync/pull:
+    get:
+      summary: Cursored delta pull
+      description: Returns all workspace mutations with server_version > since_version.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: workspace_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: since_version
+          in: query
+          required: true
+          schema:
+            type: integer
+            default: 0
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 200
+      responses:
+        '200':
+          description: Cursored delta payload
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPullResponse'
+
+  /api/v1/workspaces/{workspace_id}/sync/push:
+    post:
+      summary: Batch mutation push
+      description: Pushes batch of client offline changes with optimistic concurrency resolution.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: workspace_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SyncPushRequest'
+      responses:
+        '200':
+          description: Batch result with accepted items and conflicts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SyncPushResponse'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /api/v1/workspaces/{workspace_id}/audit-log:
+    get:
+      summary: Inspect immutable audit trail
+      description: Paginated query of append-only audit records. Restricted to Admin and Owner roles.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: workspace_id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            default: 0
+        - name: action
+          in: query
+          schema:
+            type: string
+            enum: [INSERT, UPDATE, DELETE]
+      responses:
+        '200':
+          description: List of audit trail entries
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  responses:
+    Unauthorized:
+      description: Missing, invalid, or expired JWT token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    Forbidden:
+      description: Caller has insufficient role or permissions in the workspace
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    ValidationError:
+      description: Payload failed server-side domain validation rules
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+    RateLimited:
+      description: Too many requests. Rate limit quota exceeded.
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+        RateLimit-Limit:
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+
+  schemas:
+    ApiError:
+      type: object
+      required:
+        - error
+      properties:
+        error:
+          type: object
+          required:
+            - code
+            - message
+          properties:
+            code:
+              type: string
+              example: FORBIDDEN
+            message:
+              type: string
+              example: Insufficient permissions to view audit log.
+            details:
+              type: array
+              items:
+                type: object
+
+    AuthLoginResponse:
+      type: object
+      required:
+        - access_token
+        - refresh_token
+        - user
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        expires_in:
+          type: integer
+          example: 900
+        user:
+          type: object
+
+    CreateWorkspaceRequest:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          example: Karachi HQ
+        type:
+          type: string
+          enum: [personal, household, rental, freelance, business]
+        color:
+          type: string
+          example: '#0F766E'
+        description:
+          type: string
+
+    TransactionPayload:
+      type: object
+      required:
+        - id
+        - workspace_id
+        - type
+        - description
+        - amount_paisa
+        - date
+      properties:
+        id:
+          type: string
+          format: uuid
+        workspace_id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum:
+            - income
+            - expense
+            - debtGiven
+            - debtReceived
+            - repaymentGiven
+            - repaymentReceived
+            - transfer
+            - sharedExpense
+            - rentPayment
+            - invoicePayment
+            - deposit
+            - refund
+            - adjustment
+        description:
+          type: string
+        amount_paisa:
+          type: integer
+          description: Non-zero 64-bit integer paisa
+        date:
+          type: string
+          format: date-time
+        category:
+          type: string
+        notes:
+          type: string
+
+    SyncPushRequest:
+      type: object
+      required:
+        - changes
+      properties:
+        changes:
+          type: array
+          items:
+            $ref: '#/components/schemas/SyncChange'
+
+    SyncChange:
+      type: object
+      required:
+        - entity_type
+        - entity_id
+        - action
+        - client_version
+        - data
+        - client_timestamp
+      properties:
+        entity_type:
+          type: string
+          enum: [persons, ledger_transactions, shared_expenses, settlements, reminders, recurring_bills, category_budgets]
+        entity_id:
+          type: string
+          format: uuid
+        action:
+          type: string
+          enum: [upsert, delete]
+        client_version:
+          type: integer
+        data:
+          type: object
+        client_timestamp:
+          type: string
+          format: date-time
+
+    SyncPushResponse:
+      type: object
+      required:
+        - accepted
+        - conflicts
+      properties:
+        accepted:
+          type: array
+          items:
+            type: object
+            properties:
+              entity_id:
+                type: string
+              version:
+                type: integer
+              server_version:
+                type: integer
+        conflicts:
+          type: array
+          items:
+            type: object
+            properties:
+              entity_id:
+                type: string
+              resolution:
+                type: string
+              server_data:
+                type: object
+
+    SyncPullResponse:
+      type: object
+      required:
+        - entities
+        - max_version
+        - has_more
+      properties:
+        entities:
+          type: object
+        max_version:
+          type: integer
+        has_more:
+          type: boolean

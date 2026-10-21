@@ -1,0 +1,14 @@
+# UdharBook Android Release Signing Configuration Example
+# Copy this file to `android/key.properties` for local release builds.
+# DO NOT COMMIT `android/key.properties` or keystore files (.jks, .keystore) to git!
+#
+# Alternatively, supply credentials via CI/CD environment variables:
+#   KEYSTORE_PATH=/absolute/path/to/upload-keystore.jks
+#   KEYSTORE_PASSWORD=your_keystore_password
+#   KEY_ALIAS=upload
+#   KEY_PASSWORD=your_key_password
+
+storeFile=../keystore/release-upload-keystore.jks
+storePassword=change_this_to_secure_keystore_password
+keyAlias=upload
+keyPassword=change_this_to_secure_key_password

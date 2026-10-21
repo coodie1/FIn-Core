@@ -1,7 +1,16 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
 android {
@@ -15,24 +24,70 @@ android {
     }
 
     defaultConfig {
-        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.example.udhar_book"
-        // You can update the following values to match your application needs.
-        // For more information, see: https://flutter.dev/to/review-gradle-config.
+        applicationId = "app.udharbook.client"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
-        // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
-        // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
-        // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
-        // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            val storeFileEnv = System.getenv("KEYSTORE_PATH")
+            val storePassEnv = System.getenv("KEYSTORE_PASSWORD")
+            val keyAliasEnv = System.getenv("KEY_ALIAS")
+            val keyPassEnv = System.getenv("KEY_PASSWORD")
+
+            val storeFilePath = storeFileEnv ?: keystoreProperties.getProperty("storeFile")
+            val storePasswordProp = storePassEnv ?: keystoreProperties.getProperty("storePassword")
+            val keyAliasProp = keyAliasEnv ?: keystoreProperties.getProperty("keyAlias")
+            val keyPasswordProp = keyPassEnv ?: keystoreProperties.getProperty("keyPassword")
+
+            if (storeFilePath != null && storePasswordProp != null && keyAliasProp != null && keyPasswordProp != null) {
+                val resolvedStoreFile = rootProject.file(storeFilePath)
+                if (resolvedStoreFile.exists()) {
+                    storeFile = resolvedStoreFile
+                    storePassword = storePasswordProp
+                    keyAlias = keyAliasProp
+                    keyPassword = keyPasswordProp
+                } else {
+                    val directFile = file(storeFilePath)
+                    if (directFile.exists()) {
+                        storeFile = directFile
+                        storePassword = storePasswordProp
+                        keyAlias = keyAliasProp
+                        keyPassword = keyPasswordProp
+                    } else {
+                        throw GradleException(
+                            "Release keystore file specified at '$storeFilePath' does not exist. Failing release build to prevent unsigned or debug-signed artifact."
+                        )
+                    }
+                }
+            } else {
+                // If a release build task is being invoked, fail safely
+                val isReleaseBuildRequested = gradle.startParameter.taskNames.any {
+                    it.contains("Release", ignoreCase = true)
+                }
+                if (isReleaseBuildRequested) {
+                    throw GradleException(
+                        "Release signing configuration is missing. Provide KEYSTORE_PATH, KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD via environment variables or android/key.properties. Fallback to debug signing is strictly prohibited for production releases."
+                    )
+                }
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
+            signingConfig = signingConfigs.getByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+        debug {
             signingConfig = signingConfigs.getByName("debug")
         }
     }
