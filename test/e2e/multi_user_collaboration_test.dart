@@ -40,18 +40,30 @@ void main() {
       if (exec.endsWith('dart') || exec.endsWith('dart.exe')) return exec;
       var cur = File(exec).parent;
       for (int i = 0; i < 6; i++) {
-        final dartSdkExe = File('${cur.path}/bin/cache/dart-sdk/bin/dart.exe');
-        if (dartSdkExe.existsSync()) return dartSdkExe.path;
-        final dartSdkExeDirect = File('${cur.path}/cache/dart-sdk/bin/dart.exe');
-        if (dartSdkExeDirect.existsSync()) return dartSdkExeDirect.path;
-        final dartBat = File('${cur.path}/bin/dart.bat');
-        if (dartBat.existsSync()) return dartBat.path;
+        for (final relative in [
+          'bin/cache/dart-sdk/bin/dart.exe',
+          'cache/dart-sdk/bin/dart.exe',
+          'bin/dart.bat',
+          'bin/cache/dart-sdk/bin/dart',
+          'cache/dart-sdk/bin/dart',
+          'bin/dart',
+        ]) {
+          final candidate = File('${cur.path}/$relative');
+          if (candidate.existsSync()) return candidate.path;
+        }
         cur = cur.parent;
       }
       return 'dart';
     }
 
     final dartExec = resolveDart();
+
+    // Ensure server dependencies are resolved in CI environments
+    final packageConfig = File('server/.dart_tool/package_config.json');
+    if (!packageConfig.existsSync()) {
+      await Process.run(dartExec, ['pub', 'get'], workingDirectory: 'server', runInShell: true);
+    }
+
     final serverLogs = StringBuffer();
 
     serverProcess = await Process.start(
