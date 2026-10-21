@@ -54,5 +54,54 @@ void main() {
       expect(sql, contains('notify_sync_change()'));
       expect(sql, contains('pg_notify'));
     });
+
+    test('splitSqlStatements correctly splits all 4 migrations without breaking dollar-quotes', () {
+      final sql1 = runner.readMigrationSql('lib/db/migrations/001_core_identity.sql');
+      final stmts1 = MigrationRunner.splitSqlStatements(sql1);
+      expect(stmts1.length, equals(14));
+      // Verify DO $$ BEGIN ... END $$; is preserved as a single statement
+      final doBlock = stmts1.firstWhere((s) => s.contains('CREATE TYPE workspace_role'));
+      expect(doBlock, contains('DO \$\$ BEGIN'));
+      expect(doBlock, endsWith('END \$\$'));
+
+      final sql2 = runner.readMigrationSql('lib/db/migrations/002_financial_entities.sql');
+      final stmts2 = MigrationRunner.splitSqlStatements(sql2);
+      expect(stmts2.length, equals(16));
+
+      final sql3 = runner.readMigrationSql('lib/db/migrations/003_feature_tables.sql');
+      final stmts3 = MigrationRunner.splitSqlStatements(sql3);
+      expect(stmts3.length, equals(8));
+
+      final sql4 = runner.readMigrationSql('lib/db/migrations/004_sync_and_audit.sql');
+      final stmts4 = MigrationRunner.splitSqlStatements(sql4);
+      expect(stmts4.length, equals(72));
+      // Verify plpgsql functions with internal semicolons are kept intact
+      final setVersionFunc = stmts4.firstWhere((s) => s.contains('set_server_version()'));
+      expect(setVersionFunc, contains('NEW.server_version := nextval('));
+      expect(setVersionFunc, contains('NEW.updated_at := now();'));
+      expect(setVersionFunc, endsWith('\$\$ LANGUAGE plpgsql'));
+    });
+
+    test('splitSqlStatements handles edge cases: nested comments, quotes, and custom dollar tags', () {
+      const complexSql = '''
+        -- Line comment with ; semicolon
+        /* Block comment with ; semicolon /* nested block */ */
+        CREATE TABLE test (
+          id TEXT DEFAULT 'val;with;semi',
+          note TEXT
+        );
+        CREATE FUNCTION test_fn() RETURNS VOID AS \$custom_tag\$
+          BEGIN
+            SELECT 1;
+            SELECT 2;
+          END;
+        \$custom_tag\$ LANGUAGE plpgsql;
+      ''';
+      final stmts = MigrationRunner.splitSqlStatements(complexSql);
+      expect(stmts.length, equals(2));
+      expect(stmts[0], contains("'val;with;semi'"));
+      expect(stmts[1], contains('SELECT 1;'));
+      expect(stmts[1], contains('SELECT 2;'));
+    });
   });
 }

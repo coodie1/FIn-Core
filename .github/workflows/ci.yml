@@ -87,9 +87,15 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          if ./gradlew assembleRelease; then
+          BUILD_OUTPUT=$(./gradlew assembleRelease 2>&1) && {
             echo "SECURITY VIOLATION: assembleRelease succeeded without release signing secrets!"
             exit 1
-          else
-            echo "CONFIRMED: assembleRelease failed closed safely as expected when secrets are missing."
-          fi
+          } || {
+            echo "$BUILD_OUTPUT"
+            if echo "$BUILD_OUTPUT" | grep -q "Release signing configuration is missing"; then
+              echo "CONFIRMED: assembleRelease failed closed specifically due to missing release signing configuration."
+            else
+              echo "FATAL: assembleRelease failed for an unexpected reason rather than missing signing credentials!"
+              exit 1
+            fi
+          }

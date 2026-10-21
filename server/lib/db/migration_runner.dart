@@ -13,6 +13,30 @@ class MigrationRecord {
   });
 }
 
+class MigrationException implements Exception {
+  final String migrationName;
+  final int version;
+  final int statementIndex;
+  final String statement;
+  final Object cause;
+  final StackTrace stackTrace;
+
+  MigrationException({
+    required this.migrationName,
+    required this.version,
+    required this.statementIndex,
+    required this.statement,
+    required this.cause,
+    required this.stackTrace,
+  });
+
+  @override
+  String toString() {
+    return 'MigrationException: Failed applying $migrationName (v$version) at statement #$statementIndex: $cause\n'
+        'Statement: ${statement.length > 250 ? "${statement.substring(0, 250)}..." : statement}';
+  }
+}
+
 class MigrationRunner {
   final Connection? connection;
 
@@ -80,7 +104,132 @@ class MigrationRunner {
     throw StateError('Migration file not found at: $relativePath');
   }
 
-  /// Run all pending migrations
+  /// Safely split a multi-statement SQL script into individual executable statements.
+  /// Correctly handles:
+  /// - Single line comments (`-- ... \n`)
+  /// - Nested block comments (`/* ... */`)
+  /// - Single-quoted string literals (`'...'` and `''` escaping)
+  /// - Dollar-quoted blocks (`$$ ... $$` and `$tag$ ... $tag$`)
+  /// - Semicolons outside comments, quotes, and dollar-quotes.
+  static List<String> splitSqlStatements(String sql) {
+    final statements = <String>[];
+    final length = sql.length;
+    int start = 0;
+    int i = 0;
+
+    bool inSingleQuote = false;
+    String? dollarTag;
+    bool inLineComment = false;
+    int blockCommentDepth = 0;
+
+    while (i < length) {
+      // 1. Inside a line comment: consume until newline
+      if (inLineComment) {
+        if (sql[i] == '\n') {
+          inLineComment = false;
+        }
+        i++;
+        continue;
+      }
+
+      // 2. Inside block comments (PostgreSQL supports nesting)
+      if (blockCommentDepth > 0) {
+        if (i + 1 < length && sql[i] == '*' && sql[i + 1] == '/') {
+          blockCommentDepth--;
+          i += 2;
+          continue;
+        } else if (i + 1 < length && sql[i] == '/' && sql[i + 1] == '*') {
+          blockCommentDepth++;
+          i += 2;
+          continue;
+        }
+        i++;
+        continue;
+      }
+
+      // 3. Inside a single-quoted string literal
+      if (inSingleQuote) {
+        if (sql[i] == "'") {
+          // SQL '' represents an escaped single quote
+          if (i + 1 < length && sql[i + 1] == "'") {
+            i += 2;
+            continue;
+          }
+          inSingleQuote = false;
+        }
+        i++;
+        continue;
+      }
+
+      // 4. Inside a dollar-quoted block ($tag$...$tag$ or $$...$$)
+      if (dollarTag != null) {
+        if (sql.startsWith(dollarTag, i)) {
+          i += dollarTag.length;
+          dollarTag = null;
+          continue;
+        }
+        i++;
+        continue;
+      }
+
+      // 5. Normal code: check delimiters & comments
+      // Line comment: --
+      if (i + 1 < length && sql[i] == '-' && sql[i + 1] == '-') {
+        inLineComment = true;
+        i += 2;
+        continue;
+      }
+
+      // Block comment: /*
+      if (i + 1 < length && sql[i] == '/' && sql[i + 1] == '*') {
+        blockCommentDepth = 1;
+        i += 2;
+        continue;
+      }
+
+      // String literal: '
+      if (sql[i] == "'") {
+        inSingleQuote = true;
+        i++;
+        continue;
+      }
+
+      // Dollar-quoted block: $[A-Za-z0-9_]*$
+      if (sql[i] == '\$') {
+        final match = RegExp(r'^\$[A-Za-z0-9_]*\$').matchAsPrefix(sql.substring(i));
+        if (match != null) {
+          dollarTag = match.group(0);
+          i += dollarTag!.length;
+          continue;
+        }
+      }
+
+      // Statement terminator: ;
+      if (sql[i] == ';') {
+        final stmt = sql.substring(start, i).trim();
+        if (stmt.isNotEmpty) {
+          statements.add(stmt);
+        }
+        i++;
+        start = i;
+        continue;
+      }
+
+      i++;
+    }
+
+    // Trailing statement without trailing semicolon
+    if (start < length) {
+      final stmt = sql.substring(start, length).trim();
+      if (stmt.isNotEmpty) {
+        statements.add(stmt);
+      }
+    }
+
+    return statements;
+  }
+
+  /// Run all pending migrations in version order inside transactional boundaries
   Future<List<String>> runPending(Connection conn) async {
     await initMigrationTable(conn);
     final applied = await getAppliedVersions(conn);
@@ -93,10 +242,31 @@ class MigrationRunner {
 
       if (!applied.contains(version)) {
         final sql = readMigrationSql(path);
+        final statements = splitSqlStatements(sql);
 
-        // Run migration within transaction
+        // Run entire migration file within a single transaction
         await conn.runTx((session) async {
-          await session.execute(sql);
+          for (int stmtIdx = 0; stmtIdx < statements.length; stmtIdx++) {
+            final stmt = statements[stmtIdx];
+            try {
+              // Execute each statement via simple query protocol to allow DDL commands without prepared statement limits
+              await session.execute(stmt, queryMode: QueryMode.simple);
+            } catch (e, st) {
+              stderr.writeln(
+                '[MigrationRunner] FATAL: Error applying migration $name (v$version) at statement #$stmtIdx:\n$e\nStatement:\n$stmt',
+              );
+              throw MigrationException(
+                migrationName: name,
+                version: version,
+                statementIndex: stmtIdx,
+                statement: stmt,
+                cause: e,
+                stackTrace: st,
+              );
+            }
+          }
+
+          // Record successful migration in schema_migrations
           await session.execute(
             Sql.named(
               'INSERT INTO schema_migrations (version, name, applied_at) VALUES (@version, @name, now())',
