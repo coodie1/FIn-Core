@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:shelf/shelf.dart';
 import 'package:server/auth/jwt_service.dart';
+import 'package:server/config/env_config.dart';
 import 'package:server/server_app.dart';
 import 'package:test/test.dart';
 import 'package:uuid/uuid.dart';
@@ -15,7 +16,22 @@ void main() {
     late String userId;
 
     setUp(() async {
-      final app = ServerApp.create();
+      final config = EnvConfig(
+        host: '0.0.0.0',
+        port: 8080,
+        dbHost: 'localhost',
+        dbPort: 5432,
+        dbName: 'udharbook_test',
+        dbUser: 'postgres',
+        dbPassword: 'password',
+        dbSsl: false,
+        jwtSecret: 'test_secret_for_e2e_api_tests_min_32_chars',
+        refreshSecret: 'test_refresh_secret_for_e2e_api_tests_min_32',
+        firebaseProjectId: 'udharbook-test',
+        enableMockAuth: true,
+        environment: 'test',
+      );
+      final app = ServerApp.create(config);
       handler = app.handler;
 
       // 1. Authenticate via /api/v1/auth/login

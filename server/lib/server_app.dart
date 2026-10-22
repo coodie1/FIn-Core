@@ -3,6 +3,7 @@ import 'package:shelf_cors_headers/shelf_cors_headers.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'auth/auth_middleware.dart';
 import 'auth/firebase_verifier.dart';
+import 'auth/google_key_store.dart';
 import 'auth/jwt_service.dart';
 import 'config/env_config.dart';
 import 'db/db_service.dart';
@@ -36,11 +37,11 @@ class ServerApp {
     required this.webSocketHandler,
   });
 
-  factory ServerApp.create([EnvConfig? config]) {
+  factory ServerApp.create([EnvConfig? config, GoogleKeyStore? googleKeyStore]) {
     final cfg = config ?? EnvConfig.fromEnv();
     final db = DbService(cfg);
     final jwt = JwtService(cfg);
-    final firebase = FirebaseVerifier(cfg);
+    final firebase = FirebaseVerifier(cfg, googleKeyStore);
     final rbac = RbacGuard(dbService: db);
     final sync = SyncService(db);
     final wsHandler = SyncWebSocketHandler(sync, jwtService: jwt, rbacGuard: rbac);

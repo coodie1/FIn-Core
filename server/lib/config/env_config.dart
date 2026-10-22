@@ -30,12 +30,19 @@ class EnvConfig {
     required this.jwtSecret,
     required this.refreshSecret,
     required this.firebaseProjectId,
-    required this.enableMockAuth,
+    this.enableMockAuth = false,
     required this.environment,
     this.trustedProxies = const ['127.0.0.1', '::1'],
     this.appDbUser = 'udharbook_app',
     this.appDbPassword = 'udharbook_app_pw',
-  });
+  }) {
+    final isProd = environment.toLowerCase() == 'production';
+    if (isProd && enableMockAuth) {
+      throw StateError(
+        'SECURITY CRITICAL: Mock authentication is strictly forbidden in production environments.',
+      );
+    }
+  }
 
   EnvConfig toAppRoleConfig() {
     return EnvConfig(
@@ -58,8 +65,8 @@ class EnvConfig {
     );
   }
 
-  factory EnvConfig.fromEnv() {
-    final env = Platform.environment;
+  factory EnvConfig.fromEnv([Map<String, String>? envOverride]) {
+    final env = envOverride ?? Platform.environment;
     final environment = env['ENVIRONMENT'] ?? 'development';
     final isProd = environment.toLowerCase() == 'production';
 
@@ -69,6 +76,19 @@ class EnvConfig {
         'SECURITY CRITICAL: Production environment requires an explicitly configured APP_DB_PASSWORD and cannot use default credential.',
       );
     }
+
+    final rawMockAuth = env['ENABLE_MOCK_AUTH']?.toLowerCase() == 'true';
+    if (isProd && rawMockAuth) {
+      throw StateError(
+        'SECURITY CRITICAL: Mock authentication is strictly forbidden in production environments.',
+      );
+    }
+
+    // Mock authentication is strictly disabled by default.
+    // It can only be activated if explicitly permitted in development or test environments.
+    final isPermittedEnv =
+        environment.toLowerCase() == 'development' || environment.toLowerCase() == 'test';
+    final enableMockAuth = !isProd && isPermittedEnv && rawMockAuth;
 
     return EnvConfig(
       host: env['HOST'] ?? '0.0.0.0',
@@ -82,7 +102,7 @@ class EnvConfig {
       jwtSecret: env['JWT_SECRET'] ?? 'udharbook_super_secret_jwt_key_2026_production_grade',
       refreshSecret: env['REFRESH_SECRET'] ?? 'udharbook_super_secret_refresh_key_2026_production_grade',
       firebaseProjectId: env['FIREBASE_PROJECT_ID'] ?? 'udharbook-app',
-      enableMockAuth: (env['ENABLE_MOCK_AUTH'] ?? 'true').toLowerCase() == 'true',
+      enableMockAuth: enableMockAuth,
       environment: environment,
       trustedProxies: env['TRUSTED_PROXIES'] != null
           ? env['TRUSTED_PROXIES']!

@@ -1,5 +1,6 @@
 import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
 import '../config/env_config.dart';
+import 'google_key_store.dart';
 
 class FirebaseDecodedUser {
   final String uid;
@@ -19,18 +20,30 @@ class FirebaseDecodedUser {
 
 class FirebaseVerifier {
   final EnvConfig config;
+  final GoogleKeyStore keyStore;
 
-  FirebaseVerifier(this.config);
+  FirebaseVerifier(this.config, [GoogleKeyStore? keyStore])
+      : keyStore = keyStore ?? HttpGoogleKeyStore();
 
   /// Verify Firebase ID token.
-  /// Supports production Google JWT verification and mock test tokens for development.
+  /// Enforces cryptographic RS256 signature verification, issuer, audience,
+  /// expiration, and standard Firebase claims.
+  /// Mock tokens are strictly rejected unless enableMockAuth is explicitly enabled.
   Future<FirebaseDecodedUser> verifyIdToken(String idToken) async {
-    // 1. Mock mode or test tokens
-    if (config.enableMockAuth && (idToken.startsWith('mock-') || idToken.startsWith('test-'))) {
-      final parts = idToken.split(':');
-      final uid = parts.isNotEmpty ? parts[0] : 'mock-uid-123';
-      final email = parts.length > 1 ? parts[1] : 'mockuser@udharbook.app';
-      final name = parts.length > 2 ? parts[2] : 'Test User';
+    final trimmedToken = idToken.trim();
+    if (trimmedToken.isEmpty) {
+      throw const FormatException('Empty Firebase ID token provided');
+    }
+
+    // 1. Mock mode (development/test only, strictly disabled in production)
+    if (config.enableMockAuth &&
+        (trimmedToken.startsWith('mock-') ||
+            trimmedToken.startsWith('test-') ||
+            trimmedToken.contains(':'))) {
+      final parts = trimmedToken.split(':');
+      final uid = parts.isNotEmpty && parts[0].isNotEmpty ? parts[0] : 'mock-uid-123';
+      final email = parts.length > 1 && parts[1].isNotEmpty ? parts[1] : 'mockuser@udharbook.app';
+      final name = parts.length > 2 && parts[2].isNotEmpty ? parts[2] : 'Test User';
       return FirebaseDecodedUser(
         uid: uid,
         email: email,
@@ -38,42 +51,94 @@ class FirebaseVerifier {
       );
     }
 
-    // 2. Decode standard JWT
-    try {
-      final unverified = JWT.decode(idToken);
-      final payload = unverified.payload as Map<String, dynamic>;
-
-      // Check issuer matches Firebase secure token URL if not mock
-      final expectedIssuer = 'https://securetoken.google.com/${config.firebaseProjectId}';
-      if (!config.enableMockAuth && unverified.issuer != expectedIssuer) {
-        throw FormatException('Invalid token issuer: ${unverified.issuer}');
-      }
-
-      final uid = payload['user_id'] as String? ??
-          payload['sub'] as String? ??
-          payload['uid'] as String?;
-
-      if (uid == null || uid.isEmpty) {
-        throw const FormatException('Missing UID in token payload');
-      }
-
-      return FirebaseDecodedUser(
-        uid: uid,
-        email: payload['email'] as String?,
-        displayName: payload['name'] as String? ?? payload['display_name'] as String?,
-        phone: payload['phone_number'] as String?,
-        photoUrl: payload['picture'] as String?,
-      );
-    } catch (e) {
-      if (config.enableMockAuth) {
-        // Fallback for simple raw string tokens in dev
-        return FirebaseDecodedUser(
-          uid: idToken,
-          email: '$idToken@example.com',
-          displayName: 'User $idToken',
-        );
-      }
-      throw FormatException('Firebase ID token verification failed: $e');
+    // If mock auth is disabled, any token attempting mock format must fail
+    if (!config.enableMockAuth &&
+        (trimmedToken.startsWith('mock-') || trimmedToken.startsWith('test-'))) {
+      throw const FormatException('Mock authentication is disabled in current configuration');
     }
+
+    // 2. Validate JWT structure (3 dot-separated segments)
+    final segments = trimmedToken.split('.');
+    if (segments.length != 3) {
+      throw const FormatException('Malformed JWT: expected 3 dot-separated segments');
+    }
+
+    // 3. Inspect header for key ID and algorithm (read-only; not for authentication)
+    JWT unverified;
+    try {
+      unverified = JWT.decode(trimmedToken);
+    } catch (_) {
+      throw const FormatException('Failed to parse JWT token structure');
+    }
+
+    final header = unverified.header ?? {};
+    final alg = header['alg'] as String?;
+    if (alg != 'RS256') {
+      throw FormatException('Unsupported JWT algorithm: $alg. Expected RS256.');
+    }
+
+    final kid = header['kid'] as String?;
+    if (kid == null || kid.trim().isEmpty) {
+      throw const FormatException('Missing kid (Key ID) header in Firebase ID token');
+    }
+
+    // 4. Retrieve public key for kid
+    final publicKey = await keyStore.getKey(kid);
+    if (publicKey == null) {
+      throw FormatException('Unknown or unverified signing key ID: $kid');
+    }
+
+    // 5. Cryptographically verify signature and core claims
+    JWT verified;
+    try {
+      verified = JWT.verify(
+        trimmedToken,
+        publicKey,
+        checkExpiresIn: true,
+        checkHeaderType: false,
+        audience: Audience([config.firebaseProjectId]),
+        issuer: 'https://securetoken.google.com/${config.firebaseProjectId}',
+      );
+    } on JWTExpiredException {
+      throw const FormatException('Firebase ID token has expired');
+    } on JWTInvalidException {
+      throw const FormatException('Firebase ID token signature verification failed');
+    } catch (e) {
+      throw FormatException('Firebase ID token verification failed: ${e.runtimeType}');
+    }
+
+    final payload = verified.payload as Map<String, dynamic>;
+
+    // 6. Validate subject (Firebase UID)
+    final sub = payload['sub'] as String? ?? payload['user_id'] as String?;
+    if (sub == null || sub.trim().isEmpty) {
+      throw const FormatException('Firebase ID token missing valid sub (UID) claim');
+    }
+
+    // 7. Validate timestamps (iat and auth_time)
+    final nowSeconds = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    const allowedSkewSeconds = 300; // 5 minutes clock skew allowance
+
+    final iat = payload['iat'] as num?;
+    if (iat == null) {
+      throw const FormatException('Firebase ID token missing iat claim');
+    }
+    if (iat > nowSeconds + allowedSkewSeconds) {
+      throw const FormatException('Firebase ID token issued in the future');
+    }
+
+    final authTime = payload['auth_time'] as num?;
+    if (authTime != null && authTime > nowSeconds + allowedSkewSeconds) {
+      throw const FormatException('Firebase ID token auth_time is in the future');
+    }
+
+    // 8. Return decoded user from verified payload
+    return FirebaseDecodedUser(
+      uid: sub,
+      email: payload['email'] as String?,
+      displayName: payload['name'] as String? ?? payload['display_name'] as String?,
+      phone: payload['phone_number'] as String?,
+      photoUrl: payload['picture'] as String?,
+    );
   }
 }
