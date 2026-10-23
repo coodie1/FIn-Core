@@ -13,7 +13,7 @@ if ! command -v docker &> /dev/null; then
         exit 1
     fi
     echo "Running dart test directly (will report BLOCKED if daemon offline)..."
-    cd server && dart test test/postgres_rls_integration_test.dart
+    cd server && dart test test/postgres_rls_integration_test.dart test/postgres_sync_integration_test.dart
     exit 0
 fi
 
@@ -50,8 +50,8 @@ DO \$\$ BEGIN
 END \$\$;
 " > /dev/null 2>&1 || true
 
-echo "[3/4] Running live RLS, migration, and financial atomicity test suite in strict mode..."
+echo "[3/4] Running live RLS, migration, financial atomicity, and sync persistence test suite in strict mode..."
 cd server
-STRICT_RLS=true dart test test/postgres_rls_integration_test.dart
+STRICT_RLS=true dart test test/postgres_rls_integration_test.dart test/postgres_sync_integration_test.dart
 
 echo "SUCCESS: PostgreSQL 16 integration suite completed with 100% live database validation."

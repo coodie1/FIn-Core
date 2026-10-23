@@ -1,6 +1,7 @@
 import 'package:shelf/shelf.dart';
 import 'package:shelf_cors_headers/shelf_cors_headers.dart';
 import 'package:shelf_router/shelf_router.dart';
+
 import 'auth/auth_middleware.dart';
 import 'auth/firebase_verifier.dart';
 import 'auth/google_key_store.dart';
@@ -37,14 +38,24 @@ class ServerApp {
     required this.webSocketHandler,
   });
 
-  factory ServerApp.create([EnvConfig? config, GoogleKeyStore? googleKeyStore]) {
+  factory ServerApp.create([
+    EnvConfig? config,
+    GoogleKeyStore? googleKeyStore,
+  ]) {
     final cfg = config ?? EnvConfig.fromEnv();
     final db = DbService(cfg);
     final jwt = JwtService(cfg);
     final firebase = FirebaseVerifier(cfg, googleKeyStore);
     final rbac = RbacGuard(dbService: db);
-    final sync = SyncService(db);
-    final wsHandler = SyncWebSocketHandler(sync, jwtService: jwt, rbacGuard: rbac);
+    final sync = SyncService(
+      db,
+      isProduction: cfg.environment.toLowerCase() == 'production',
+    );
+    final wsHandler = SyncWebSocketHandler(
+      sync,
+      jwtService: jwt,
+      rbacGuard: rbac,
+    );
 
     return ServerApp(
       config: cfg,
@@ -92,23 +103,33 @@ class ServerApp {
 
     // Build pipeline
     final pipeline = Pipeline()
-        .addMiddleware(corsHeaders(headers: {
-          ACCESS_CONTROL_ALLOW_ORIGIN: '*',
-          ACCESS_CONTROL_ALLOW_METHODS: 'GET, POST, PUT, DELETE, OPTIONS',
-          ACCESS_CONTROL_ALLOW_HEADERS: 'Origin, Content-Type, Authorization, Accept',
-        }))
+        .addMiddleware(
+          corsHeaders(
+            headers: {
+              ACCESS_CONTROL_ALLOW_ORIGIN: '*',
+              ACCESS_CONTROL_ALLOW_METHODS: 'GET, POST, PUT, DELETE, OPTIONS',
+              ACCESS_CONTROL_ALLOW_HEADERS:
+                  'Origin, Content-Type, Authorization, Accept',
+            },
+          ),
+        )
         .addMiddleware(logRequests())
         .addMiddleware(rateLimitMiddleware(null, config.trustedProxies))
-        .addMiddleware(authMiddleware(jwtService, publicPaths: {
-          '/health',
-          '/api/v1/auth/login',
-          '/api/v1/auth/refresh',
-          '/api/v1/version',
-          '/api/v1/sync/ws',
-          '/docs',
-          '/docs/',
-          '/docs/openapi.yaml',
-        }))
+        .addMiddleware(
+          authMiddleware(
+            jwtService,
+            publicPaths: {
+              '/health',
+              '/api/v1/auth/login',
+              '/api/v1/auth/refresh',
+              '/api/v1/version',
+              '/api/v1/sync/ws',
+              '/docs',
+              '/docs/',
+              '/docs/openapi.yaml',
+            },
+          ),
+        )
         .addHandler(appRouter.call);
 
     return pipeline;

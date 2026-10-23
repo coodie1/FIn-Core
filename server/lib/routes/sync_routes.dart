@@ -1,6 +1,8 @@
 import 'dart:convert';
+
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
+
 import '../auth/jwt_service.dart';
 import '../models/api_error.dart';
 import '../rbac/rbac_middleware.dart';
@@ -24,41 +26,76 @@ class SyncRoutes {
     final router = Router();
 
     // GET /api/v1/workspaces/<id>/sync/pull
-    router.get('/api/v1/workspaces/<id>/sync/pull', (Request request, String id) async {
+    router.get('/api/v1/workspaces/<id>/sync/pull', (
+      Request request,
+      String id,
+    ) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (auth == null) {
+        return ApiError.unauthorized('Authentication required.');
+      }
 
       final role = await rbacGuard.resolveRole(auth, id);
-      if (role == null) return ApiError.forbidden('Not a workspace member.');
+      if (role == null) {
+        return ApiError.forbidden('Not a workspace member.');
+      }
       if (!role.canPerform(Permission.viewWorkspace)) {
-        return ApiError.forbidden('Insufficient permissions to view workspace data.');
+        return ApiError.forbidden(
+          'Insufficient permissions to view workspace data.',
+        );
+      }
+
+      if (syncService.isProduction && !syncService.isDatabaseAvailable) {
+        return ApiError.serviceUnavailable(
+          'Database persistence is unavailable. Sync service offline.',
+        );
       }
 
       final query = request.url.queryParameters;
       final sinceVersion = int.tryParse(query['since_version'] ?? '0') ?? 0;
       final limit = int.tryParse(query['limit'] ?? '200') ?? 200;
 
-      final pullResponse = await syncService.pull(
-        workspaceId: id,
-        sinceVersion: sinceVersion,
-        limit: limit,
-      );
+      try {
+        final pullResponse = await syncService.pull(
+          workspaceId: id,
+          sinceVersion: sinceVersion,
+          limit: limit,
+          userId: auth.userId,
+        );
 
-      return Response.ok(
-        jsonEncode(pullResponse.toJson()),
-        headers: {'content-type': 'application/json'},
-      );
+        return Response.ok(
+          jsonEncode(pullResponse.toJson()),
+          headers: {'content-type': 'application/json'},
+        );
+      } on StateError catch (e) {
+        return ApiError.serviceUnavailable(e.message);
+      }
     });
 
     // POST /api/v1/workspaces/<id>/sync/push
-    router.post('/api/v1/workspaces/<id>/sync/push', (Request request, String id) async {
+    router.post('/api/v1/workspaces/<id>/sync/push', (
+      Request request,
+      String id,
+    ) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (auth == null) {
+        return ApiError.unauthorized('Authentication required.');
+      }
 
       final role = await rbacGuard.resolveRole(auth, id);
-      if (role == null) return ApiError.forbidden('Not a workspace member.');
+      if (role == null) {
+        return ApiError.forbidden('Not a workspace member.');
+      }
       if (!role.canPerform(Permission.manageTransactions)) {
-        return ApiError.forbidden('Insufficient permissions to push mutations.');
+        return ApiError.forbidden(
+          'Insufficient permissions to push mutations.',
+        );
+      }
+
+      if (syncService.isProduction && !syncService.isDatabaseAvailable) {
+        return ApiError.serviceUnavailable(
+          'Database persistence is unavailable. Sync service offline.',
+        );
       }
 
       final bodyStr = await request.readAsString();
@@ -76,16 +113,20 @@ class SyncRoutes {
           .map((c) => SyncChange.fromJson(c as Map<String, dynamic>))
           .toList();
 
-      final pushResponse = await syncService.push(
-        workspaceId: id,
-        actorId: auth.userId,
-        changes: changes,
-      );
+      try {
+        final pushResponse = await syncService.push(
+          workspaceId: id,
+          actorId: auth.userId,
+          changes: changes,
+        );
 
-      return Response.ok(
-        jsonEncode(pushResponse.toJson()),
-        headers: {'content-type': 'application/json'},
-      );
+        return Response.ok(
+          jsonEncode(pushResponse.toJson()),
+          headers: {'content-type': 'application/json'},
+        );
+      } on StateError catch (e) {
+        return ApiError.serviceUnavailable(e.message);
+      }
     });
 
     // GET /api/v1/sync/ws (WebSocket upgrade)

@@ -2,11 +2,11 @@ import 'package:server/db/migration_runner.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Database Migrations (001 - 004)', () {
+  group('Database Migrations (001 - 006)', () {
     final runner = MigrationRunner();
 
-    test('all 4 bundled migration files exist on disk', () {
-      expect(MigrationRunner.bundledMigrations.length, equals(4));
+    test('all 6 bundled migration files exist on disk', () {
+      expect(MigrationRunner.bundledMigrations.length, equals(6));
 
       for (final migration in MigrationRunner.bundledMigrations) {
         final path = migration['path']!;
@@ -16,7 +16,9 @@ void main() {
     });
 
     test('Migration 001 defines core identity, workspaces and memberships', () {
-      final sql = runner.readMigrationSql('lib/db/migrations/001_core_identity.sql');
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/001_core_identity.sql',
+      );
       expect(sql, contains('CREATE TABLE IF NOT EXISTS users'));
       expect(sql, contains('CREATE TABLE IF NOT EXISTS workspaces'));
       expect(sql, contains('CREATE TYPE workspace_role AS ENUM'));
@@ -24,63 +26,187 @@ void main() {
       expect(sql, contains('CREATE TABLE IF NOT EXISTS workspace_invitations'));
     });
 
-    test('Migration 002 defines financial ledger entities with paisa precision', () {
-      final sql = runner.readMigrationSql('lib/db/migrations/002_financial_entities.sql');
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS persons'));
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS ledger_transactions'));
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS transaction_parties'));
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS shared_expenses'));
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS expense_participants'));
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS settlements'));
-      expect(sql, contains('amount_paisa'));
-      expect(sql, contains('total_paisa'));
+    test(
+      'Migration 002 defines financial ledger entities with paisa precision',
+      () {
+        final sql = runner.readMigrationSql(
+          'lib/db/migrations/002_financial_entities.sql',
+        );
+        expect(sql, contains('CREATE TABLE IF NOT EXISTS persons'));
+        expect(sql, contains('CREATE TABLE IF NOT EXISTS ledger_transactions'));
+        expect(sql, contains('CREATE TABLE IF NOT EXISTS transaction_parties'));
+        expect(sql, contains('CREATE TABLE IF NOT EXISTS shared_expenses'));
+        expect(
+          sql,
+          contains('CREATE TABLE IF NOT EXISTS expense_participants'),
+        );
+        expect(sql, contains('CREATE TABLE IF NOT EXISTS settlements'));
+        expect(sql, contains('amount_paisa'));
+        expect(sql, contains('total_paisa'));
+      },
+    );
+
+    test(
+      'Migration 003 defines reminders, recurring bills and category budgets',
+      () {
+        final sql = runner.readMigrationSql(
+          'lib/db/migrations/003_feature_tables.sql',
+        );
+        expect(sql, contains('CREATE TABLE IF NOT EXISTS reminders'));
+        expect(sql, contains('CREATE TABLE IF NOT EXISTS recurring_bills'));
+        expect(
+          sql,
+          contains('CREATE TABLE IF NOT EXISTS recurring_bill_members'),
+        );
+        expect(sql, contains('CREATE TABLE IF NOT EXISTS category_budgets'));
+      },
+    );
+
+    test(
+      'Migration 004 defines sync versioning, immutable audit log, and RLS',
+      () {
+        final sql = runner.readMigrationSql(
+          'lib/db/migrations/004_sync_and_audit.sql',
+        );
+        expect(sql, contains('server_version_seq'));
+        expect(sql, contains('set_server_version()'));
+        expect(sql, contains('CREATE TABLE IF NOT EXISTS audit_log'));
+        expect(sql, contains('ENABLE ROW LEVEL SECURITY'));
+        expect(sql, contains('user_has_workspace_access'));
+        expect(sql, contains('notify_sync_change()'));
+        expect(sql, contains('pg_notify'));
+      },
+    );
+
+    test('Migration 005 defines settlements/reminders updated_at, audit_log insert action, and sync indexes', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/005_sync_persistence_fix.sql',
+      );
+      expect(
+        sql,
+        contains('ALTER TABLE settlements ADD COLUMN IF NOT EXISTS updated_at'),
+      );
+      expect(
+        sql,
+        contains('ALTER TABLE reminders   ADD COLUMN IF NOT EXISTS updated_at'),
+      );
+      expect(sql, contains('audit_log_action_check'));
+      expect(sql, contains("'INSERT'"));
+      expect(sql, contains('idx_persons_sync'));
+      expect(sql, contains('idx_txn_sync'));
     });
 
-    test('Migration 003 defines reminders, recurring bills and category budgets', () {
-      final sql = runner.readMigrationSql('lib/db/migrations/003_feature_tables.sql');
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS reminders'));
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS recurring_bills'));
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS recurring_bill_members'));
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS category_budgets'));
+    test('Migration 006 defines commit-safe per-workspace sync versioning and transactional trigger', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/006_commit_safe_sync_cursor.sql',
+      );
+      expect(
+        sql,
+        contains(
+          'ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS current_version BIGINT',
+        ),
+      );
+      expect(sql, contains('UPDATE workspaces w'));
+      expect(sql, contains('SET current_version = COALESCE'));
+      expect(sql, contains('CREATE OR REPLACE FUNCTION set_server_version()'));
+      expect(sql, contains('UPDATE workspaces'));
+      expect(sql, contains('SET current_version = current_version + 1'));
+      expect(sql, contains('NEW.server_version := next_ver;'));
+      expect(sql, contains('trg_persons_version'));
+      expect(sql, contains('trg_txn_version'));
+      expect(sql, contains('trg_shared_exp_version'));
+      expect(sql, contains('trg_settlements_version'));
+      expect(sql, contains('trg_reminders_version'));
+      expect(sql, contains('trg_bills_version'));
+      expect(sql, contains('trg_budgets_version'));
     });
 
-    test('Migration 004 defines sync versioning, immutable audit log, and RLS', () {
-      final sql = runner.readMigrationSql('lib/db/migrations/004_sync_and_audit.sql');
-      expect(sql, contains('server_version_seq'));
-      expect(sql, contains('set_server_version()'));
-      expect(sql, contains('CREATE TABLE IF NOT EXISTS audit_log'));
-      expect(sql, contains('ENABLE ROW LEVEL SECURITY'));
-      expect(sql, contains('user_has_workspace_access'));
-      expect(sql, contains('notify_sync_change()'));
-      expect(sql, contains('pg_notify'));
-    });
-
-    test('splitSqlStatements correctly splits all 4 migrations without breaking dollar-quotes', () {
-      final sql1 = runner.readMigrationSql('lib/db/migrations/001_core_identity.sql');
+    test('splitSqlStatements correctly splits all 6 migrations without breaking dollar-quotes', () {
+      final sql1 = runner.readMigrationSql(
+        'lib/db/migrations/001_core_identity.sql',
+      );
       final stmts1 = MigrationRunner.splitSqlStatements(sql1);
       expect(stmts1.length, equals(15));
       // Verify DO $$ BEGIN ... END $$; is preserved as a single statement
-      final doBlock = stmts1.firstWhere((s) => s.contains('CREATE TYPE workspace_role'));
+      final doBlock = stmts1.firstWhere(
+        (s) => s.contains('CREATE TYPE workspace_role'),
+      );
       expect(doBlock, contains('DO \$\$ BEGIN'));
       expect(doBlock, endsWith('END \$\$'));
 
-      final sql2 = runner.readMigrationSql('lib/db/migrations/002_financial_entities.sql');
+      final sql2 = runner.readMigrationSql(
+        'lib/db/migrations/002_financial_entities.sql',
+      );
       final stmts2 = MigrationRunner.splitSqlStatements(sql2);
       expect(stmts2.length, equals(16));
 
-      final sql3 = runner.readMigrationSql('lib/db/migrations/003_feature_tables.sql');
+      final sql3 = runner.readMigrationSql(
+        'lib/db/migrations/003_feature_tables.sql',
+      );
       final stmts3 = MigrationRunner.splitSqlStatements(sql3);
       expect(stmts3.length, equals(8));
 
-      final sql4 = runner.readMigrationSql('lib/db/migrations/004_sync_and_audit.sql');
+      final sql4 = runner.readMigrationSql(
+        'lib/db/migrations/004_sync_and_audit.sql',
+      );
       final stmts4 = MigrationRunner.splitSqlStatements(sql4);
       expect(stmts4.length, equals(107));
       // Verify plpgsql functions with internal semicolons are kept intact
-      final setVersionFunc = stmts4.firstWhere((s) => s.contains('set_server_version()'));
+      final setVersionFunc = stmts4.firstWhere(
+        (s) => s.contains('set_server_version()'),
+      );
       expect(setVersionFunc, contains('NEW.server_version := nextval('));
       expect(setVersionFunc, contains('NEW.updated_at := now();'));
       expect(setVersionFunc, endsWith('\$\$ LANGUAGE plpgsql'));
+
+      final sql5 = runner.readMigrationSql(
+        'lib/db/migrations/005_sync_persistence_fix.sql',
+      );
+      final stmts5 = MigrationRunner.splitSqlStatements(sql5);
+      expect(stmts5.length, equals(10));
+      final auditConstraintBlock = stmts5.firstWhere(
+        (s) => s.contains('audit_log_action_check'),
+      );
+      expect(auditConstraintBlock, contains('DO \$\$ BEGIN'));
+      expect(auditConstraintBlock, endsWith('END \$\$'));
+
+      final sql6 = runner.readMigrationSql(
+        'lib/db/migrations/006_commit_safe_sync_cursor.sql',
+      );
+      final stmts6 = MigrationRunner.splitSqlStatements(sql6);
+      expect(stmts6.length, equals(25));
+      final setVer6Func = stmts6.firstWhere(
+        (s) => s.contains('set_server_version()'),
+      );
+      expect(setVer6Func, contains('UPDATE workspaces'));
+      expect(
+        setVer6Func,
+        contains('SET current_version = current_version + 1'),
+      );
+      expect(setVer6Func, contains('NEW.server_version := next_ver;'));
+      expect(setVer6Func, endsWith('\$\$ LANGUAGE plpgsql'));
     });
+
+    test('Migration runner identifies pending migrations when already at version 4', () {
+      final alreadyApplied = [1, 2, 3, 4];
+      final pending = MigrationRunner.bundledMigrations
+          .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
+          .map((m) => int.parse(m['version']!))
+          .toList();
+      expect(pending, equals([5, 6]));
+    });
+
+    test(
+      'Migration runner identifies pending migrations for fresh database',
+      () {
+        final alreadyApplied = <int>[];
+        final pending = MigrationRunner.bundledMigrations
+            .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
+            .map((m) => int.parse(m['version']!))
+            .toList();
+        expect(pending, equals([1, 2, 3, 4, 5, 6]));
+      },
+    );
 
     test('splitSqlStatements handles edge cases: nested comments, quotes, and custom dollar tags', () {
       const complexSql = '''
