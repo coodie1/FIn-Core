@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -121,7 +123,9 @@ class MockInMemoryRecurringBillRepository implements IRecurringBillRepository {
 
   @override
   Future<List<RecurringBill>> getAll({String? workspaceId}) async =>
-      _store.values.where((b) => workspaceId == null || b.workspaceId == workspaceId).toList();
+      _store.values
+          .where((b) => workspaceId == null || b.workspaceId == workspaceId)
+          .toList();
 
   @override
   Future<RecurringBill?> getById(String id) async => _store[id];
@@ -141,7 +145,8 @@ class MockInMemoryBudgetRepository implements IBudgetRepository {
   final Map<String, CategoryBudget> _store = {};
 
   @override
-  Future<List<CategoryBudget>> getAll({String? workspaceId, int? month, int? year}) async =>
+  Future<List<CategoryBudget>> getAll(
+          {String? workspaceId, int? month, int? year}) async =>
       _store.values
           .where((b) =>
               (workspaceId == null || b.workspaceId == workspaceId) &&
@@ -194,17 +199,227 @@ void main() {
       expect(auth.accessToken, isNull);
     });
 
-    test('loginWithIdToken handles token parsing without crashes', () async {
+    test(
+        'loginWithIdToken fails safely on SocketException without creating mock session',
+        () async {
+      final mockClient = MockClient((request) async {
+        throw const SocketException('Failed host lookup: api.udharbook.app');
+      });
+
       final auth = AuthSessionService();
-      final success = await auth.loginWithIdToken('uid-test-1:test@udharbook.app:Test User');
+      expect(auth.isLoading, isFalse);
+
+      final success = await auth.loginWithIdToken(
+        'mock-token-xyz',
+        client: mockClient,
+      );
+
+      expect(success, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.currentUser, isNull);
+      expect(auth.accessToken, isNull);
+      expect(auth.refreshToken, isNull);
+      expect(auth.isLoading, isFalse);
+    });
+
+    test(
+        'loginWithIdToken fails safely on TimeoutException without creating mock session',
+        () async {
+      final mockClient = MockClient((request) async {
+        throw TimeoutException('Connection timed out');
+      });
+
+      final auth = AuthSessionService();
+      final success = await auth.loginWithIdToken(
+        'mock-token-xyz',
+        client: mockClient,
+      );
+
+      expect(success, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.currentUser, isNull);
+      expect(auth.accessToken, isNull);
+      expect(auth.isLoading, isFalse);
+    });
+
+    test('loginWithIdToken fails closed on HTTP 401 Unauthorized response',
+        () async {
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'error': {
+              'code': 'UNAUTHORIZED',
+              'message': 'Invalid Firebase ID token',
+            }
+          }),
+          401,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final auth = AuthSessionService();
+      final success = await auth.loginWithIdToken(
+        'rejected-token',
+        client: mockClient,
+      );
+
+      expect(success, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.currentUser, isNull);
+      expect(auth.accessToken, isNull);
+      expect(auth.isLoading, isFalse);
+    });
+
+    test('loginWithIdToken fails closed on HTTP 500 Server Error response',
+        () async {
+      final mockClient = MockClient((request) async {
+        return http.Response('Internal Server Error', 500);
+      });
+
+      final auth = AuthSessionService();
+      final success = await auth.loginWithIdToken(
+        'token-500',
+        client: mockClient,
+      );
+
+      expect(success, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.currentUser, isNull);
+      expect(auth.accessToken, isNull);
+      expect(auth.isLoading, isFalse);
+    });
+
+    test('loginWithIdToken fails closed on malformed response payload',
+        () async {
+      final mockClient = MockClient((request) async {
+        return http.Response('{"not-valid-json":', 200);
+      });
+
+      final auth = AuthSessionService();
+      final success = await auth.loginWithIdToken(
+        'token-malformed',
+        client: mockClient,
+      );
+
+      expect(success, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.currentUser, isNull);
+      expect(auth.accessToken, isNull);
+      expect(auth.isLoading, isFalse);
+    });
+
+    test(
+        'loginWithIdToken fails closed on HTTP 200 response containing empty object',
+        () async {
+      final mockClient = MockClient((request) async {
+        return http.Response('{}', 200,
+            headers: {'content-type': 'application/json'});
+      });
+
+      final auth = AuthSessionService();
+      final success = await auth.loginWithIdToken(
+        'token-empty-json',
+        client: mockClient,
+      );
+
+      expect(success, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.currentUser, isNull);
+      expect(auth.accessToken, isNull);
+      expect(auth.isLoading, isFalse);
+    });
+
+    test(
+        'loginWithIdToken fails closed on HTTP 200 response containing empty access_token',
+        () async {
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'access_token': '',
+            'refresh_token': 'refresh-token-xyz',
+            'user': {
+              'id': 'user-1',
+              'display_name': 'Test User',
+              'email': 'test@udharbook.app',
+              'workspaces': {'ws-1': 'editor'},
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final auth = AuthSessionService();
+      final success = await auth.loginWithIdToken(
+        'token-empty-access-token',
+        client: mockClient,
+      );
+
+      expect(success, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.currentUser, isNull);
+      expect(auth.accessToken, isNull);
+      expect(auth.isLoading, isFalse);
+    });
+
+    test(
+        'loginWithIdToken successfully authenticates on valid HTTP 200 response',
+        () async {
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'access_token': 'verified-access-token-12345',
+            'refresh_token': 'verified-refresh-token-67890',
+            'user': {
+              'id': 'real-user-uuid',
+              'display_name': 'Zainab Qasim',
+              'email': 'zainab@udharbook.app',
+              'workspaces': {'ws-lahore': 'editor'},
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final auth = AuthSessionService();
+      final success = await auth.loginWithIdToken(
+        'valid-firebase-token',
+        client: mockClient,
+      );
+
       expect(success, isTrue);
       expect(auth.isAuthenticated, isTrue);
-      expect(auth.currentUser?.displayName, equals('Test User'));
+      expect(auth.accessToken, equals('verified-access-token-12345'));
+      expect(auth.refreshToken, equals('verified-refresh-token-67890'));
+      expect(auth.currentUser?.id, equals('real-user-uuid'));
+      expect(auth.currentUser?.displayName, equals('Zainab Qasim'));
+      expect(auth.currentUser?.email, equals('zainab@udharbook.app'));
+      expect(auth.currentUser?.workspaces['ws-lahore'], equals('editor'));
+      expect(auth.isLoading, isFalse);
+    });
+
+    test(
+        'loginWithIdToken resets isLoading and notifies listeners on both success and failure',
+        () async {
+      final auth = AuthSessionService();
+      final loadingStates = <bool>[];
+      auth.addListener(() => loadingStates.add(auth.isLoading));
+
+      final failingClient = MockClient((request) async {
+        throw const SocketException('Offline');
+      });
+
+      await auth.loginWithIdToken('token', client: failingClient);
+      expect(loadingStates, containsAllInOrder([true, false]));
+      expect(auth.isLoading, isFalse);
     });
   });
 
   group('Hybrid Repositories Local-First Sync Enqueueing', () {
-    test('HybridTransactionRepository writes to local store and enqueues to offline queue', () async {
+    test(
+        'HybridTransactionRepository writes to local store and enqueues to offline queue',
+        () async {
       final localRepo = MockInMemoryTransactionRepository();
       final syncQueue = InMemorySyncQueue();
 
@@ -232,10 +447,13 @@ void main() {
       final batch = await syncQueue.peekBatch(workspaceId: 'ws-lahore');
       expect(batch.first.entityId, equals('txn-101'));
       expect(batch.first.action, equals('upsert'));
-      expect((batch.first.snapshot['amount'] as Map)['amountInPaisa'], equals(150000));
+      expect((batch.first.snapshot['amount'] as Map)['amountInPaisa'],
+          equals(150000));
     });
 
-    test('HybridPersonRepository writes to local store and enqueues to offline queue', () async {
+    test(
+        'HybridPersonRepository writes to local store and enqueues to offline queue',
+        () async {
       final localRepo = MockInMemoryPersonRepository();
       final syncQueue = InMemorySyncQueue();
 
@@ -262,7 +480,8 @@ void main() {
       expect(batch.first.entityId, equals('p-202'));
     });
 
-    test('HybridWorkspaceRepository writes and enqueues workspace mutations', () async {
+    test('HybridWorkspaceRepository writes and enqueues workspace mutations',
+        () async {
       final localRepo = MockInMemoryWorkspaceRepository();
       final syncQueue = InMemorySyncQueue();
 
@@ -288,7 +507,8 @@ void main() {
       expect(batch.first.entityId, equals('ws-new-york'));
     });
 
-    test('HybridSettlementRepository writes and enqueues settlement mutations', () async {
+    test('HybridSettlementRepository writes and enqueues settlement mutations',
+        () async {
       final localRepo = MockInMemorySettlementRepository();
       final syncQueue = InMemorySyncQueue();
 
@@ -315,7 +535,8 @@ void main() {
       expect(batch.first.entityType, equals('settlement'));
     });
 
-    test('HybridReminderRepository writes and enqueues reminder mutations', () async {
+    test('HybridReminderRepository writes and enqueues reminder mutations',
+        () async {
       final localRepo = MockInMemoryReminderRepository();
       final syncQueue = InMemorySyncQueue();
 
@@ -344,7 +565,9 @@ void main() {
       expect(batch.first.entityType, equals('reminder'));
     });
 
-    test('HybridRecurringBillRepository writes and enqueues recurring bill mutations', () async {
+    test(
+        'HybridRecurringBillRepository writes and enqueues recurring bill mutations',
+        () async {
       final localRepo = MockInMemoryRecurringBillRepository();
       final syncQueue = InMemorySyncQueue();
 
@@ -382,7 +605,8 @@ void main() {
       expect(batch.first.entityType, equals('recurring_bill'));
     });
 
-    test('HybridBudgetRepository writes and enqueues category budget mutations', () async {
+    test('HybridBudgetRepository writes and enqueues category budget mutations',
+        () async {
       final localRepo = MockInMemoryBudgetRepository();
       final syncQueue = InMemorySyncQueue();
 
@@ -412,7 +636,9 @@ void main() {
   });
 
   group('Cloud Repositories Direct REST Integration', () {
-    test('CloudTransactionRepository fetches and maps transactions from cloud API', () async {
+    test(
+        'CloudTransactionRepository fetches and maps transactions from cloud API',
+        () async {
       final mockClient = MockClient((request) async {
         if (request.url.path.contains('/transactions')) {
           final body = jsonEncode([
@@ -426,7 +652,8 @@ void main() {
               'category': 'Infrastructure',
             }
           ]);
-          return http.Response(body, 200, headers: {'content-type': 'application/json'});
+          return http.Response(body, 200,
+              headers: {'content-type': 'application/json'});
         }
         return http.Response('Not Found', 404);
       });
@@ -444,7 +671,8 @@ void main() {
       expect(txs.first.amount.paisa, equals(650000));
     });
 
-    test('CloudWorkspaceRepository fetches and maps workspaces from cloud API', () async {
+    test('CloudWorkspaceRepository fetches and maps workspaces from cloud API',
+        () async {
       final mockClient = MockClient((request) async {
         if (request.url.path == '/api/v1/workspaces') {
           final body = jsonEncode([
@@ -455,7 +683,8 @@ void main() {
               'color': '#0F766E',
             }
           ]);
-          return http.Response(body, 200, headers: {'content-type': 'application/json'});
+          return http.Response(body, 200,
+              headers: {'content-type': 'application/json'});
         }
         return http.Response('Not Found', 404);
       });

@@ -1,4 +1,5 @@
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../theme/app_theme.dart';
 import 'auth_session_service.dart';
@@ -20,11 +21,13 @@ class AuthDialogs {
     );
   }
 
-  static void showRegisterModal(BuildContext context, AuthSessionService authService) {
+  static void showRegisterModal(
+      BuildContext context, AuthSessionService authService) {
     showLoginModal(context, authService, isRegister: true);
   }
 
-  static void showProfileModal(BuildContext context, AuthSessionService authService) {
+  static void showProfileModal(
+      BuildContext context, AuthSessionService authService) {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -116,7 +119,8 @@ class _AuthSheetState extends State<_AuthSheet> {
             ),
           );
         } else {
-          setState(() => _errorMessage = 'Authentication failed. Please verify your credentials.');
+          setState(() => _errorMessage =
+              'Authentication failed. Please verify your credentials.');
         }
       }
     } catch (e) {
@@ -170,14 +174,17 @@ class _AuthSheetState extends State<_AuthSheet> {
                       color: AppTheme.emerald.withValues(alpha: 0.2),
                       borderRadius: BorderRadius.circular(14),
                     ),
-                    child: const Icon(Icons.cloud_sync_rounded, color: AppTheme.softEmerald, size: 24),
+                    child: const Icon(Icons.cloud_sync_rounded,
+                        color: AppTheme.softEmerald, size: 24),
                   ),
                   const SizedBox(width: 12),
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        _isRegister ? 'Create UdharBook Account' : 'UdharBook Cloud Sign In',
+                        _isRegister
+                            ? 'Create UdharBook Account'
+                            : 'UdharBook Cloud Sign In',
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 18,
@@ -188,7 +195,8 @@ class _AuthSheetState extends State<_AuthSheet> {
                         _isRegister
                             ? 'Collaborate and sync with your team'
                             : 'Sync ledgers across multi-user workspaces',
-                        style: const TextStyle(color: Colors.white54, fontSize: 12),
+                        style: const TextStyle(
+                            color: Colors.white54, fontSize: 12),
                       ),
                     ],
                   ),
@@ -224,7 +232,9 @@ class _AuthSheetState extends State<_AuthSheet> {
                           child: Text(
                             'Sign In',
                             style: TextStyle(
-                              color: !_isRegister ? AppTheme.softEmerald : Colors.white60,
+                              color: !_isRegister
+                                  ? AppTheme.softEmerald
+                                  : Colors.white60,
                               fontWeight: FontWeight.w600,
                               fontSize: 13,
                             ),
@@ -251,7 +261,9 @@ class _AuthSheetState extends State<_AuthSheet> {
                           child: Text(
                             'Register',
                             style: TextStyle(
-                              color: _isRegister ? AppTheme.softEmerald : Colors.white60,
+                              color: _isRegister
+                                  ? AppTheme.softEmerald
+                                  : Colors.white60,
                               fontWeight: FontWeight.w600,
                               fontSize: 13,
                             ),
@@ -274,7 +286,8 @@ class _AuthSheetState extends State<_AuthSheet> {
                     labelStyle: const TextStyle(color: Colors.white60),
                     filled: true,
                     fillColor: Colors.white.withValues(alpha: 0.05),
-                    prefixIcon: const Icon(Icons.person_outline, color: Colors.white60),
+                    prefixIcon:
+                        const Icon(Icons.person_outline, color: Colors.white60),
                     border: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(16),
                       borderSide: const BorderSide(color: Colors.white12),
@@ -292,7 +305,8 @@ class _AuthSheetState extends State<_AuthSheet> {
                   labelStyle: const TextStyle(color: Colors.white60),
                   filled: true,
                   fillColor: Colors.white.withValues(alpha: 0.05),
-                  prefixIcon: const Icon(Icons.email_outlined, color: Colors.white60),
+                  prefixIcon:
+                      const Icon(Icons.email_outlined, color: Colors.white60),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(16),
                     borderSide: const BorderSide(color: Colors.white12),
@@ -309,7 +323,8 @@ class _AuthSheetState extends State<_AuthSheet> {
                   labelStyle: const TextStyle(color: Colors.white60),
                   filled: true,
                   fillColor: Colors.white.withValues(alpha: 0.05),
-                  prefixIcon: const Icon(Icons.lock_outline, color: Colors.white60),
+                  prefixIcon:
+                      const Icon(Icons.lock_outline, color: Colors.white60),
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(16),
                     borderSide: const BorderSide(color: Colors.white12),
@@ -318,7 +333,9 @@ class _AuthSheetState extends State<_AuthSheet> {
               ),
               if (_errorMessage != null) ...[
                 const SizedBox(height: 10),
-                Text(_errorMessage!, style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
+                Text(_errorMessage!,
+                    style:
+                        const TextStyle(color: Colors.redAccent, fontSize: 12)),
               ],
               const SizedBox(height: 16),
               SizedBox(
@@ -329,41 +346,51 @@ class _AuthSheetState extends State<_AuthSheet> {
                   style: ElevatedButton.styleFrom(
                     backgroundColor: AppTheme.emerald,
                     foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
                   ),
                   child: _loading
                       ? const SizedBox(
                           width: 20,
                           height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2, color: Colors.white),
                         )
                       : Text(
-                          _isRegister ? 'Create Account & Connect' : 'Sign In & Connect',
+                          _isRegister
+                              ? 'Create Account & Connect'
+                              : 'Sign In & Connect',
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                 ),
               ),
-              const SizedBox(height: 18),
-              const Text('Quick Dev Login:', style: TextStyle(color: Colors.white54, fontSize: 12)),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  _roleChip('Owner', () {
-                    widget.authService.loginMock(name: 'Owner Ali', role: 'owner');
-                    Navigator.pop(context);
-                  }),
-                  const SizedBox(width: 8),
-                  _roleChip('Editor', () {
-                    widget.authService.loginMock(name: 'Editor Sara', role: 'editor');
-                    Navigator.pop(context);
-                  }),
-                  const SizedBox(width: 8),
-                  _roleChip('Viewer', () {
-                    widget.authService.loginMock(name: 'Viewer Tariq', role: 'viewer');
-                    Navigator.pop(context);
-                  }),
-                ],
-              ),
+              if (!kReleaseMode) ...[
+                const SizedBox(height: 18),
+                const Text('Quick Dev Login:',
+                    style: TextStyle(color: Colors.white54, fontSize: 12)),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    _roleChip('Owner', () {
+                      widget.authService
+                          .loginMock(name: 'Owner Ali', role: 'owner');
+                      Navigator.pop(context);
+                    }),
+                    const SizedBox(width: 8),
+                    _roleChip('Editor', () {
+                      widget.authService
+                          .loginMock(name: 'Editor Sara', role: 'editor');
+                      Navigator.pop(context);
+                    }),
+                    const SizedBox(width: 8),
+                    _roleChip('Viewer', () {
+                      widget.authService
+                          .loginMock(name: 'Viewer Tariq', role: 'viewer');
+                      Navigator.pop(context);
+                    }),
+                  ],
+                ),
+              ],
             ],
           ),
         ),
@@ -373,7 +400,8 @@ class _AuthSheetState extends State<_AuthSheet> {
 
   Widget _roleChip(String label, VoidCallback onTap) {
     return ActionChip(
-      label: Text(label, style: const TextStyle(color: Colors.white70, fontSize: 11)),
+      label: Text(label,
+          style: const TextStyle(color: Colors.white70, fontSize: 11)),
       backgroundColor: Colors.white.withValues(alpha: 0.08),
       side: const BorderSide(color: Colors.white12),
       onPressed: onTap,
@@ -404,14 +432,20 @@ class _ProfileSheet extends StatelessWidget {
             radius: 32,
             backgroundColor: AppTheme.emerald,
             child: Text(
-              (user?.displayName.isNotEmpty == true) ? user!.displayName[0].toUpperCase() : 'U',
-              style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold, color: Colors.white),
+              (user?.displayName.isNotEmpty == true)
+                  ? user!.displayName[0].toUpperCase()
+                  : 'U',
+              style: const TextStyle(
+                  fontSize: 24,
+                  fontWeight: FontWeight.bold,
+                  color: Colors.white),
             ),
           ),
           const SizedBox(height: 12),
           Text(
             user?.displayName ?? 'Guest User',
-            style: const TextStyle(color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
+            style: const TextStyle(
+                color: Colors.white, fontSize: 18, fontWeight: FontWeight.bold),
           ),
           Text(
             user?.email ?? 'Not connected to cloud',
@@ -428,16 +462,22 @@ class _ProfileSheet extends StatelessWidget {
             child: Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text('Active Role:', style: TextStyle(color: Colors.white70)),
+                const Text('Active Role:',
+                    style: TextStyle(color: Colors.white70)),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                   decoration: BoxDecoration(
                     color: AppTheme.emerald.withValues(alpha: 0.25),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
-                    user?.workspaces.values.firstOrNull?.toUpperCase() ?? 'LOCAL ONLY',
-                    style: const TextStyle(color: AppTheme.softEmerald, fontWeight: FontWeight.bold, fontSize: 12),
+                    user?.workspaces.values.firstOrNull?.toUpperCase() ??
+                        'LOCAL ONLY',
+                    style: const TextStyle(
+                        color: AppTheme.softEmerald,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12),
                   ),
                 ),
               ],
@@ -453,10 +493,12 @@ class _ProfileSheet extends StatelessWidget {
                 Navigator.pop(context);
               },
               icon: const Icon(Icons.logout_rounded, color: Colors.redAccent),
-              label: const Text('Sign Out', style: TextStyle(color: Colors.redAccent)),
+              label: const Text('Sign Out',
+                  style: TextStyle(color: Colors.redAccent)),
               style: OutlinedButton.styleFrom(
                 side: const BorderSide(color: Colors.redAccent),
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14)),
               ),
             ),
           ),
