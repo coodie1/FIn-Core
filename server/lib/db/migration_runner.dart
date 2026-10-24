@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:postgres/postgres.dart';
 
 class MigrationRecord {
@@ -62,6 +63,16 @@ class MigrationRunner {
       'version': '004',
       'name': '004_sync_and_audit.sql',
       'path': 'lib/db/migrations/004_sync_and_audit.sql',
+    },
+    {
+      'version': '005',
+      'name': '005_sync_persistence_fix.sql',
+      'path': 'lib/db/migrations/005_sync_persistence_fix.sql',
+    },
+    {
+      'version': '006',
+      'name': '006_commit_safe_sync_cursor.sql',
+      'path': 'lib/db/migrations/006_commit_safe_sync_cursor.sql',
     },
   ];
 
@@ -196,7 +207,8 @@ class MigrationRunner {
 
       // Dollar-quoted block: $[A-Za-z0-9_]*$
       if (sql[i] == '\$') {
-        final match = RegExp(r'^\$[A-Za-z0-9_]*\$').matchAsPrefix(sql.substring(i));
+        final match = RegExp(r'^\$[A-Za-z0-9_]*\$')
+            .matchAsPrefix(sql.substring(i));
         if (match != null) {
           dollarTag = match.group(0);
           i += dollarTag!.length;

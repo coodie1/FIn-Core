@@ -35,6 +35,12 @@ class EntityValidators {
     'unknown',
   };
 
+  static const Set<String> allowedPartyRoles = {
+    'payer',
+    'recipient',
+    'participant',
+  };
+
   static const Set<String> allowedSplitMethods = {
     'equal',
     'unequal',
@@ -95,13 +101,17 @@ class EntityValidators {
 
     // Email
     final email = data['email'] as String?;
-    if (email != null && email.trim().isNotEmpty && !Validator.isValidEmail(email)) {
+    if (email != null &&
+        email.trim().isNotEmpty &&
+        !Validator.isValidEmail(email)) {
       result.addError('email', 'must be a valid email address', email);
     }
 
     // Phone
     final phone = data['phone'] as String?;
-    if (phone != null && phone.trim().isNotEmpty && !Validator.isValidPhone(phone)) {
+    if (phone != null &&
+        phone.trim().isNotEmpty &&
+        !Validator.isValidPhone(phone)) {
       result.addError('phone', 'must be a valid phone number (E.164)', phone);
     }
 
@@ -129,44 +139,112 @@ class EntityValidators {
     if (description.isEmpty) {
       result.addError('description', 'cannot be empty', description);
     } else if (description.length > 500) {
-      result.addError('description', 'max length is 500 characters', description.length);
+      result.addError(
+        'description',
+        'max length is 500 characters',
+        description.length,
+      );
     }
 
     // Amount Paisa (64-bit integer, non-zero)
     final amountPaisa = data['amount_paisa'];
     if (amountPaisa == null || amountPaisa is! int) {
-      result.addError('amount_paisa', 'must be a valid integer paisa value', amountPaisa);
+      result.addError(
+        'amount_paisa',
+        'must be a valid integer paisa value',
+        amountPaisa,
+      );
     } else {
       if (amountPaisa == 0) {
         result.addError('amount_paisa', 'cannot be zero', amountPaisa);
       }
       if (amountPaisa > maxAmountPaisa || amountPaisa < minAmountPaisa) {
-        result.addError('amount_paisa', 'out of allowed currency bounds', amountPaisa);
+        result.addError(
+          'amount_paisa',
+          'out of allowed currency bounds',
+          amountPaisa,
+        );
       }
     }
 
     // Type
     final type = data['type'] as String?;
     if (type == null || !allowedTransactionTypes.contains(type)) {
-      result.addError('type', 'must be one of: ${allowedTransactionTypes.join(", ")}', type);
+      result.addError(
+        'type',
+        'must be one of: ${allowedTransactionTypes.join(", ")}',
+        type,
+      );
     }
 
     // Date
     final date = Validator.parseIsoDateTime(data['date']);
     if (date == null) {
-      result.addError('date', 'must be a valid ISO-8601 date-time', data['date']);
+      result.addError(
+        'date',
+        'must be a valid ISO-8601 date-time',
+        data['date'],
+      );
     }
 
     // Status
     final status = data['status'] as String? ?? 'confirmed';
     if (!allowedTransactionStatuses.contains(status)) {
-      result.addError('status', 'must be one of: ${allowedTransactionStatuses.join(", ")}', status);
+      result.addError(
+        'status',
+        'must be one of: ${allowedTransactionStatuses.join(", ")}',
+        status,
+      );
     }
 
     // Payment Method
     final method = data['payment_method'] as String?;
     if (method != null && !allowedPaymentMethods.contains(method)) {
-      result.addError('payment_method', 'must be one of: ${allowedPaymentMethods.join(", ")}', method);
+      result.addError(
+        'payment_method',
+        'must be one of: ${allowedPaymentMethods.join(", ")}',
+        method,
+      );
+    }
+
+    // Parties (optional collection)
+    final parties = data['parties'];
+    if (parties != null) {
+      if (parties is! List) {
+        result.addError('parties', 'must be a list of party objects', parties);
+      } else {
+        for (int i = 0; i < parties.length; i++) {
+          final p = parties[i];
+          if (p is! Map) {
+            result.addError('parties[$i]', 'must be an object', p);
+            continue;
+          }
+          final personId = p['person_id'] as String?;
+          if (!Validator.isValidUuid(personId)) {
+            result.addError(
+              'parties[$i].person_id',
+              'must be a valid UUID v4',
+              personId,
+            );
+          }
+          final role = p['role'] as String?;
+          if (role == null || !allowedPartyRoles.contains(role)) {
+            result.addError(
+              'parties[$i].role',
+              'must be one of: ${allowedPartyRoles.join(", ")}',
+              role,
+            );
+          }
+          final amountPaisa = p['amount_paisa'];
+          if (amountPaisa != null && (amountPaisa is! int || amountPaisa < 0)) {
+            result.addError(
+              'parties[$i].amount_paisa',
+              'must be a non-negative integer paisa',
+              amountPaisa,
+            );
+          }
+        }
+      }
     }
 
     return result;
@@ -191,25 +269,41 @@ class EntityValidators {
     // Total Paisa (> 0)
     final totalPaisa = data['total_paisa'];
     if (totalPaisa == null || totalPaisa is! int || totalPaisa <= 0) {
-      result.addError('total_paisa', 'must be a positive integer paisa', totalPaisa);
+      result.addError(
+        'total_paisa',
+        'must be a positive integer paisa',
+        totalPaisa,
+      );
     }
 
     // Split Method
     final splitMethod = data['split_method'] as String?;
     if (splitMethod == null || !allowedSplitMethods.contains(splitMethod)) {
-      result.addError('split_method', 'must be one of: ${allowedSplitMethods.join(", ")}', splitMethod);
+      result.addError(
+        'split_method',
+        'must be one of: ${allowedSplitMethods.join(", ")}',
+        splitMethod,
+      );
     }
 
     // Date
     final date = Validator.parseIsoDateTime(data['date']);
     if (date == null) {
-      result.addError('date', 'must be a valid ISO-8601 date-time', data['date']);
+      result.addError(
+        'date',
+        'must be a valid ISO-8601 date-time',
+        data['date'],
+      );
     }
 
     // Participants & Sum Verification
     final participants = data['participants'];
     if (participants == null || participants is! List || participants.isEmpty) {
-      result.addError('participants', 'at least one participant is required', participants);
+      result.addError(
+        'participants',
+        'at least one participant is required',
+        participants,
+      );
     } else if (totalPaisa is int && totalPaisa > 0) {
       int sumShares = 0;
       for (int i = 0; i < participants.length; i++) {
@@ -217,11 +311,19 @@ class EntityValidators {
         if (p is Map<String, dynamic>) {
           final personId = p['person_id'] as String?;
           if (!Validator.isValidUuid(personId)) {
-            result.addError('participants[$i].person_id', 'must be a valid UUID v4', personId);
+            result.addError(
+              'participants[$i].person_id',
+              'must be a valid UUID v4',
+              personId,
+            );
           }
           final share = p['assigned_share_paisa'];
           if (share == null || share is! int || share < 0) {
-            result.addError('participants[$i].assigned_share_paisa', 'must be non-negative integer paisa', share);
+            result.addError(
+              'participants[$i].assigned_share_paisa',
+              'must be non-negative integer paisa',
+              share,
+            );
           } else {
             sumShares += share;
           }
@@ -254,19 +356,33 @@ class EntityValidators {
     final toPersonId = data['to_person_id'] as String?;
 
     if (!Validator.isValidUuid(fromPersonId)) {
-      result.addError('from_person_id', 'must be a valid UUID v4', fromPersonId);
+      result.addError(
+        'from_person_id',
+        'must be a valid UUID v4',
+        fromPersonId,
+      );
     }
     if (!Validator.isValidUuid(toPersonId)) {
       result.addError('to_person_id', 'must be a valid UUID v4', toPersonId);
     }
 
-    if (fromPersonId != null && toPersonId != null && fromPersonId == toPersonId) {
-      result.addError('to_person_id', 'payer and recipient cannot be the same person', toPersonId);
+    if (fromPersonId != null &&
+        toPersonId != null &&
+        fromPersonId == toPersonId) {
+      result.addError(
+        'to_person_id',
+        'payer and recipient cannot be the same person',
+        toPersonId,
+      );
     }
 
     final amountPaisa = data['amount_paisa'];
     if (amountPaisa == null || amountPaisa is! int || amountPaisa <= 0) {
-      result.addError('amount_paisa', 'must be a positive integer paisa value', amountPaisa);
+      result.addError(
+        'amount_paisa',
+        'must be a positive integer paisa value',
+        amountPaisa,
+      );
     }
 
     return result;
@@ -298,14 +414,24 @@ class EntityValidators {
 
     final limitPaisa = data['limit_paisa'];
     if (limitPaisa == null || limitPaisa is! int || limitPaisa <= 0) {
-      result.addError('limit_paisa', 'must be a positive integer paisa limit', limitPaisa);
+      result.addError(
+        'limit_paisa',
+        'must be a positive integer paisa limit',
+        limitPaisa,
+      );
     }
 
     final alertThreshold = data['alert_threshold'];
     if (alertThreshold != null) {
-      final numThreshold = alertThreshold is num ? alertThreshold.toDouble() : null;
+      final numThreshold = alertThreshold is num
+          ? alertThreshold.toDouble()
+          : null;
       if (numThreshold == null || numThreshold < 0.0 || numThreshold > 1.0) {
-        result.addError('alert_threshold', 'must be a float between 0.0 and 1.0', alertThreshold);
+        result.addError(
+          'alert_threshold',
+          'must be a float between 0.0 and 1.0',
+          alertThreshold,
+        );
       }
     }
 
@@ -328,22 +454,38 @@ class EntityValidators {
 
     final category = data['category'] as String?;
     if (category == null || !allowedBillCategories.contains(category)) {
-      result.addError('category', 'must be one of: ${allowedBillCategories.join(", ")}', category);
+      result.addError(
+        'category',
+        'must be one of: ${allowedBillCategories.join(", ")}',
+        category,
+      );
     }
 
     final totalPaisa = data['total_paisa'];
     if (totalPaisa == null || totalPaisa is! int || totalPaisa <= 0) {
-      result.addError('total_paisa', 'must be a positive integer paisa', totalPaisa);
+      result.addError(
+        'total_paisa',
+        'must be a positive integer paisa',
+        totalPaisa,
+      );
     }
 
     final dueDay = data['due_day'];
     if (dueDay == null || dueDay is! int || dueDay < 1 || dueDay > 31) {
-      result.addError('due_day', 'must be an integer day between 1 and 31', dueDay);
+      result.addError(
+        'due_day',
+        'must be an integer day between 1 and 31',
+        dueDay,
+      );
     }
 
     final frequency = data['frequency'] as String? ?? 'monthly';
     if (!allowedBillFrequencies.contains(frequency)) {
-      result.addError('frequency', 'must be one of: ${allowedBillFrequencies.join(", ")}', frequency);
+      result.addError(
+        'frequency',
+        'must be one of: ${allowedBillFrequencies.join(", ")}',
+        frequency,
+      );
     }
 
     return result;
@@ -365,17 +507,29 @@ class EntityValidators {
 
     final amountPaisa = data['amount_paisa'];
     if (amountPaisa == null || amountPaisa is! int || amountPaisa <= 0) {
-      result.addError('amount_paisa', 'must be a positive integer paisa', amountPaisa);
+      result.addError(
+        'amount_paisa',
+        'must be a positive integer paisa',
+        amountPaisa,
+      );
     }
 
     final scheduledDate = Validator.parseIsoDateTime(data['scheduled_date']);
     if (scheduledDate == null) {
-      result.addError('scheduled_date', 'must be a valid ISO-8601 date-time', data['scheduled_date']);
+      result.addError(
+        'scheduled_date',
+        'must be a valid ISO-8601 date-time',
+        data['scheduled_date'],
+      );
     }
 
     final status = data['status'] as String? ?? 'scheduled';
     if (!allowedReminderStatuses.contains(status)) {
-      result.addError('status', 'must be one of: ${allowedReminderStatuses.join(", ")}', status);
+      result.addError(
+        'status',
+        'must be one of: ${allowedReminderStatuses.join(", ")}',
+        status,
+      );
     }
 
     return result;

@@ -1,4 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
+
+import 'package:postgres/postgres.dart';
+
 import '../db/db_service.dart';
 import '../validation/entity_validators.dart';
 import '../validation/validator.dart';
@@ -7,23 +11,44 @@ import 'sync_models.dart';
 
 class SyncService {
   final DbService dbService;
+  final bool isProduction;
   final StreamController<Map<String, dynamic>> _changeStreamController =
       StreamController<Map<String, dynamic>>.broadcast();
 
-  // In-memory entity storage fallback when Postgres is not running
+  // In-memory entity storage fallback when Postgres is not running (dev/test only)
   final Map<String, Map<String, dynamic>> _inMemoryEntities = {};
-  int _inMemoryServerVersion = 100;
+  final Map<String, int> _workspaceServerVersions = {};
+  final List<Map<String, dynamic>> _inMemoryAuditLog = [];
 
-  SyncService(this.dbService);
+  int _nextInMemoryVersion(String workspaceId) {
+    final next = (_workspaceServerVersions[workspaceId] ?? 0) + 1;
+    _workspaceServerVersions[workspaceId] = next;
+    return next;
+  }
 
-  Stream<Map<String, dynamic>> get changeStream => _changeStreamController.stream;
+  SyncService(this.dbService, {this.isProduction = false});
 
-  /// Pull changes across all workspace entities since a given server version cursor
+  bool get isDatabaseAvailable =>
+      dbService.isAvailable && dbService.pool != null;
+
+  Stream<Map<String, dynamic>> get changeStream =>
+      _changeStreamController.stream;
+
+  /// Pull changes across all workspace entities since a given server version cursor.
+  /// Uses a unified cursor query across all 7 synced tables ordered by server_version ASC
+  /// to ensure consistent multi-table cursor pagination without skipped changes.
   Future<SyncPullResponse> pull({
     required String workspaceId,
     required int sinceVersion,
     int limit = 200,
+    String? userId,
   }) async {
+    if (isProduction && !isDatabaseAvailable) {
+      throw StateError(
+        'PostgreSQL persistence is unavailable. Sync operation rejected in production mode.',
+      );
+    }
+
     final entityMap = <String, List<Map<String, dynamic>>>{
       'persons': [],
       'transactions': [],
@@ -35,122 +60,432 @@ class SyncService {
     };
 
     int highestVersion = sinceVersion;
+    bool hasMore = false;
 
     if (dbService.isAvailable && dbService.pool != null) {
-      // 1. Persons
-      final pRows = await dbService.pool!.execute(
-        '''
-        SELECT id, workspace_id, linked_user_id, name, phone, email, notes, is_deleted, version, server_version, updated_at
-        FROM persons
-        WHERE workspace_id = \$1 AND server_version > \$2
-        ORDER BY server_version ASC LIMIT \$3
-        ''',
-        parameters: [workspaceId, sinceVersion, limit],
-      );
-      for (final r in pRows) {
-        final sv = r[9] as int? ?? 0;
-        if (sv > highestVersion) highestVersion = sv;
-        entityMap['persons']!.add({
-          'id': r[0].toString(),
-          'workspace_id': r[1].toString(),
-          'linked_user_id': r[2]?.toString(),
-          'name': r[3].toString(),
-          'phone': r[4]?.toString(),
-          'email': r[5]?.toString(),
-          'notes': r[6]?.toString(),
-          'is_deleted': r[7] as bool? ?? false,
-          'version': r[8] as int? ?? 1,
-          'server_version': sv,
-          'updated_at': r[10]?.toString(),
-        });
+      Future<void> runPullQueries(Session session) async {
+        final cursorRows = await session.execute(
+          '''
+          SELECT entity_type, id::text, server_version
+          FROM (
+              SELECT 'persons' AS entity_type, id, server_version FROM persons WHERE workspace_id = \$1 AND server_version > \$2
+              UNION ALL
+              SELECT 'transactions' AS entity_type, id, server_version FROM ledger_transactions WHERE workspace_id = \$1 AND server_version > \$2
+              UNION ALL
+              SELECT 'shared_expenses' AS entity_type, id, server_version FROM shared_expenses WHERE workspace_id = \$1 AND server_version > \$2
+              UNION ALL
+              SELECT 'settlements' AS entity_type, id, server_version FROM settlements WHERE workspace_id = \$1 AND server_version > \$2
+              UNION ALL
+              SELECT 'reminders' AS entity_type, id, server_version FROM reminders WHERE workspace_id = \$1 AND server_version > \$2
+              UNION ALL
+              SELECT 'recurring_bills' AS entity_type, id, server_version FROM recurring_bills WHERE workspace_id = \$1 AND server_version > \$2
+              UNION ALL
+              SELECT 'category_budgets' AS entity_type, id, server_version FROM category_budgets WHERE workspace_id = \$1 AND server_version > \$2
+          ) combined
+          ORDER BY server_version ASC, id ASC
+          LIMIT \$3
+          ''',
+          parameters: [workspaceId, sinceVersion, limit],
+        );
+
+        if (cursorRows.isEmpty) {
+          highestVersion = sinceVersion;
+          hasMore = false;
+          return;
+        }
+
+        hasMore = cursorRows.length >= limit;
+        highestVersion = cursorRows.last[2] as int;
+
+        final personIds = <String>[];
+        final txIds = <String>[];
+        final seIds = <String>[];
+        final settlementIds = <String>[];
+        final reminderIds = <String>[];
+        final billIds = <String>[];
+        final budgetIds = <String>[];
+
+        for (final r in cursorRows) {
+          final type = r[0] as String;
+          final id = r[1].toString();
+          switch (type) {
+            case 'persons':
+              personIds.add(id);
+              break;
+            case 'transactions':
+              txIds.add(id);
+              break;
+            case 'shared_expenses':
+              seIds.add(id);
+              break;
+            case 'settlements':
+              settlementIds.add(id);
+              break;
+            case 'reminders':
+              reminderIds.add(id);
+              break;
+            case 'recurring_bills':
+              billIds.add(id);
+              break;
+            case 'category_budgets':
+              budgetIds.add(id);
+              break;
+          }
+        }
+
+        // 1. Persons
+        if (personIds.isNotEmpty) {
+          final pRows = await session.execute(
+            '''
+            SELECT id, workspace_id, linked_user_id, name, phone, email, notes, is_deleted, version, server_version, updated_at
+            FROM persons
+            WHERE id = ANY(\$1::uuid[])
+            ORDER BY server_version ASC
+            ''',
+            parameters: [personIds],
+          );
+          for (final r in pRows) {
+            entityMap['persons']!.add({
+              'id': r[0].toString(),
+              'workspace_id': r[1].toString(),
+              'linked_user_id': r[2]?.toString(),
+              'name': r[3].toString(),
+              'phone': r[4]?.toString(),
+              'email': r[5]?.toString(),
+              'notes': r[6]?.toString(),
+              'is_deleted': r[7] as bool? ?? false,
+              'version': r[8] as int? ?? 1,
+              'server_version': r[9] as int? ?? 0,
+              'updated_at': r[10]?.toString(),
+            });
+          }
+        }
+
+        // 2. Transactions
+        if (txIds.isNotEmpty) {
+          final tRows = await session.execute(
+            '''
+            SELECT id, workspace_id, type, description, amount_paisa, currency_code, date, payment_method, status, category, related_transaction_id, notes, is_deleted, version, server_version, updated_at
+            FROM ledger_transactions
+            WHERE id = ANY(\$1::uuid[])
+            ORDER BY server_version ASC
+            ''',
+            parameters: [txIds],
+          );
+          final txList = <Map<String, dynamic>>[];
+          for (final r in tRows) {
+            final txId = r[0].toString();
+            txList.add({
+              'id': txId,
+              'workspace_id': r[1].toString(),
+              'type': r[2].toString(),
+              'description': r[3].toString(),
+              'amount_paisa': r[4] as int? ?? 0,
+              'currency_code': r[5]?.toString() ?? 'PKR',
+              'date': r[6]?.toString(),
+              'payment_method': r[7]?.toString(),
+              'status': r[8]?.toString() ?? 'confirmed',
+              'category': r[9]?.toString(),
+              'related_transaction_id': r[10]?.toString(),
+              'notes': r[11]?.toString(),
+              'is_deleted': r[12] as bool? ?? false,
+              'version': r[13] as int? ?? 1,
+              'server_version': r[14] as int? ?? 0,
+              'updated_at': r[15]?.toString(),
+              'parties': <Map<String, dynamic>>[],
+            });
+          }
+
+          final partiesRows = await session.execute(
+            '''
+            SELECT transaction_id, person_id, role, amount_paisa, currency_code
+            FROM transaction_parties
+            WHERE transaction_id = ANY(\$1::uuid[])
+            ''',
+            parameters: [txIds],
+          );
+          final partiesByTx = <String, List<Map<String, dynamic>>>{};
+          for (final pr in partiesRows) {
+            final tId = pr[0].toString();
+            partiesByTx.putIfAbsent(tId, () => []).add({
+              'person_id': pr[1].toString(),
+              'role': pr[2].toString(),
+              'amount_paisa': pr[3] as int?,
+              'currency_code': pr[4]?.toString() ?? 'PKR',
+            });
+          }
+          for (final tx in txList) {
+            final tId = tx['id'] as String;
+            if (partiesByTx.containsKey(tId)) {
+              tx['parties'] = partiesByTx[tId]!;
+            }
+          }
+          entityMap['transactions']!.addAll(txList);
+        }
+
+        // 3. Shared expenses
+        if (seIds.isNotEmpty) {
+          final seRows = await session.execute(
+            '''
+            SELECT id, workspace_id, transaction_id, description, total_paisa, currency_code, split_method, date, is_deleted, version, server_version, updated_at
+            FROM shared_expenses
+            WHERE id = ANY(\$1::uuid[])
+            ORDER BY server_version ASC
+            ''',
+            parameters: [seIds],
+          );
+          final seList = <Map<String, dynamic>>[];
+          for (final r in seRows) {
+            final seId = r[0].toString();
+            seList.add({
+              'id': seId,
+              'workspace_id': r[1].toString(),
+              'transaction_id': r[2]?.toString(),
+              'description': r[3].toString(),
+              'total_paisa': r[4] as int? ?? 0,
+              'currency_code': r[5]?.toString() ?? 'PKR',
+              'split_method': r[6]?.toString() ?? 'equal',
+              'date': r[7]?.toString(),
+              'is_deleted': r[8] as bool? ?? false,
+              'version': r[9] as int? ?? 1,
+              'server_version': r[10] as int? ?? 0,
+              'updated_at': r[11]?.toString(),
+              'participants': <Map<String, dynamic>>[],
+            });
+          }
+
+          final partRows = await session.execute(
+            '''
+            SELECT shared_expense_id, person_id, assigned_share_paisa, actual_contribution_paisa, currency_code
+            FROM expense_participants
+            WHERE shared_expense_id = ANY(\$1::uuid[])
+            ''',
+            parameters: [seIds],
+          );
+          final partsBySe = <String, List<Map<String, dynamic>>>{};
+          for (final pr in partRows) {
+            final sId = pr[0].toString();
+            partsBySe.putIfAbsent(sId, () => []).add({
+              'person_id': pr[1].toString(),
+              'assigned_share_paisa': pr[2] as int? ?? 0,
+              'actual_contribution_paisa': pr[3] as int? ?? 0,
+              'currency_code': pr[4]?.toString() ?? 'PKR',
+            });
+          }
+          for (final se in seList) {
+            final sId = se['id'] as String;
+            if (partsBySe.containsKey(sId)) {
+              se['participants'] = partsBySe[sId]!;
+            }
+          }
+          entityMap['shared_expenses']!.addAll(seList);
+        }
+
+        // 4. Settlements
+        if (settlementIds.isNotEmpty) {
+          final setRows = await session.execute(
+            '''
+            SELECT id, workspace_id, from_person_id, to_person_id, amount_paisa, currency_code, is_deleted, version, server_version, updated_at
+            FROM settlements
+            WHERE id = ANY(\$1::uuid[])
+            ORDER BY server_version ASC
+            ''',
+            parameters: [settlementIds],
+          );
+          for (final r in setRows) {
+            entityMap['settlements']!.add({
+              'id': r[0].toString(),
+              'workspace_id': r[1].toString(),
+              'from_person_id': r[2].toString(),
+              'to_person_id': r[3].toString(),
+              'amount_paisa': r[4] as int? ?? 0,
+              'currency_code': r[5]?.toString() ?? 'PKR',
+              'is_deleted': r[6] as bool? ?? false,
+              'version': r[7] as int? ?? 1,
+              'server_version': r[8] as int? ?? 0,
+              'updated_at': r[9]?.toString(),
+            });
+          }
+        }
+
+        // 5. Reminders
+        if (reminderIds.isNotEmpty) {
+          final remRows = await session.execute(
+            '''
+            SELECT id, workspace_id, recipient_name, recipient_phone, amount_paisa, currency_code, reason, scheduled_date, interval_label, reference_id, status, is_deleted, version, server_version, updated_at
+            FROM reminders
+            WHERE id = ANY(\$1::uuid[])
+            ORDER BY server_version ASC
+            ''',
+            parameters: [reminderIds],
+          );
+          for (final r in remRows) {
+            entityMap['reminders']!.add({
+              'id': r[0].toString(),
+              'workspace_id': r[1].toString(),
+              'recipient_name': r[2].toString(),
+              'recipient_phone': r[3]?.toString(),
+              'amount_paisa': r[4] as int? ?? 0,
+              'currency_code': r[5]?.toString() ?? 'PKR',
+              'reason': r[6].toString(),
+              'scheduled_date': r[7]?.toString(),
+              'interval_label': r[8].toString(),
+              'reference_id': r[9].toString(),
+              'status': r[10].toString(),
+              'is_deleted': r[11] as bool? ?? false,
+              'version': r[12] as int? ?? 1,
+              'server_version': r[13] as int? ?? 0,
+              'updated_at': r[14]?.toString(),
+            });
+          }
+        }
+
+        // 6. Recurring bills
+        if (billIds.isNotEmpty) {
+          final billRows = await session.execute(
+            '''
+            SELECT id, workspace_id, title, category, total_paisa, currency_code, frequency, due_day, next_due_date, notes, is_deleted, version, server_version, updated_at
+            FROM recurring_bills
+            WHERE id = ANY(\$1::uuid[])
+            ORDER BY server_version ASC
+            ''',
+            parameters: [billIds],
+          );
+          final billList = <Map<String, dynamic>>[];
+          for (final r in billRows) {
+            final bId = r[0].toString();
+            billList.add({
+              'id': bId,
+              'workspace_id': r[1].toString(),
+              'title': r[2].toString(),
+              'category': r[3].toString(),
+              'total_paisa': r[4] as int? ?? 0,
+              'currency_code': r[5]?.toString() ?? 'PKR',
+              'frequency': r[6]?.toString() ?? 'monthly',
+              'due_day': r[7] as int? ?? 1,
+              'next_due_date': r[8]?.toString(),
+              'notes': r[9]?.toString(),
+              'is_deleted': r[10] as bool? ?? false,
+              'version': r[11] as int? ?? 1,
+              'server_version': r[12] as int? ?? 0,
+              'updated_at': r[13]?.toString(),
+              'members': <Map<String, dynamic>>[],
+            });
+          }
+
+          final mRows = await session.execute(
+            '''
+            SELECT bill_id, person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note
+            FROM recurring_bill_members
+            WHERE bill_id = ANY(\$1::uuid[])
+            ''',
+            parameters: [billIds],
+          );
+          final membersByBill = <String, List<Map<String, dynamic>>>{};
+          for (final mr in mRows) {
+            final bId = mr[0].toString();
+            membersByBill.putIfAbsent(bId, () => []).add({
+              'person_id': mr[1].toString(),
+              'share_paisa': mr[2] as int? ?? 0,
+              'currency_code': mr[3]?.toString() ?? 'PKR',
+              'is_paid': mr[4] as bool? ?? false,
+              'paid_date': mr[5]?.toString(),
+              'payment_method': mr[6]?.toString(),
+              'reference_note': mr[7]?.toString(),
+            });
+          }
+          for (final b in billList) {
+            final bId = b['id'] as String;
+            if (membersByBill.containsKey(bId)) {
+              b['members'] = membersByBill[bId]!;
+            }
+          }
+          entityMap['recurring_bills']!.addAll(billList);
+        }
+
+        // 7. Category budgets
+        if (budgetIds.isNotEmpty) {
+          final budRows = await session.execute(
+            '''
+            SELECT id, workspace_id, category, month, year, limit_paisa, currency_code, alert_threshold, is_deleted, version, server_version, updated_at
+            FROM category_budgets
+            WHERE id = ANY(\$1::uuid[])
+            ORDER BY server_version ASC
+            ''',
+            parameters: [budgetIds],
+          );
+          for (final r in budRows) {
+            entityMap['category_budgets']!.add({
+              'id': r[0].toString(),
+              'workspace_id': r[1].toString(),
+              'category': r[2].toString(),
+              'month': r[3] as int? ?? 1,
+              'year': r[4] as int? ?? 2026,
+              'limit_paisa': r[5] as int? ?? 0,
+              'currency_code': r[6]?.toString() ?? 'PKR',
+              'alert_threshold':
+                  double.tryParse(r[7]?.toString() ?? '0.80') ?? 0.80,
+              'is_deleted': r[8] as bool? ?? false,
+              'version': r[9] as int? ?? 1,
+              'server_version': r[10] as int? ?? 0,
+              'updated_at': r[11]?.toString(),
+            });
+          }
+        }
       }
 
-      // 2. Transactions
-      final tRows = await dbService.pool!.execute(
-        '''
-        SELECT id, workspace_id, type, description, amount_paisa, currency_code, date, payment_method, status, category, notes, is_deleted, version, server_version, updated_at
-        FROM ledger_transactions
-        WHERE workspace_id = \$1 AND server_version > \$2
-        ORDER BY server_version ASC LIMIT \$3
-        ''',
-        parameters: [workspaceId, sinceVersion, limit],
-      );
-      for (final r in tRows) {
-        final sv = r[13] as int? ?? 0;
-        if (sv > highestVersion) highestVersion = sv;
-        entityMap['transactions']!.add({
-          'id': r[0].toString(),
-          'workspace_id': r[1].toString(),
-          'type': r[2].toString(),
-          'description': r[3].toString(),
-          'amount_paisa': r[4] as int? ?? 0,
-          'currency_code': r[5]?.toString() ?? 'PKR',
-          'date': r[6]?.toString(),
-          'payment_method': r[7]?.toString(),
-          'status': r[8]?.toString() ?? 'confirmed',
-          'category': r[9]?.toString(),
-          'notes': r[10]?.toString(),
-          'is_deleted': r[11] as bool? ?? false,
-          'version': r[12] as int? ?? 1,
-          'server_version': sv,
-          'updated_at': r[14]?.toString(),
-        });
+      if (userId != null && userId.isNotEmpty) {
+        await dbService.withUserContext(
+          userId,
+          (session) => runPullQueries(session),
+        );
+      } else {
+        await dbService.pool!.withConnection((conn) => runPullQueries(conn));
       }
 
-      // 3. Shared expenses
-      final seRows = await dbService.pool!.execute(
-        '''
-        SELECT id, workspace_id, description, total_paisa, currency_code, split_method, date, is_deleted, version, server_version, updated_at
-        FROM shared_expenses
-        WHERE workspace_id = \$1 AND server_version > \$2
-        ORDER BY server_version ASC LIMIT \$3
-        ''',
-        parameters: [workspaceId, sinceVersion, limit],
+      return SyncPullResponse(
+        entities: entityMap,
+        maxVersion: highestVersion,
+        hasMore: hasMore,
       );
-      for (final r in seRows) {
-        final sv = r[9] as int? ?? 0;
-        if (sv > highestVersion) highestVersion = sv;
-        entityMap['shared_expenses']!.add({
-          'id': r[0].toString(),
-          'workspace_id': r[1].toString(),
-          'description': r[2].toString(),
-          'total_paisa': r[3] as int? ?? 0,
-          'currency_code': r[4]?.toString() ?? 'PKR',
-          'split_method': r[5]?.toString() ?? 'equal',
-          'date': r[6]?.toString(),
-          'is_deleted': r[7] as bool? ?? false,
-          'version': r[8] as int? ?? 1,
-          'server_version': sv,
-          'updated_at': r[10]?.toString(),
-        });
-      }
     } else {
       // In-memory fallback
+      final matching = <Map<String, dynamic>>[];
       for (final e in _inMemoryEntities.values) {
         if (e['workspace_id'] == workspaceId) {
           final sv = e['server_version'] as int? ?? 0;
           if (sv > sinceVersion) {
-            if (sv > highestVersion) highestVersion = sv;
-            final type = e['entity_type'] as String? ?? 'transactions';
-            final key = type.endsWith('s') ? type : '${type}s';
-            if (!entityMap.containsKey(key)) entityMap[key] = [];
-            entityMap[key]!.add(Map<String, dynamic>.from(e));
+            matching.add(e);
           }
         }
       }
+
+      matching.sort(
+        (a, b) => (a['server_version'] as int? ?? 0).compareTo(
+          b['server_version'] as int? ?? 0,
+        ),
+      );
+
+      final page = matching.take(limit).toList();
+      if (page.isNotEmpty) {
+        highestVersion = page.last['server_version'] as int? ?? sinceVersion;
+      }
+      hasMore = matching.length > page.length;
+
+      for (final e in page) {
+        final type = e['entity_type'] as String? ?? 'transactions';
+        final key = _pluralKey(type);
+        if (!entityMap.containsKey(key)) entityMap[key] = [];
+        entityMap[key]!.add(Map<String, dynamic>.from(e));
+      }
+
+      return SyncPullResponse(
+        entities: entityMap,
+        maxVersion: highestVersion,
+        hasMore: hasMore,
+      );
     }
-
-    int totalCount = entityMap.values.fold(0, (sum, list) => sum + list.length);
-
-    return SyncPullResponse(
-      entities: entityMap,
-      maxVersion: highestVersion,
-      hasMore: totalCount >= limit,
-    );
   }
-
-  // In-memory audit log
-  final List<Map<String, dynamic>> _inMemoryAuditLog = [];
 
   List<Map<String, dynamic>> getAuditLog({
     required String workspaceId,
@@ -159,20 +494,31 @@ class SyncService {
     int limit = 50,
     int offset = 0,
   }) {
-    var filtered = _inMemoryAuditLog.where((e) => e['workspace_id'] == workspaceId).toList();
+    var filtered = _inMemoryAuditLog
+        .where((e) => e['workspace_id'] == workspaceId)
+        .toList();
     if (tableName != null && tableName.isNotEmpty) {
-      filtered = filtered.where((e) => e['table_name'] == tableName || e['entity_type'] == tableName).toList();
+      filtered = filtered
+          .where(
+            (e) =>
+                e['table_name'] == tableName || e['entity_type'] == tableName,
+          )
+          .toList();
     }
     if (action != null && action.isNotEmpty) {
       filtered = filtered.where((e) => e['action'] == action).toList();
     }
-    filtered.sort((a, b) => (b['server_version'] as int? ?? 0).compareTo(a['server_version'] as int? ?? 0));
+    filtered.sort(
+      (a, b) => (b['server_version'] as int? ?? 0).compareTo(
+        a['server_version'] as int? ?? 0,
+      ),
+    );
     final start = offset.clamp(0, filtered.length);
     final end = (start + limit).clamp(0, filtered.length);
     return filtered.sublist(start, end);
   }
 
-  void _recordAuditLog({
+  void _recordAuditLogInMem({
     required String workspaceId,
     required String entityType,
     required String entityId,
@@ -199,47 +545,410 @@ class SyncService {
   }
 
   bool _isIdempotentRetry(SyncChange change, Map<String, dynamic> existing) {
-    if (change.action == 'delete') return false;
-    if (change.clientVersion > (existing['version'] as int? ?? 1)) return false;
+    if (change.action == 'delete') {
+      return false;
+    }
+    if (change.clientVersion > (existing['version'] as int? ?? 1)) {
+      return false;
+    }
     final data = change.data;
-    if (data.containsKey('amount_paisa') && data['amount_paisa'] != existing['amount_paisa']) return false;
-    if (data.containsKey('total_paisa') && data['total_paisa'] != existing['total_paisa']) return false;
-    if (data.containsKey('description') && data['description'] != existing['description']) return false;
-    if (data.containsKey('name') && data['name'] != existing['name']) return false;
+    if (data.containsKey('amount_paisa') &&
+        data['amount_paisa'] != existing['amount_paisa']) {
+      return false;
+    }
+    if (data.containsKey('total_paisa') &&
+        data['total_paisa'] != existing['total_paisa']) {
+      return false;
+    }
+    if (data.containsKey('description') &&
+        data['description'] != existing['description']) {
+      return false;
+    }
+    if (data.containsKey('name') && data['name'] != existing['name']) {
+      return false;
+    }
     return true;
   }
 
-  /// Push client mutations with optimistic locking and conflict resolution
+  /// Push client mutations with optimistic locking and conflict resolution.
+  /// When PostgreSQL is available, each entity mutation executes within an
+  /// isolated transaction scoped to the authenticated actor via DbService.withUserContext().
   Future<SyncPushResponse> push({
     required String workspaceId,
     required String actorId,
     required List<SyncChange> changes,
   }) async {
+    if (isProduction && !isDatabaseAvailable) {
+      throw StateError(
+        'PostgreSQL persistence is unavailable. Sync operation rejected in production mode.',
+      );
+    }
+
     final accepted = <SyncAccepted>[];
     final conflicts = <SyncConflict>[];
 
     for (final change in changes) {
       final entityKey = '${change.entityType}:${change.entityId}';
-      Map<String, dynamic>? existing;
 
-      if (dbService.isAvailable && dbService.pool != null) {
-        // Query DB by entity type
-        final tableName = _tableNameFor(change.entityType);
-        final result = await dbService.pool!.execute(
-          'SELECT row_to_json(t) FROM (SELECT * FROM $tableName WHERE id = \$1) t',
-          parameters: [change.entityId],
+      // 1. Structural UUID validation
+      if (!Validator.isValidUuid(change.entityId)) {
+        conflicts.add(
+          SyncConflict(
+            entityId: change.entityId,
+            entityType: change.entityType,
+            resolution: 'rejected',
+            serverState: {'error': 'entity_id must be a valid UUID v4'},
+            serverVersion: 0,
+          ),
         );
-        if (result.isNotEmpty && result.first[0] != null) {
-          existing = result.first[0] as Map<String, dynamic>;
-        }
-      } else {
-        existing = _inMemoryEntities[entityKey];
+        continue;
       }
 
-      // Check for deletion action / tombstone
+      // Ensure data maps have consistent workspaceId and id
+      change.data['id'] = change.entityId;
+      change.data['workspace_id'] = workspaceId;
+
+      if (dbService.isAvailable && dbService.pool != null) {
+        try {
+          await dbService.withUserContext(actorId, (session) async {
+            // Explicitly acquire row lock on workspace to serialize concurrent writers per workspace
+            final wsLock = await session.execute(
+              'SELECT current_version FROM workspaces WHERE id = \$1 FOR UPDATE',
+              parameters: [workspaceId],
+            );
+            if (wsLock.isEmpty) {
+              throw StateError(
+                'Workspace not found or access denied for actor: $actorId',
+              );
+            }
+
+            final tableName = _tableNameFor(change.entityType);
+
+            // Fetch existing record scoped to this workspace
+            Map<String, dynamic>? existing;
+            final existingRes = await session.execute(
+              'SELECT row_to_json(t) FROM (SELECT * FROM $tableName WHERE id = \$1 AND workspace_id = \$2) t',
+              parameters: [change.entityId, workspaceId],
+            );
+            if (existingRes.isNotEmpty && existingRes.first[0] != null) {
+              existing = Map<String, dynamic>.from(existingRes.first[0] as Map);
+              // Attach child relations if applicable
+              if (change.entityType == 'shared_expense' ||
+                  change.entityType == 'shared_expenses') {
+                final pRes = await session.execute(
+                  '''
+                  SELECT person_id, assigned_share_paisa, actual_contribution_paisa, currency_code
+                  FROM expense_participants
+                  WHERE shared_expense_id = \$1
+                  ''',
+                  parameters: [change.entityId],
+                );
+                existing['participants'] = pRes
+                    .map(
+                      (pr) => {
+                        'person_id': pr[0].toString(),
+                        'assigned_share_paisa': pr[1] as int? ?? 0,
+                        'actual_contribution_paisa': pr[2] as int? ?? 0,
+                        'currency_code': pr[3]?.toString() ?? 'PKR',
+                      },
+                    )
+                    .toList();
+              } else if (change.entityType == 'transaction' ||
+                  change.entityType == 'ledger_transactions') {
+                final partRes = await session.execute(
+                  '''
+                  SELECT person_id, role, amount_paisa, currency_code
+                  FROM transaction_parties
+                  WHERE transaction_id = \$1
+                  ''',
+                  parameters: [change.entityId],
+                );
+                existing['parties'] = partRes
+                    .map(
+                      (pr) => {
+                        'person_id': pr[0].toString(),
+                        'role': pr[1].toString(),
+                        'amount_paisa': pr[2] as int?,
+                        'currency_code': pr[3]?.toString() ?? 'PKR',
+                      },
+                    )
+                    .toList();
+              } else if (change.entityType == 'recurring_bill' ||
+                  change.entityType == 'recurring_bills') {
+                final mRes = await session.execute(
+                  '''
+                  SELECT person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note
+                  FROM recurring_bill_members
+                  WHERE bill_id = \$1
+                  ''',
+                  parameters: [change.entityId],
+                );
+                existing['members'] = mRes
+                    .map(
+                      (mr) => {
+                        'person_id': mr[0].toString(),
+                        'share_paisa': mr[1] as int? ?? 0,
+                        'currency_code': mr[2]?.toString() ?? 'PKR',
+                        'is_paid': mr[3] as bool? ?? false,
+                        'paid_date': mr[4]?.toString(),
+                        'payment_method': mr[5]?.toString(),
+                        'reference_note': mr[6]?.toString(),
+                      },
+                    )
+                    .toList();
+              }
+            }
+
+            // 2. Check for soft-delete action
+            if (change.action == 'delete' ||
+                change.data['is_deleted'] == true) {
+              if (existing != null) {
+                if (existing['is_deleted'] == true) {
+                  // Already deleted -- idempotent delete
+                  accepted.add(
+                    SyncAccepted(
+                      entityId: change.entityId,
+                      entityType: change.entityType,
+                      newVersion: existing['version'] as int? ?? 1,
+                      serverVersion: existing['server_version'] as int? ?? 0,
+                    ),
+                  );
+                  return;
+                }
+
+                final delRes = await session.execute(
+                  '''
+                  UPDATE $tableName
+                  SET is_deleted = TRUE, version = version + 1
+                  WHERE id = \$1 AND workspace_id = \$2
+                  RETURNING version, server_version
+                  ''',
+                  parameters: [change.entityId, workspaceId],
+                );
+                final row = delRes.first;
+                final newVer = row[0] as int;
+                final newServerVer = row[1] as int;
+
+                await _recordAuditLogDb(
+                  session: session,
+                  workspaceId: workspaceId,
+                  entityType: change.entityType,
+                  entityId: change.entityId,
+                  action: 'DELETE',
+                  actorId: actorId,
+                  changes: {'is_deleted': true},
+                  snapshot: Map<String, dynamic>.from(existing)
+                    ..['is_deleted'] = true,
+                  serverVersion: newServerVer,
+                );
+
+                accepted.add(
+                  SyncAccepted(
+                    entityId: change.entityId,
+                    entityType: change.entityType,
+                    newVersion: newVer,
+                    serverVersion: newServerVer,
+                  ),
+                );
+
+                _notifyChange(
+                  workspaceId,
+                  change.entityType,
+                  change.entityId,
+                  'DELETE',
+                  newServerVer,
+                  actorId,
+                );
+              } else {
+                // Deleting non-existent record -- accept gracefully
+                accepted.add(
+                  SyncAccepted(
+                    entityId: change.entityId,
+                    entityType: change.entityType,
+                    newVersion: 1,
+                    serverVersion: 0,
+                  ),
+                );
+              }
+              return;
+            }
+
+            // 3. Check for idempotent retry
+            if (existing != null && _isIdempotentRetry(change, existing)) {
+              accepted.add(
+                SyncAccepted(
+                  entityId: change.entityId,
+                  entityType: change.entityType,
+                  newVersion: existing['version'] as int? ?? 1,
+                  serverVersion: existing['server_version'] as int? ?? 1,
+                ),
+              );
+              return;
+            }
+
+            // 4. Create new entity
+            if (existing == null) {
+              final valResult = _validate(change.entityType, change.data);
+              if (!valResult.isValid) {
+                conflicts.add(
+                  SyncConflict(
+                    entityId: change.entityId,
+                    entityType: change.entityType,
+                    resolution: 'rejected',
+                    serverState: {
+                      'validation_errors': valResult.errors
+                          .map((e) => e.toJson())
+                          .toList(),
+                    },
+                    serverVersion: 0,
+                  ),
+                );
+                return;
+              }
+
+              final insertResult = await _insertEntityDb(
+                session: session,
+                tableName: tableName,
+                entityType: change.entityType,
+                entityId: change.entityId,
+                workspaceId: workspaceId,
+                actorId: actorId,
+                data: change.data,
+              );
+
+              final newVer = insertResult['version'] as int;
+              final newServerVer = insertResult['server_version'] as int;
+
+              await _recordAuditLogDb(
+                session: session,
+                workspaceId: workspaceId,
+                entityType: change.entityType,
+                entityId: change.entityId,
+                action: 'CREATE',
+                actorId: actorId,
+                changes: null,
+                snapshot: Map<String, dynamic>.from(change.data)
+                  ..['version'] = newVer
+                  ..['server_version'] = newServerVer,
+                serverVersion: newServerVer,
+              );
+
+              accepted.add(
+                SyncAccepted(
+                  entityId: change.entityId,
+                  entityType: change.entityType,
+                  newVersion: newVer,
+                  serverVersion: newServerVer,
+                ),
+              );
+
+              _notifyChange(
+                workspaceId,
+                change.entityType,
+                change.entityId,
+                'INSERT',
+                newServerVer,
+                actorId,
+              );
+              return;
+            }
+
+            // 5. Update existing entity (Optimistic concurrency + Conflict resolution)
+            final currentServerVer = existing['server_version'] as int? ?? 1;
+            final resolution = ConflictResolver.resolve(
+              clientChange: change,
+              serverState: existing,
+              currentServerVersion: currentServerVer,
+            );
+
+            if (resolution.type == ResolutionType.accepted ||
+                resolution.type == ResolutionType.merged) {
+              final updateResult = await _updateEntityDb(
+                session: session,
+                tableName: tableName,
+                entityType: change.entityType,
+                entityId: change.entityId,
+                workspaceId: workspaceId,
+                data: resolution.finalData,
+                expectedVersion: (existing['version'] as int? ?? 1) + 1,
+              );
+
+              final newVer = updateResult['version'] as int;
+              final newServerVer = updateResult['server_version'] as int;
+
+              await _recordAuditLogDb(
+                session: session,
+                workspaceId: workspaceId,
+                entityType: change.entityType,
+                entityId: change.entityId,
+                action: 'UPDATE',
+                actorId: actorId,
+                changes: change.data,
+                snapshot: Map<String, dynamic>.from(resolution.finalData)
+                  ..['version'] = newVer
+                  ..['server_version'] = newServerVer,
+                serverVersion: newServerVer,
+              );
+
+              accepted.add(
+                SyncAccepted(
+                  entityId: change.entityId,
+                  entityType: change.entityType,
+                  newVersion: newVer,
+                  serverVersion: newServerVer,
+                ),
+              );
+
+              _notifyChange(
+                workspaceId,
+                change.entityType,
+                change.entityId,
+                'UPDATE',
+                newServerVer,
+                actorId,
+              );
+            } else {
+              // Conflict / Server-Wins / Rejected
+              conflicts.add(
+                SyncConflict(
+                  entityId: change.entityId,
+                  entityType: change.entityType,
+                  resolution: resolution.type == ResolutionType.rejected
+                      ? 'rejected'
+                      : 'server_wins',
+                  serverState: existing,
+                  conflictFields: resolution.conflictFields,
+                  serverVersion: currentServerVer,
+                ),
+              );
+            }
+          });
+        } catch (e) {
+          // Relational constraint failure, foreign key error, or check constraint rollback
+          conflicts.add(
+            SyncConflict(
+              entityId: change.entityId,
+              entityType: change.entityType,
+              resolution: 'rejected',
+              serverState: {'error': e.toString()},
+              serverVersion: 0,
+            ),
+          );
+        }
+        continue;
+      }
+
+      // -------------------------------------------------------------
+      // IN-MEMORY FALLBACK (when PostgreSQL daemon is offline)
+      // -------------------------------------------------------------
+      final existing = _inMemoryEntities[entityKey];
+
+      // Deletion action
       if (change.action == 'delete' || change.data['is_deleted'] == true) {
-        final newServerVer = ++_inMemoryServerVersion;
-        final deletedRecord = Map<String, dynamic>.from(existing ?? change.data);
+        final newServerVer = _nextInMemoryVersion(workspaceId);
+        final deletedRecord = Map<String, dynamic>.from(
+          existing ?? change.data,
+        );
         deletedRecord['id'] = change.entityId;
         deletedRecord['workspace_id'] = workspaceId;
         deletedRecord['is_deleted'] = true;
@@ -251,14 +960,16 @@ class SyncService {
 
         _inMemoryEntities[entityKey] = deletedRecord;
 
-        accepted.add(SyncAccepted(
-          entityId: change.entityId,
-          entityType: change.entityType,
-          newVersion: deletedRecord['version'] as int,
-          serverVersion: newServerVer,
-        ));
+        accepted.add(
+          SyncAccepted(
+            entityId: change.entityId,
+            entityType: change.entityType,
+            newVersion: deletedRecord['version'] as int,
+            serverVersion: newServerVer,
+          ),
+        );
 
-        _recordAuditLog(
+        _recordAuditLogInMem(
           workspaceId: workspaceId,
           entityType: change.entityType,
           entityId: change.entityId,
@@ -269,37 +980,52 @@ class SyncService {
           serverVersion: newServerVer,
         );
 
-        _notifyChange(workspaceId, change.entityType, change.entityId, 'DELETE', newServerVer, actorId);
+        _notifyChange(
+          workspaceId,
+          change.entityType,
+          change.entityId,
+          'DELETE',
+          newServerVer,
+          actorId,
+        );
         continue;
       }
 
-      // Check for idempotent retry
+      // Idempotent retry
       if (existing != null && _isIdempotentRetry(change, existing)) {
-        accepted.add(SyncAccepted(
-          entityId: change.entityId,
-          entityType: change.entityType,
-          newVersion: existing['version'] as int? ?? 1,
-          serverVersion: existing['server_version'] as int? ?? _inMemoryServerVersion,
-        ));
+        accepted.add(
+          SyncAccepted(
+            entityId: change.entityId,
+            entityType: change.entityType,
+            newVersion: existing['version'] as int? ?? 1,
+            serverVersion:
+                existing['server_version'] as int? ??
+                (_workspaceServerVersions[workspaceId] ?? 1),
+          ),
+        );
         continue;
       }
 
       if (existing == null) {
-        // CREATE / NEW ENTITY
-        // 1. Validate payload
         final valResult = _validate(change.entityType, change.data);
         if (!valResult.isValid) {
-          conflicts.add(SyncConflict(
-            entityId: change.entityId,
-            entityType: change.entityType,
-            resolution: 'rejected',
-            serverState: {'validation_errors': valResult.errors.map((e) => e.toJson()).toList()},
-            serverVersion: 0,
-          ));
+          conflicts.add(
+            SyncConflict(
+              entityId: change.entityId,
+              entityType: change.entityType,
+              resolution: 'rejected',
+              serverState: {
+                'validation_errors': valResult.errors
+                    .map((e) => e.toJson())
+                    .toList(),
+              },
+              serverVersion: 0,
+            ),
+          );
           continue;
         }
 
-        final newServerVer = ++_inMemoryServerVersion;
+        final newServerVer = _nextInMemoryVersion(workspaceId);
         final record = Map<String, dynamic>.from(change.data);
         record['id'] = change.entityId;
         record['workspace_id'] = workspaceId;
@@ -311,14 +1037,16 @@ class SyncService {
 
         _inMemoryEntities[entityKey] = record;
 
-        accepted.add(SyncAccepted(
-          entityId: change.entityId,
-          entityType: change.entityType,
-          newVersion: 1,
-          serverVersion: newServerVer,
-        ));
+        accepted.add(
+          SyncAccepted(
+            entityId: change.entityId,
+            entityType: change.entityType,
+            newVersion: 1,
+            serverVersion: newServerVer,
+          ),
+        );
 
-        _recordAuditLog(
+        _recordAuditLogInMem(
           workspaceId: workspaceId,
           entityType: change.entityType,
           entityId: change.entityId,
@@ -329,10 +1057,15 @@ class SyncService {
           serverVersion: newServerVer,
         );
 
-        // Broadcast realtime change
-        _notifyChange(workspaceId, change.entityType, change.entityId, 'INSERT', newServerVer, actorId);
+        _notifyChange(
+          workspaceId,
+          change.entityType,
+          change.entityId,
+          'INSERT',
+          newServerVer,
+          actorId,
+        );
       } else {
-        // UPDATE / EXISTING ENTITY -> Run Conflict Resolver
         final currentServerVer = existing['server_version'] as int? ?? 1;
         final resolution = ConflictResolver.resolve(
           clientChange: change,
@@ -340,8 +1073,9 @@ class SyncService {
           currentServerVersion: currentServerVer,
         );
 
-        if (resolution.type == ResolutionType.accepted || resolution.type == ResolutionType.merged) {
-          final newServerVer = ++_inMemoryServerVersion;
+        if (resolution.type == ResolutionType.accepted ||
+            resolution.type == ResolutionType.merged) {
+          final newServerVer = _nextInMemoryVersion(workspaceId);
           final updated = Map<String, dynamic>.from(resolution.finalData);
           updated['server_version'] = newServerVer;
           updated['updated_at'] = DateTime.now().toIso8601String();
@@ -349,14 +1083,16 @@ class SyncService {
 
           _inMemoryEntities[entityKey] = updated;
 
-          accepted.add(SyncAccepted(
-            entityId: change.entityId,
-            entityType: change.entityType,
-            newVersion: updated['version'] as int,
-            serverVersion: newServerVer,
-          ));
+          accepted.add(
+            SyncAccepted(
+              entityId: change.entityId,
+              entityType: change.entityType,
+              newVersion: updated['version'] as int,
+              serverVersion: newServerVer,
+            ),
+          );
 
-          _recordAuditLog(
+          _recordAuditLogInMem(
             workspaceId: workspaceId,
             entityType: change.entityType,
             entityId: change.entityId,
@@ -367,22 +1103,647 @@ class SyncService {
             serverVersion: newServerVer,
           );
 
-          _notifyChange(workspaceId, change.entityType, change.entityId, 'UPDATE', newServerVer, actorId);
+          _notifyChange(
+            workspaceId,
+            change.entityType,
+            change.entityId,
+            'UPDATE',
+            newServerVer,
+            actorId,
+          );
         } else {
-          // Conflict / Rejected
-          conflicts.add(SyncConflict(
-            entityId: change.entityId,
-            entityType: change.entityType,
-            resolution: resolution.type == ResolutionType.rejected ? 'rejected' : 'server_wins',
-            serverState: existing,
-            conflictFields: resolution.conflictFields,
-            serverVersion: currentServerVer,
-          ));
+          conflicts.add(
+            SyncConflict(
+              entityId: change.entityId,
+              entityType: change.entityType,
+              resolution: resolution.type == ResolutionType.rejected
+                  ? 'rejected'
+                  : 'server_wins',
+              serverState: existing,
+              conflictFields: resolution.conflictFields,
+              serverVersion: currentServerVer,
+            ),
+          );
         }
       }
     }
 
     return SyncPushResponse(accepted: accepted, conflicts: conflicts);
+  }
+
+  /// Insert entity and its child relations into PostgreSQL
+  Future<Map<String, dynamic>> _insertEntityDb({
+    required Session session,
+    required String tableName,
+    required String entityType,
+    required String entityId,
+    required String workspaceId,
+    required String actorId,
+    required Map<String, dynamic> data,
+  }) async {
+    switch (tableName) {
+      case 'persons':
+        final res = await session.execute(
+          '''
+          INSERT INTO persons (id, workspace_id, linked_user_id, name, phone, email, notes, is_deleted, created_by, version)
+          VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, false, \$8, 1)
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            entityId,
+            workspaceId,
+            _normalizeOptionalUuid(data['linked_user_id']),
+            data['name'],
+            data['phone'],
+            data['email'],
+            data['notes'],
+            actorId,
+          ],
+        );
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'ledger_transactions':
+        final res = await session.execute(
+          '''
+          INSERT INTO ledger_transactions (id, workspace_id, type, description, amount_paisa, currency_code, date, payment_method, status, category, related_transaction_id, notes, is_deleted, created_by, version)
+          VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9, \$10, \$11, \$12, false, \$13, 1)
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            entityId,
+            workspaceId,
+            data['type'],
+            data['description'],
+            data['amount_paisa'],
+            data['currency_code'] ?? 'PKR',
+            _parseDate(data['date']) ?? DateTime.now().toUtc(),
+            data['payment_method'],
+            data['status'] ?? 'confirmed',
+            data['category'],
+            _normalizeOptionalUuid(data['related_transaction_id']),
+            data['notes'],
+            actorId,
+          ],
+        );
+
+        if (data['parties'] is List) {
+          for (final p in data['parties'] as List) {
+            if (p is Map) {
+              await session.execute(
+                '''
+                INSERT INTO transaction_parties (transaction_id, person_id, role, amount_paisa, currency_code)
+                VALUES (\$1, \$2, \$3, \$4, \$5)
+                ON CONFLICT (transaction_id, person_id, role) DO UPDATE
+                SET amount_paisa = EXCLUDED.amount_paisa, currency_code = EXCLUDED.currency_code
+                ''',
+                parameters: [
+                  entityId,
+                  p['person_id'],
+                  p['role'],
+                  p['amount_paisa'],
+                  p['currency_code'] ?? 'PKR',
+                ],
+              );
+            }
+          }
+        }
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'shared_expenses':
+        final res = await session.execute(
+          '''
+          INSERT INTO shared_expenses (id, workspace_id, transaction_id, description, total_paisa, currency_code, split_method, date, is_deleted, created_by, version)
+          VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, false, \$9, 1)
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            entityId,
+            workspaceId,
+            _normalizeOptionalUuid(data['transaction_id']),
+            data['description'],
+            data['total_paisa'],
+            data['currency_code'] ?? 'PKR',
+            data['split_method'] ?? 'equal',
+            _parseDate(data['date']) ?? DateTime.now().toUtc(),
+            actorId,
+          ],
+        );
+
+        if (data['participants'] is List) {
+          for (final p in data['participants'] as List) {
+            if (p is Map) {
+              await session.execute(
+                '''
+                INSERT INTO expense_participants (shared_expense_id, person_id, assigned_share_paisa, actual_contribution_paisa, currency_code)
+                VALUES (\$1, \$2, \$3, \$4, \$5)
+                ON CONFLICT (shared_expense_id, person_id) DO UPDATE
+                SET assigned_share_paisa = EXCLUDED.assigned_share_paisa,
+                    actual_contribution_paisa = EXCLUDED.actual_contribution_paisa,
+                    currency_code = EXCLUDED.currency_code
+                ''',
+                parameters: [
+                  entityId,
+                  p['person_id'],
+                  p['assigned_share_paisa'],
+                  p['actual_contribution_paisa'] ?? 0,
+                  p['currency_code'] ?? 'PKR',
+                ],
+              );
+            }
+          }
+        }
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'settlements':
+        final res = await session.execute(
+          '''
+          INSERT INTO settlements (id, workspace_id, from_person_id, to_person_id, amount_paisa, currency_code, is_deleted, created_by, version)
+          VALUES (\$1, \$2, \$3, \$4, \$5, \$6, false, \$7, 1)
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            entityId,
+            workspaceId,
+            data['from_person_id'],
+            data['to_person_id'],
+            data['amount_paisa'],
+            data['currency_code'] ?? 'PKR',
+            actorId,
+          ],
+        );
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'reminders':
+        final res = await session.execute(
+          '''
+          INSERT INTO reminders (id, workspace_id, recipient_name, recipient_phone, amount_paisa, currency_code, reason, scheduled_date, interval_label, reference_id, status, is_deleted, created_by, version)
+          VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9, \$10, \$11, false, \$12, 1)
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            entityId,
+            workspaceId,
+            data['recipient_name'],
+            data['recipient_phone'],
+            data['amount_paisa'],
+            data['currency_code'] ?? 'PKR',
+            data['reason'] ?? '',
+            _parseDate(data['scheduled_date']) ?? DateTime.now().toUtc(),
+            data['interval_label'] ?? 'none',
+            data['reference_id'] ?? entityId,
+            data['status'] ?? 'scheduled',
+            actorId,
+          ],
+        );
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'recurring_bills':
+        final res = await session.execute(
+          '''
+          INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, currency_code, frequency, due_day, next_due_date, notes, is_deleted, created_by, version)
+          VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9, \$10, false, \$11, 1)
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            entityId,
+            workspaceId,
+            data['title'],
+            data['category'],
+            data['total_paisa'],
+            data['currency_code'] ?? 'PKR',
+            data['frequency'] ?? 'monthly',
+            data['due_day'],
+            _parseDate(data['next_due_date']) ?? DateTime.now().toUtc(),
+            data['notes'],
+            actorId,
+          ],
+        );
+
+        if (data['members'] is List) {
+          for (final m in data['members'] as List) {
+            if (m is Map) {
+              await session.execute(
+                '''
+                INSERT INTO recurring_bill_members (bill_id, person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note)
+                VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8)
+                ON CONFLICT (bill_id, person_id) DO UPDATE
+                SET share_paisa = EXCLUDED.share_paisa, is_paid = EXCLUDED.is_paid
+                ''',
+                parameters: [
+                  entityId,
+                  m['person_id'],
+                  m['share_paisa'],
+                  m['currency_code'] ?? 'PKR',
+                  m['is_paid'] ?? false,
+                  _parseDate(m['paid_date']),
+                  m['payment_method'],
+                  m['reference_note'],
+                ],
+              );
+            }
+          }
+        }
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'category_budgets':
+        final res = await session.execute(
+          '''
+          INSERT INTO category_budgets (id, workspace_id, category, month, year, limit_paisa, currency_code, alert_threshold, is_deleted, created_by, version)
+          VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, false, \$9, 1)
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            entityId,
+            workspaceId,
+            data['category'],
+            data['month'],
+            data['year'],
+            data['limit_paisa'],
+            data['currency_code'] ?? 'PKR',
+            data['alert_threshold'] ?? 0.80,
+            actorId,
+          ],
+        );
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      default:
+        throw ArgumentError('Unsupported table for insert: $tableName');
+    }
+  }
+
+  /// Update existing entity in PostgreSQL
+  Future<Map<String, dynamic>> _updateEntityDb({
+    required Session session,
+    required String tableName,
+    required String entityType,
+    required String entityId,
+    required String workspaceId,
+    required Map<String, dynamic> data,
+    required int expectedVersion,
+  }) async {
+    switch (tableName) {
+      case 'persons':
+        final res = await session.execute(
+          '''
+          UPDATE persons
+          SET name = \$1, phone = \$2, email = \$3, notes = \$4, linked_user_id = \$5, is_deleted = \$6, version = \$7
+          WHERE id = \$8 AND workspace_id = \$9
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            data['name'],
+            data['phone'],
+            data['email'],
+            data['notes'],
+            _normalizeOptionalUuid(data['linked_user_id']),
+            data['is_deleted'] ?? false,
+            expectedVersion,
+            entityId,
+            workspaceId,
+          ],
+        );
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'ledger_transactions':
+        final res = await session.execute(
+          '''
+          UPDATE ledger_transactions
+          SET type = \$1, description = \$2, amount_paisa = \$3, currency_code = \$4, date = \$5, payment_method = \$6, status = \$7, category = \$8, related_transaction_id = \$9, notes = \$10, is_deleted = \$11, version = \$12
+          WHERE id = \$13 AND workspace_id = \$14
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            data['type'],
+            data['description'],
+            data['amount_paisa'],
+            data['currency_code'] ?? 'PKR',
+            _parseDate(data['date']) ?? DateTime.now().toUtc(),
+            data['payment_method'],
+            data['status'] ?? 'confirmed',
+            data['category'],
+            _normalizeOptionalUuid(data['related_transaction_id']),
+            data['notes'],
+            data['is_deleted'] ?? false,
+            expectedVersion,
+            entityId,
+            workspaceId,
+          ],
+        );
+
+        if (data['parties'] is List) {
+          await session.execute(
+            'DELETE FROM transaction_parties WHERE transaction_id = \$1',
+            parameters: [entityId],
+          );
+          for (final p in data['parties'] as List) {
+            if (p is Map) {
+              await session.execute(
+                '''
+                INSERT INTO transaction_parties (transaction_id, person_id, role, amount_paisa, currency_code)
+                VALUES (\$1, \$2, \$3, \$4, \$5)
+                ''',
+                parameters: [
+                  entityId,
+                  p['person_id'],
+                  p['role'],
+                  p['amount_paisa'],
+                  p['currency_code'] ?? 'PKR',
+                ],
+              );
+            }
+          }
+        }
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'shared_expenses':
+        final res = await session.execute(
+          '''
+          UPDATE shared_expenses
+          SET transaction_id = \$1, description = \$2, total_paisa = \$3, currency_code = \$4, split_method = \$5, date = \$6, is_deleted = \$7, version = \$8
+          WHERE id = \$9 AND workspace_id = \$10
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            _normalizeOptionalUuid(data['transaction_id']),
+            data['description'],
+            data['total_paisa'],
+            data['currency_code'] ?? 'PKR',
+            data['split_method'] ?? 'equal',
+            _parseDate(data['date']) ?? DateTime.now().toUtc(),
+            data['is_deleted'] ?? false,
+            expectedVersion,
+            entityId,
+            workspaceId,
+          ],
+        );
+
+        if (data['participants'] is List) {
+          await session.execute(
+            'DELETE FROM expense_participants WHERE shared_expense_id = \$1',
+            parameters: [entityId],
+          );
+          for (final p in data['participants'] as List) {
+            if (p is Map) {
+              await session.execute(
+                '''
+                INSERT INTO expense_participants (shared_expense_id, person_id, assigned_share_paisa, actual_contribution_paisa, currency_code)
+                VALUES (\$1, \$2, \$3, \$4, \$5)
+                ''',
+                parameters: [
+                  entityId,
+                  p['person_id'],
+                  p['assigned_share_paisa'],
+                  p['actual_contribution_paisa'] ?? 0,
+                  p['currency_code'] ?? 'PKR',
+                ],
+              );
+            }
+          }
+        }
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'settlements':
+        final res = await session.execute(
+          '''
+          UPDATE settlements
+          SET from_person_id = \$1, to_person_id = \$2, amount_paisa = \$3, currency_code = \$4, is_deleted = \$5, version = \$6
+          WHERE id = \$7 AND workspace_id = \$8
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            data['from_person_id'],
+            data['to_person_id'],
+            data['amount_paisa'],
+            data['currency_code'] ?? 'PKR',
+            data['is_deleted'] ?? false,
+            expectedVersion,
+            entityId,
+            workspaceId,
+          ],
+        );
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'reminders':
+        final res = await session.execute(
+          '''
+          UPDATE reminders
+          SET recipient_name = \$1, recipient_phone = \$2, amount_paisa = \$3, currency_code = \$4, reason = \$5, scheduled_date = \$6, interval_label = \$7, reference_id = \$8, status = \$9, is_deleted = \$10, version = \$11
+          WHERE id = \$12 AND workspace_id = \$13
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            data['recipient_name'],
+            data['recipient_phone'],
+            data['amount_paisa'],
+            data['currency_code'] ?? 'PKR',
+            data['reason'] ?? '',
+            _parseDate(data['scheduled_date']) ?? DateTime.now().toUtc(),
+            data['interval_label'] ?? 'none',
+            data['reference_id'] ?? entityId,
+            data['status'] ?? 'scheduled',
+            data['is_deleted'] ?? false,
+            expectedVersion,
+            entityId,
+            workspaceId,
+          ],
+        );
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'recurring_bills':
+        final res = await session.execute(
+          '''
+          UPDATE recurring_bills
+          SET title = \$1, category = \$2, total_paisa = \$3, currency_code = \$4, frequency = \$5, due_day = \$6, next_due_date = \$7, notes = \$8, is_deleted = \$9, version = \$10
+          WHERE id = \$11 AND workspace_id = \$12
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            data['title'],
+            data['category'],
+            data['total_paisa'],
+            data['currency_code'] ?? 'PKR',
+            data['frequency'] ?? 'monthly',
+            data['due_day'],
+            _parseDate(data['next_due_date']) ?? DateTime.now().toUtc(),
+            data['notes'],
+            data['is_deleted'] ?? false,
+            expectedVersion,
+            entityId,
+            workspaceId,
+          ],
+        );
+
+        if (data['members'] is List) {
+          await session.execute(
+            'DELETE FROM recurring_bill_members WHERE bill_id = \$1',
+            parameters: [entityId],
+          );
+          for (final m in data['members'] as List) {
+            if (m is Map) {
+              await session.execute(
+                '''
+                INSERT INTO recurring_bill_members (bill_id, person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note)
+                VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8)
+                ''',
+                parameters: [
+                  entityId,
+                  m['person_id'],
+                  m['share_paisa'],
+                  m['currency_code'] ?? 'PKR',
+                  m['is_paid'] ?? false,
+                  _parseDate(m['paid_date']),
+                  m['payment_method'],
+                  m['reference_note'],
+                ],
+              );
+            }
+          }
+        }
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      case 'category_budgets':
+        final res = await session.execute(
+          '''
+          UPDATE category_budgets
+          SET category = \$1, month = \$2, year = \$3, limit_paisa = \$4, currency_code = \$5, alert_threshold = \$6, is_deleted = \$7, version = \$8
+          WHERE id = \$9 AND workspace_id = \$10
+          RETURNING version, server_version
+          ''',
+          parameters: [
+            data['category'],
+            data['month'],
+            data['year'],
+            data['limit_paisa'],
+            data['currency_code'] ?? 'PKR',
+            data['alert_threshold'] ?? 0.80,
+            data['is_deleted'] ?? false,
+            expectedVersion,
+            entityId,
+            workspaceId,
+          ],
+        );
+        return {
+          'version': res.first[0] as int,
+          'server_version': res.first[1] as int,
+        };
+
+      default:
+        throw ArgumentError('Unsupported table for update: $tableName');
+    }
+  }
+
+  /// Record immutable audit log entry in PostgreSQL
+  Future<void> _recordAuditLogDb({
+    required Session session,
+    required String workspaceId,
+    required String entityType,
+    required String entityId,
+    required String action,
+    required String actorId,
+    Map<String, dynamic>? changes,
+    required Map<String, dynamic> snapshot,
+    required int serverVersion,
+  }) async {
+    // Audit log table requires valid actor UUID referencing users(id)
+    if (!Validator.isValidUuid(actorId)) return;
+
+    await session.execute(
+      '''
+      INSERT INTO audit_log (entity_type, entity_id, workspace_id, action, actor_id, changes, snapshot, server_version)
+      VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8)
+      ''',
+      parameters: [
+        entityType,
+        entityId,
+        workspaceId,
+        action,
+        actorId,
+        changes != null ? jsonEncode(changes) : null,
+        jsonEncode(snapshot),
+        serverVersion,
+      ],
+    );
+  }
+
+  DateTime? _parseDate(dynamic val) {
+    if (val == null) return null;
+    if (val is DateTime) return val;
+    return DateTime.tryParse(val.toString());
+  }
+
+  String? _normalizeOptionalUuid(dynamic val) {
+    if (val == null) return null;
+    final s = val.toString().trim();
+    if (s.isEmpty) return null;
+    return Validator.isValidUuid(s) ? s : null;
+  }
+
+  String _pluralKey(String entityType) {
+    switch (entityType) {
+      case 'person':
+      case 'persons':
+        return 'persons';
+      case 'transaction':
+      case 'transactions':
+        return 'transactions';
+      case 'shared_expense':
+      case 'shared_expenses':
+        return 'shared_expenses';
+      case 'settlement':
+      case 'settlements':
+        return 'settlements';
+      case 'reminder':
+      case 'reminders':
+        return 'reminders';
+      case 'recurring_bill':
+      case 'recurring_bills':
+        return 'recurring_bills';
+      case 'budget':
+      case 'category_budget':
+      case 'category_budgets':
+        return 'category_budgets';
+      default:
+        return entityType.endsWith('s') ? entityType : '${entityType}s';
+    }
   }
 
   void _notifyChange(
@@ -408,18 +1769,27 @@ class SyncService {
   String _tableNameFor(String entityType) {
     switch (entityType) {
       case 'person':
+      case 'persons':
         return 'persons';
       case 'transaction':
+      case 'transactions':
+      case 'ledger_transactions':
         return 'ledger_transactions';
       case 'shared_expense':
+      case 'shared_expenses':
         return 'shared_expenses';
       case 'settlement':
+      case 'settlements':
         return 'settlements';
       case 'reminder':
+      case 'reminders':
         return 'reminders';
       case 'recurring_bill':
+      case 'recurring_bills':
         return 'recurring_bills';
       case 'budget':
+      case 'category_budget':
+      case 'category_budgets':
         return 'category_budgets';
       default:
         return 'ledger_transactions';
