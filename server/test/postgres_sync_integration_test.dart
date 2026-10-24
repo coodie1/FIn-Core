@@ -803,7 +803,52 @@ void main() {
           'SELECT sum(assigned_share_paisa) FROM expense_participants WHERE shared_expense_id = \$1',
           parameters: [expenseId],
         );
-        final sumShares = pRes.first[0] as int;
+        final rawSum = pRes.first[0];
+        if (rawSum == null) {
+          throw StateError(
+            'Expected non-null aggregate sum from PostgreSQL, got null',
+          );
+        }
+        final int sumShares;
+        if (rawSum is int) {
+          sumShares = rawSum;
+        } else if (rawSum is BigInt) {
+          if (!rawSum.isValidInt) {
+            throw RangeError(
+              'BigInt aggregate sum exceeds 64-bit integer range: $rawSum',
+            );
+          }
+          sumShares = rawSum.toInt();
+        } else if (rawSum is String) {
+          final trimmed = rawSum.trim();
+          if (trimmed.contains('.')) {
+            final parts = trimmed.split('.');
+            if (parts.length != 2 ||
+                !RegExp(r'^-?\d+$').hasMatch(parts[0]) ||
+                !RegExp(r'^\d+$').hasMatch(parts[1])) {
+              throw FormatException(
+                'Invalid numeric string from PostgreSQL: $rawSum',
+              );
+            }
+            if (RegExp(r'[1-9]').hasMatch(parts[1])) {
+              throw StateError(
+                'Non-integral numeric string with fractional paisa from PostgreSQL: $rawSum',
+              );
+            }
+            sumShares = int.parse(parts[0]);
+          } else {
+            if (!RegExp(r'^-?\d+$').hasMatch(trimmed)) {
+              throw FormatException(
+                'Non-integral numeric string from PostgreSQL: $rawSum',
+              );
+            }
+            sumShares = int.parse(trimmed);
+          }
+        } else {
+          throw StateError(
+            'Unexpected sum type from PostgreSQL: ${rawSum.runtimeType} ($rawSum)',
+          );
+        }
         expect(
           sumShares,
           equals(totalPaisa),
@@ -1565,7 +1610,7 @@ void main() {
                     },
                     {
                       'person_id': person2Id,
-                      'role': 'payee',
+                      'role': 'recipient',
                       'amount_paisa': 12000,
                       'currency_code': 'PKR',
                     },
@@ -1582,6 +1627,8 @@ void main() {
       );
       expect(pushRes.statusCode, equals(200));
       final pushData = jsonDecode(await pushRes.readAsString());
+      expect(pushData['conflicts'], isEmpty);
+      expect(pushData['accepted'], isNotEmpty);
       final allocatedVer = pushData['accepted'].first['server_version'] as int;
 
       // Verify parent and children exist in PostgreSQL with matching server_version
@@ -1590,6 +1637,7 @@ void main() {
           'SELECT server_version, amount_paisa FROM ledger_transactions WHERE id = \$1',
           parameters: [txnWithPartiesId],
         );
+        expect(tRes.isNotEmpty, isTrue);
         expect(tRes.first[0], equals(allocatedVer));
         expect(tRes.first[1], equals(12000));
 
@@ -1598,6 +1646,12 @@ void main() {
           parameters: [txnWithPartiesId],
         );
         expect(pRes.length, equals(2));
+        expect(pRes[0][0], equals(person1Id));
+        expect(pRes[0][1], equals('payer'));
+        expect(pRes[0][2], equals(12000));
+        expect(pRes[1][0], equals(person2Id));
+        expect(pRes[1][1], equals('recipient'));
+        expect(pRes[1][2], equals(12000));
       });
     });
 

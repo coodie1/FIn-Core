@@ -1191,7 +1191,7 @@ class SyncService {
 
         if (data['parties'] is List) {
           for (final p in data['parties'] as List) {
-            if (p is Map<String, dynamic>) {
+            if (p is Map) {
               await session.execute(
                 '''
                 INSERT INTO transaction_parties (transaction_id, person_id, role, amount_paisa, currency_code)
@@ -1237,7 +1237,7 @@ class SyncService {
 
         if (data['participants'] is List) {
           for (final p in data['participants'] as List) {
-            if (p is Map<String, dynamic>) {
+            if (p is Map) {
               await session.execute(
                 '''
                 INSERT INTO expense_participants (shared_expense_id, person_id, assigned_share_paisa, actual_contribution_paisa, currency_code)
@@ -1336,7 +1336,7 @@ class SyncService {
 
         if (data['members'] is List) {
           for (final m in data['members'] as List) {
-            if (m is Map<String, dynamic>) {
+            if (m is Map) {
               await session.execute(
                 '''
                 INSERT INTO recurring_bill_members (bill_id, person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note)
@@ -1460,7 +1460,7 @@ class SyncService {
             parameters: [entityId],
           );
           for (final p in data['parties'] as List) {
-            if (p is Map<String, dynamic>) {
+            if (p is Map) {
               await session.execute(
                 '''
                 INSERT INTO transaction_parties (transaction_id, person_id, role, amount_paisa, currency_code)
@@ -1510,7 +1510,7 @@ class SyncService {
             parameters: [entityId],
           );
           for (final p in data['participants'] as List) {
-            if (p is Map<String, dynamic>) {
+            if (p is Map) {
               await session.execute(
                 '''
                 INSERT INTO expense_participants (shared_expense_id, person_id, assigned_share_paisa, actual_contribution_paisa, currency_code)
@@ -1615,7 +1615,7 @@ class SyncService {
             parameters: [entityId],
           );
           for (final m in data['members'] as List) {
-            if (m is Map<String, dynamic>) {
+            if (m is Map) {
               await session.execute(
                 '''
                 INSERT INTO recurring_bill_members (bill_id, person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note)
