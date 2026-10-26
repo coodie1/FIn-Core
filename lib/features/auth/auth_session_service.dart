@@ -21,7 +21,9 @@ class UserProfile {
 
     return UserProfile(
       id: json['id']?.toString() ?? '',
-      displayName: json['display_name']?.toString() ?? json['name']?.toString() ?? 'User',
+      displayName: json['display_name']?.toString() ??
+          json['name']?.toString() ??
+          'User',
       email: json['email']?.toString() ?? '',
       workspaces: workspaces,
     );
@@ -45,13 +47,18 @@ class AuthSessionService extends ChangeNotifier {
   bool get isAuthenticated => _accessToken != null && _currentUser != null;
   bool get isLoading => _isLoading;
 
-  /// Fast mock login for offline or demo use
+  /// Fast mock login for offline or demo use (strictly disabled in release builds)
   void loginMock({
     String name = 'Umair Khan',
     String email = 'umair@udharbook.app',
     String role = 'owner',
     String workspaceId = 'default-workspace',
   }) {
+    if (kReleaseMode) {
+      throw UnsupportedError(
+        'Mock authentication is strictly disabled in release builds.',
+      );
+    }
     _currentUser = UserProfile(
       id: 'mock-user-1',
       displayName: name,
@@ -63,50 +70,63 @@ class AuthSessionService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Authenticate with backend API
-  Future<bool> loginWithIdToken(String idToken, {String? deviceId}) async {
+  /// Authenticate with backend API using Firebase ID token.
+  /// Fails closed on network error, timeout, non-200 status, or malformed response.
+  Future<bool> loginWithIdToken(
+    String idToken, {
+    String? deviceId,
+    http.Client? client,
+  }) async {
     _isLoading = true;
     notifyListeners();
 
+    final httpClient = client ?? http.Client();
     try {
-      final res = await http.post(
-        Uri.parse('$apiBaseUrl/api/v1/auth/login'),
-        headers: {'content-type': 'application/json'},
-        body: jsonEncode({
-          'idToken': idToken,
-          if (deviceId != null) 'deviceId': deviceId,
-        }),
-      ).timeout(const Duration(seconds: 5));
+      final res = await httpClient
+          .post(
+            Uri.parse('$apiBaseUrl/api/v1/auth/login'),
+            headers: {'content-type': 'application/json'},
+            body: jsonEncode({
+              'idToken': idToken,
+              if (deviceId != null) 'deviceId': deviceId,
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
 
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
-        _accessToken = data['access_token'] as String?;
-        _refreshToken = data['refresh_token'] as String?;
-        final userJson = data['user'] as Map<String, dynamic>?;
-        if (userJson != null) {
-          _currentUser = UserProfile.fromJson(userJson);
-        }
-        _isLoading = false;
-        notifyListeners();
-        return true;
-      }
-    } catch (_) {
-      // Fallback to offline mock session on connection timeout
-      String name = 'Umair Khan';
-      String email = 'umair@udharbook.app';
-      final parts = idToken.split(':');
-      if (parts.length >= 3) {
-        email = parts[1];
-        name = parts[2];
-      }
-      loginMock(name: name, email: email);
-      _isLoading = false;
-      return true;
-    }
+        final dynamic data = jsonDecode(res.body);
+        if (data is Map<String, dynamic>) {
+          final accessToken = data['access_token'] as String?;
+          final refreshToken = data['refresh_token'] as String?;
+          final userJson = data['user'] as Map<String, dynamic>?;
 
-    _isLoading = false;
-    notifyListeners();
-    return false;
+          if (accessToken != null &&
+              accessToken.isNotEmpty &&
+              userJson != null) {
+            _accessToken = accessToken;
+            _refreshToken = refreshToken;
+            _currentUser = UserProfile.fromJson(userJson);
+            _isLoading = false;
+            notifyListeners();
+            return true;
+          }
+        }
+      }
+
+      // Rejected credentials, non-200 HTTP status, or malformed response payload: fail closed
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    } catch (_) {
+      // Network failure, socket error, timeout, or format exception: fail closed
+      _isLoading = false;
+      notifyListeners();
+      return false;
+    } finally {
+      if (client == null) {
+        httpClient.close();
+      }
+    }
   }
 
   void logout() {
