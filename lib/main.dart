@@ -21,17 +21,32 @@ Future<void> main() async {
 
   // Platform-backed AES-256 encryption for local Hive storage
   final encryptionService = HiveEncryptionService();
-  final cipher = await encryptionService.getCipher();
+  final HiveAesCipher cipher;
+  try {
+    cipher = await encryptionService.getCipher();
+  } on SecureStorageException catch (e) {
+    runApp(StorageErrorApp(errorMessage: e.message));
+    return;
+  }
 
-  final peopleBox = await Hive.openBox<String>('people_v1', encryptionCipher: cipher);
-  final transactionsBox = await Hive.openBox<String>('transactions_v1', encryptionCipher: cipher);
-  final workspacesBox = await Hive.openBox<String>('workspaces_v1', encryptionCipher: cipher);
-  final expensesBox = await Hive.openBox<String>('shared_expenses_v1', encryptionCipher: cipher);
-  final settlementBox = await Hive.openBox<String>('settlements_v1', encryptionCipher: cipher);
-  final remindersBox = await Hive.openBox<String>('reminders_v1', encryptionCipher: cipher);
-  final recurringBillsBox = await Hive.openBox<String>('recurring_bills_v1', encryptionCipher: cipher);
-  final budgetsBox = await Hive.openBox<String>('budgets_v1', encryptionCipher: cipher);
-  final syncQueueBox = await Hive.openBox<String>('sync_queue_v1', encryptionCipher: cipher);
+  final peopleBox =
+      await Hive.openBox<String>('people_v1', encryptionCipher: cipher);
+  final transactionsBox =
+      await Hive.openBox<String>('transactions_v1', encryptionCipher: cipher);
+  final workspacesBox =
+      await Hive.openBox<String>('workspaces_v1', encryptionCipher: cipher);
+  final expensesBox = await Hive.openBox<String>('shared_expenses_v1',
+      encryptionCipher: cipher);
+  final settlementBox =
+      await Hive.openBox<String>('settlements_v1', encryptionCipher: cipher);
+  final remindersBox =
+      await Hive.openBox<String>('reminders_v1', encryptionCipher: cipher);
+  final recurringBillsBox = await Hive.openBox<String>('recurring_bills_v1',
+      encryptionCipher: cipher);
+  final budgetsBox =
+      await Hive.openBox<String>('budgets_v1', encryptionCipher: cipher);
+  final syncQueueBox =
+      await Hive.openBox<String>('sync_queue_v1', encryptionCipher: cipher);
 
   final hivePeople = HivePersonRepository(peopleBox);
   final hiveTransactions = HiveTransactionRepository(transactionsBox);
@@ -187,4 +202,70 @@ Future<void> main() async {
       ),
     ),
   );
+}
+
+/// Controlled startup fallback screen when secure storage or encryption initialization fails.
+class StorageErrorApp extends StatelessWidget {
+  final String errorMessage;
+
+  const StorageErrorApp({super.key, required this.errorMessage});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'Udhar Book - Storage Error',
+      theme: AppTheme.light,
+      home: Scaffold(
+        backgroundColor: const Color(0xFF071B16),
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(28.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 72,
+                    height: 72,
+                    decoration: BoxDecoration(
+                      color: Colors.redAccent.withValues(alpha: 0.15),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                          color: Colors.redAccent.withValues(alpha: 0.3)),
+                    ),
+                    child: const Icon(
+                      Icons.shield_outlined,
+                      color: Colors.redAccent,
+                      size: 38,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  const Text(
+                    'Secure Storage Unavailable',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'UdharBook cannot securely access the device Keystore to decrypt your financial records. To protect your data against corruption or loss, startup has been safely halted.\n\nPlease verify that your device lock screen / KeyStore is unlocked and restart the application.',
+                    style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 13,
+                      height: 1.5,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

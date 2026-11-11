@@ -2,6 +2,19 @@ import 'dart:convert';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:hive/hive.dart';
 
+/// Typed exception thrown when secure storage read, write, or verification fails.
+class SecureStorageException implements Exception {
+  final String message;
+  final Object? cause;
+
+  const SecureStorageException(this.message, [this.cause]);
+
+  @override
+  String toString() => cause != null
+      ? 'SecureStorageException: $message (cause: $cause)'
+      : 'SecureStorageException: $message';
+}
+
 /// Abstract contract for secure key persistence.
 abstract class SecureKeyStore {
   Future<String?> read(String key);
@@ -19,7 +32,8 @@ class PlatformSecureKeyStore implements SecureKeyStore {
   Future<String?> read(String key) => _storage.read(key: key);
 
   @override
-  Future<void> write(String key, String value) => _storage.write(key: key, value: value);
+  Future<void> write(String key, String value) =>
+      _storage.write(key: key, value: value);
 }
 
 /// In-memory implementation for test suites and headless environments.
@@ -55,31 +69,84 @@ class HiveEncryptionService {
   })  : _keyStore = keyStore ?? const PlatformSecureKeyStore(),
         _cachedKey = preconfiguredKey;
 
+  /// Cached 256-bit key in memory. Exposed for testing fail-closed invariants.
+  List<int>? get cachedKey => _cachedKey;
+
   /// Retrieves or generates a 256-bit AES encryption key backed by platform secure storage.
+  ///
+  /// Enforces fail-closed semantics:
+  /// - Throws [SecureStorageException] if secure storage read or write fails.
+  /// - Never falls back to an ephemeral in-memory key on persistence failure.
+  /// - Never generates a replacement key when an existing key cannot be read due to error.
+  /// - Performs read-back verification on newly persisted keys before caching or returning.
   Future<List<int>> getOrCreateEncryptionKey() async {
     if (_cachedKey != null) {
       return _cachedKey!;
     }
 
+    String? existingKeyBase64;
     try {
-      final existingKeyBase64 = await _keyStore.read(keyAlias);
-      if (existingKeyBase64 != null && existingKeyBase64.isNotEmpty) {
+      existingKeyBase64 = await _keyStore.read(keyAlias);
+    } catch (e) {
+      _cachedKey = null;
+      throw SecureStorageException(
+        'Failed to read encryption key from secure storage. Halting to prevent data loss or key overwrite.',
+        e,
+      );
+    }
+
+    if (existingKeyBase64 != null && existingKeyBase64.isNotEmpty) {
+      try {
         final keyBytes = base64Decode(existingKeyBase64);
         if (keyBytes.length == 32) {
           _cachedKey = keyBytes;
           return keyBytes;
+        } else {
+          _cachedKey = null;
+          throw SecureStorageException(
+            'Persisted encryption key has invalid length: expected 32 bytes, got ${keyBytes.length}.',
+          );
         }
+      } on FormatException catch (e) {
+        _cachedKey = null;
+        throw SecureStorageException(
+          'Persisted encryption key is corrupted or not valid base64.',
+          e,
+        );
       }
-    } catch (_) {
-      // In unsupported environments or headless tests, fall through to generation
     }
 
-    // Generate fresh 32-byte cryptographic key (256-bit AES)
+    // Key is genuinely absent; generate a fresh 32-byte cryptographic key (256-bit AES)
     final newKey = Hive.generateSecureKey();
+    final encodedNewKey = base64Encode(newKey);
+
     try {
-      await _keyStore.write(keyAlias, base64Encode(newKey));
-    } catch (_) {
-      // Retain generated key in memory if secure storage write fails
+      await _keyStore.write(keyAlias, encodedNewKey);
+    } catch (e) {
+      _cachedKey = null;
+      throw SecureStorageException(
+        'Failed to persist newly generated encryption key to secure storage. Halting to avoid ephemeral key usage.',
+        e,
+      );
+    }
+
+    // Read-back verification to guarantee durability before caching
+    String? verifiedKeyBase64;
+    try {
+      verifiedKeyBase64 = await _keyStore.read(keyAlias);
+    } catch (e) {
+      _cachedKey = null;
+      throw SecureStorageException(
+        'Failed to read back newly persisted encryption key for verification.',
+        e,
+      );
+    }
+
+    if (verifiedKeyBase64 != encodedNewKey) {
+      _cachedKey = null;
+      throw const SecureStorageException(
+        'Read-back verification mismatch: persisted key does not match generated key.',
+      );
     }
 
     _cachedKey = newKey;
