@@ -10,6 +10,7 @@ import '../rbac/roles.dart';
 import '../sync/sync_models.dart';
 import '../sync/sync_service.dart';
 import '../sync/sync_websocket_handler.dart';
+import '../validation/validator.dart';
 
 class SyncRoutes {
   final SyncService syncService;
@@ -54,11 +55,16 @@ class SyncRoutes {
       final query = request.url.queryParameters;
       final sinceVersion = int.tryParse(query['since_version'] ?? '0') ?? 0;
       final limit = int.tryParse(query['limit'] ?? '200') ?? 200;
+      final afterId = query['after_id'];
+      if (afterId != null && !Validator.isValidUuid(afterId)) {
+        return ApiError.badRequest('after_id must be a valid UUID');
+      }
 
       try {
         final pullResponse = await syncService.pull(
           workspaceId: id,
           sinceVersion: sinceVersion,
+          afterId: afterId,
           limit: limit,
           userId: auth.userId,
         );
