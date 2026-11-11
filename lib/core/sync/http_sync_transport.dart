@@ -29,22 +29,27 @@ class HttpSyncTransport implements ISyncTransport {
   Future<Map<String, dynamic>> pull({
     required String workspaceId,
     required int sinceVersion,
+    String? afterId,
     int limit = 200,
   }) async {
-    final uri = Uri.parse(
-      '$baseUrl/api/v1/workspaces/$workspaceId/sync/pull?since_version=$sinceVersion&limit=$limit',
-    );
+    var url =
+        '$baseUrl/api/v1/workspaces/$workspaceId/sync/pull?since_version=$sinceVersion&limit=$limit';
+    if (afterId != null && afterId.isNotEmpty) {
+      url += '&after_id=$afterId';
+    }
+    final uri = Uri.parse(url);
 
     try {
       final res = await http.get(uri, headers: _buildHeaders()).timeout(
-        const Duration(seconds: 8),
-      );
+            const Duration(seconds: 8),
+          );
 
       if (res.statusCode == 200) {
         final decoded = jsonDecode(res.body);
         return (decoded as Map).cast<String, dynamic>();
       } else {
-        throw StateError('Pull failed with status ${res.statusCode}: ${res.body}');
+        throw StateError(
+            'Pull failed with status ${res.statusCode}: ${res.body}');
       }
     } catch (e) {
       throw StateError('Network error during sync pull: $e');
@@ -71,7 +76,8 @@ class HttpSyncTransport implements ISyncTransport {
         final decoded = jsonDecode(res.body);
         return (decoded as Map).cast<String, dynamic>();
       } else {
-        throw StateError('Push failed with status ${res.statusCode}: ${res.body}');
+        throw StateError(
+            'Push failed with status ${res.statusCode}: ${res.body}');
       }
     } catch (e) {
       throw StateError('Network error during sync push: $e');

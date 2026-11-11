@@ -17,25 +17,29 @@ class SyncChange {
 
   factory SyncChange.fromJson(Map<String, dynamic> json) {
     return SyncChange(
-      entityType: json['entity_type'] as String? ?? json['entityType'] as String? ?? '',
-      entityId: json['entity_id'] as String? ?? json['entityId'] as String? ?? '',
+      entityType:
+          json['entity_type'] as String? ?? json['entityType'] as String? ?? '',
+      entityId:
+          json['entity_id'] as String? ?? json['entityId'] as String? ?? '',
       action: json['action'] as String? ?? 'upsert',
-      clientVersion: json['client_version'] as int? ?? json['clientVersion'] as int? ?? 1,
+      clientVersion:
+          json['client_version'] as int? ?? json['clientVersion'] as int? ?? 1,
       data: (json['data'] as Map<String, dynamic>?) ?? {},
       clientTimestamp: json['client_timestamp'] != null
-          ? DateTime.tryParse(json['client_timestamp'].toString()) ?? DateTime.now()
+          ? DateTime.tryParse(json['client_timestamp'].toString()) ??
+                DateTime.now()
           : DateTime.now(),
     );
   }
 
   Map<String, dynamic> toJson() => {
-        'entity_type': entityType,
-        'entity_id': entityId,
-        'action': action,
-        'client_version': clientVersion,
-        'data': data,
-        'client_timestamp': clientTimestamp.toIso8601String(),
-      };
+    'entity_type': entityType,
+    'entity_id': entityId,
+    'action': action,
+    'client_version': clientVersion,
+    'data': data,
+    'client_timestamp': clientTimestamp.toIso8601String(),
+  };
 }
 
 class SyncAccepted {
@@ -52,11 +56,11 @@ class SyncAccepted {
   });
 
   Map<String, dynamic> toJson() => {
-        'entity_id': entityId,
-        'entity_type': entityType,
-        'new_version': newVersion,
-        'server_version': serverVersion,
-      };
+    'entity_id': entityId,
+    'entity_type': entityType,
+    'new_version': newVersion,
+    'server_version': serverVersion,
+  };
 }
 
 class SyncConflict {
@@ -77,44 +81,50 @@ class SyncConflict {
   });
 
   Map<String, dynamic> toJson() => {
-        'entity_id': entityId,
-        'entity_type': entityType,
-        'resolution': resolution,
-        'server_state': serverState,
-        if (conflictFields != null) 'conflict_fields': conflictFields,
-        'server_version': serverVersion,
-      };
+    'entity_id': entityId,
+    'entity_type': entityType,
+    'resolution': resolution,
+    'server_state': serverState,
+    if (conflictFields != null) 'conflict_fields': conflictFields,
+    'server_version': serverVersion,
+  };
 }
 
 class SyncPushResponse {
   final List<SyncAccepted> accepted;
   final List<SyncConflict> conflicts;
+  final List<String> rolledBack;
 
   SyncPushResponse({
     required this.accepted,
     required this.conflicts,
+    this.rolledBack = const [],
   });
 
   Map<String, dynamic> toJson() => {
-        'accepted': accepted.map((a) => a.toJson()).toList(),
-        'conflicts': conflicts.map((c) => c.toJson()).toList(),
-      };
+    'accepted': accepted.map((a) => a.toJson()).toList(),
+    'conflicts': conflicts.map((c) => c.toJson()).toList(),
+    'rolled_back': rolledBack,
+  };
 }
 
 class SyncPullResponse {
   final Map<String, List<Map<String, dynamic>>> entities;
   final int maxVersion;
   final bool hasMore;
+  final String? nextCursorId;
 
   SyncPullResponse({
     required this.entities,
     required this.maxVersion,
     required this.hasMore,
+    this.nextCursorId,
   });
 
   Map<String, dynamic> toJson() => {
-        'entities': entities,
-        'max_version': maxVersion,
-        'has_more': hasMore,
-      };
+    'entities': entities,
+    'max_version': maxVersion,
+    'has_more': hasMore,
+    'next_cursor_id': nextCursorId,
+  };
 }

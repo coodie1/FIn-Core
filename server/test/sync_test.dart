@@ -131,12 +131,13 @@ void main() {
   });
 
   group('Sync Endpoints (Pull & Push)', () {
+    late ServerApp app;
     late Handler handler;
     late String accessToken;
     final workspaceId = uuid.v4();
 
     setUp(() async {
-      final app = ServerApp.create();
+      app = ServerApp.create();
       handler = app.handler;
 
       final tokenPair = app.jwtService.generateTokenPair(
@@ -331,66 +332,78 @@ void main() {
       );
     });
 
-    test(
-      'Multi-entity push isolates valid mutations from invalid entities',
-      () async {
-        final validId = uuid.v4();
-        final invalidId = 'not-a-uuid';
+    test('Multi-entity push rolls back atomically when any mutation is invalid (SEC-04)', () async {
+      final validId = uuid.v4();
+      final invalidId = 'not-a-uuid';
 
-        final pushReq = Request(
-          'POST',
-          Uri.parse(
-            'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
-          ),
-          body: jsonEncode({
-            'changes': [
-              {
-                'entity_type': 'transaction',
-                'entity_id': validId,
-                'action': 'upsert',
-                'client_version': 1,
-                'data': {
-                  'id': validId,
-                  'workspace_id': workspaceId,
-                  'type': 'expense',
-                  'description': 'Valid Item in Batch',
-                  'amount_paisa': 33000,
-                  'date': '2026-10-19T10:00:00Z',
-                },
+      final pushReq = Request(
+        'POST',
+        Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+        body: jsonEncode({
+          'changes': [
+            {
+              'entity_type': 'transaction',
+              'entity_id': validId,
+              'action': 'upsert',
+              'client_version': 1,
+              'data': {
+                'id': validId,
+                'workspace_id': workspaceId,
+                'type': 'expense',
+                'description': 'Valid Item in Batch',
+                'amount_paisa': 33000,
+                'date': '2026-10-19T10:00:00Z',
               },
-              {
-                'entity_type': 'transaction',
-                'entity_id': invalidId,
-                'action': 'upsert',
-                'client_version': 1,
-                'data': {
-                  'id': invalidId,
-                  'workspace_id': workspaceId,
-                  'type': 'expense',
-                  'description': 'Malformed UUID in Batch',
-                  'amount_paisa': 10000,
-                  'date': '2026-10-19T10:00:00Z',
-                },
+            },
+            {
+              'entity_type': 'transaction',
+              'entity_id': invalidId,
+              'action': 'upsert',
+              'client_version': 1,
+              'data': {
+                'id': invalidId,
+                'workspace_id': workspaceId,
+                'type': 'expense',
+                'description': 'Malformed UUID in Batch',
+                'amount_paisa': 10000,
+                'date': '2026-10-19T10:00:00Z',
               },
-            ],
-          }),
-          headers: {
-            'Authorization': 'Bearer $accessToken',
-            'content-type': 'application/json',
-          },
-        );
+            },
+          ],
+        }),
+        headers: {
+          'Authorization': 'Bearer $accessToken',
+          'content-type': 'application/json',
+        },
+      );
 
-        final res = await handler(pushReq);
-        expect(res.statusCode, equals(200));
+      final res = await handler(pushReq);
+      expect(res.statusCode, equals(200));
 
-        final data = jsonDecode(await res.readAsString());
-        expect(data['accepted'].length, equals(1));
-        expect(data['accepted'].first['entity_id'], equals(validId));
-        expect(data['conflicts'].length, equals(1));
-        expect(data['conflicts'].first['entity_id'], equals(invalidId));
-        expect(data['conflicts'].first['resolution'], equals('rejected'));
-      },
-    );
+      final data = jsonDecode(await res.readAsString());
+      // Under SEC-04 atomic batch semantics: zero partial commits
+      expect(data['accepted'], isEmpty);
+      expect(data['conflicts'].length, equals(1));
+      expect(data['conflicts'].first['entity_id'], equals(invalidId));
+      expect(data['conflicts'].first['resolution'], equals('rejected'));
+      // Valid mutation is reported in rolled_back so the client retains it in queue
+      expect(data['rolled_back'], equals([validId]));
+
+      // Verify validId was NOT committed or saved
+      final pullReq = Request(
+        'GET',
+        Uri.parse(
+          'http://localhost/api/v1/workspaces/$workspaceId/sync/pull?since_version=0',
+        ),
+        headers: {'Authorization': 'Bearer $accessToken'},
+      );
+      final pullRes = await handler(pullReq);
+      final pullData = jsonDecode(await pullRes.readAsString());
+      final txns = (pullData['entities']['transactions'] as List)
+          .where((t) => t['id'] == validId)
+          .toList();
+      expect(txns, isEmpty);
+    });
 
     test('Push soft-delete persists tombstone and pull returns deleted state', () async {
       final txnId = uuid.v4();
@@ -583,6 +596,163 @@ void main() {
       // Verify all 4 items were retrieved without skips or omissions
       expect(collectedPersons, containsAll([person1Id, person2Id]));
       expect(collectedTxns, containsAll([txn1Id, txn2Id]));
+    });
+
+    test('Pull pagination with records sharing server_version retrieves all records across pages without omission (SEC-03)', () async {
+      final tieWsId = uuid.v4();
+      final syncSvc = app.syncService;
+
+      // Generate 5 sorted UUIDs
+      final ids = List.generate(5, (i) => uuid.v4())..sort();
+
+      // Push all 5 entities into in-memory storage
+      for (final id in ids) {
+        final res = await syncSvc.push(
+          workspaceId: tieWsId,
+          actorId: 'test-user',
+          changes: [
+            SyncChange(
+              entityType: 'transaction',
+              entityId: id,
+              action: 'upsert',
+              clientVersion: 1,
+              data: {
+                'id': id,
+                'workspace_id': tieWsId,
+                'type': 'expense',
+                'description': 'Tie item $id',
+                'amount_paisa': 1000,
+                'date': '2026-10-26T10:00:00Z',
+              },
+              clientTimestamp: DateTime.now(),
+            ),
+          ],
+        );
+        expect(res.accepted.length, equals(1));
+      }
+
+      // Simulate a tie group by artificially assigning identical server_version = 1
+      for (final id in ids) {
+        final key = 'transaction:$id';
+        syncSvc.inMemoryEntities[key]!['server_version'] = 1;
+      }
+
+      // Paginate through the tie group with limit = 2 (< 5)
+      final collectedIds = <String>[];
+      int sinceVersion = 0;
+      String? afterId;
+      bool hasMore = true;
+      int pageCount = 0;
+
+      while (hasMore && pageCount < 10) {
+        pageCount++;
+        final pullRes = await syncSvc.pull(
+          workspaceId: tieWsId,
+          sinceVersion: sinceVersion,
+          afterId: afterId,
+          limit: 2,
+        );
+
+        final txList = pullRes.entities['transactions'] ?? [];
+        for (final tx in txList) {
+          collectedIds.add(tx['id'] as String);
+        }
+
+        hasMore = pullRes.hasMore;
+        sinceVersion = pullRes.maxVersion;
+        afterId = pullRes.nextCursorId;
+      }
+
+      // Verify:
+      // 1. All 5 records were retrieved without omission
+      expect(collectedIds.length, equals(5));
+      expect(collectedIds, equals(ids));
+      // 2. Exactly 3 pages were consumed (2 + 2 + 1)
+      expect(pageCount, equals(3));
+      // 3. No duplicates
+      expect(collectedIds.toSet().length, equals(5));
+    });
+
+    test('Multi-entity push atomic rollback on malformed entity leaves zero in-memory changes (SEC-04)', () async {
+      final rollbackWsId = uuid.v4();
+      final syncSvc = app.syncService;
+      final validId1 = uuid.v4();
+      final validId2 = uuid.v4();
+      final invalidId = 'not-a-valid-uuid-v4';
+
+      final res = await syncSvc.push(
+        workspaceId: rollbackWsId,
+        actorId: 'test-user',
+        changes: [
+          SyncChange(
+            entityType: 'transaction',
+            entityId: validId1,
+            action: 'upsert',
+            clientVersion: 1,
+            data: {
+              'id': validId1,
+              'workspace_id': rollbackWsId,
+              'type': 'expense',
+              'description': 'Valid Item 1',
+              'amount_paisa': 5000,
+              'date': '2026-10-26T10:00:00Z',
+            },
+            clientTimestamp: DateTime.now(),
+          ),
+          SyncChange(
+            entityType: 'transaction',
+            entityId: invalidId,
+            action: 'upsert',
+            clientVersion: 1,
+            data: {
+              'id': invalidId,
+              'workspace_id': rollbackWsId,
+              'type': 'expense',
+              'description': 'Invalid Item',
+              'amount_paisa': 1000,
+              'date': '2026-10-26T10:00:00Z',
+            },
+            clientTimestamp: DateTime.now(),
+          ),
+          SyncChange(
+            entityType: 'transaction',
+            entityId: validId2,
+            action: 'upsert',
+            clientVersion: 1,
+            data: {
+              'id': validId2,
+              'workspace_id': rollbackWsId,
+              'type': 'expense',
+              'description': 'Valid Item 2',
+              'amount_paisa': 7500,
+              'date': '2026-10-26T10:00:00Z',
+            },
+            clientTimestamp: DateTime.now(),
+          ),
+        ],
+      );
+
+      // Entire batch must be rolled back: accepted is empty
+      expect(res.accepted, isEmpty);
+      expect(res.conflicts.length, equals(1));
+      expect(res.conflicts.first.entityId, equals(invalidId));
+      expect(res.conflicts.first.resolution, equals('rejected'));
+      // Valid mutations are tracked in rolledBack
+      expect(res.rolledBack, equals([validId1, validId2]));
+
+      // Verify storage contains zero entities from the batch
+      expect(
+        syncSvc.inMemoryEntities.containsKey('transaction:$validId1'),
+        isFalse,
+      );
+      expect(
+        syncSvc.inMemoryEntities.containsKey('transaction:$validId2'),
+        isFalse,
+      );
+      expect(
+        syncSvc.inMemoryEntities.containsKey('transaction:$invalidId'),
+        isFalse,
+      );
     });
 
     test('Production mode rejects sync pull and push with HTTP 503 when database is unavailable', () async {

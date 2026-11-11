@@ -499,20 +499,171 @@ void main() {
       expect(res.statusCode, equals(200));
 
       final data = jsonDecode(await res.readAsString());
-      expect(data['accepted'].length, equals(1));
-      expect(data['accepted'].first['entity_id'], equals(validId));
+      // Under SEC-04 atomic batch semantics: zero partial commits
+      expect(data['accepted'], isEmpty);
       expect(data['conflicts'].length, equals(1));
       expect(data['conflicts'].first['entity_id'], equals(invalidId));
       expect(data['conflicts'].first['resolution'], equals('rejected'));
+      expect(data['rolled_back'], equals([validId]));
 
-      // In PostgreSQL: Valid ID committed, invalid was never written
+      // In PostgreSQL: Entire batch rolled back, validId was NEVER written
       await appDbService.withUserContext(user1Id, (session) async {
         final r = await session.execute(
           'SELECT count(*) FROM ledger_transactions WHERE id = \$1',
           parameters: [validId],
         );
-        expect(r.first[0], equals(1));
+        expect(r.first[0], equals(0));
       });
+    });
+
+    // -------------------------------------------------------------
+    // Scenario 7b: Valid mutation followed by a database constraint failure rolls back batch (SEC-04)
+    // -------------------------------------------------------------
+    test('7b. Valid mutation followed by database constraint failure rolls back batch atomically (SEC-04)', () async {
+      if (!isDbReachable) {
+        return reportBlocked('constraint failure atomic rollback');
+      }
+
+      final validTxnId = uuid.v4();
+      final failingSettlementId = uuid.v4();
+      final nonExistentPersonId1 = uuid.v4();
+      final nonExistentPersonId2 = uuid.v4();
+
+      final pushReq = Request(
+        'POST',
+        Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+        body: jsonEncode({
+          'changes': [
+            {
+              'entity_type': 'transaction',
+              'entity_id': validTxnId,
+              'action': 'upsert',
+              'client_version': 1,
+              'data': {
+                'id': validTxnId,
+                'workspace_id': ws1Id,
+                'type': 'expense',
+                'description': 'Valid Txn in Constraint Batch',
+                'amount_paisa': 12000,
+                'date': '2026-10-26T10:00:00Z',
+              },
+            },
+            {
+              'entity_type': 'settlement',
+              'entity_id': failingSettlementId,
+              'action': 'upsert',
+              'client_version': 1,
+              'data': {
+                'id': failingSettlementId,
+                'workspace_id': ws1Id,
+                'from_person_id': nonExistentPersonId1,
+                'to_person_id': nonExistentPersonId2,
+                'amount_paisa': 5000,
+              },
+            },
+          ],
+        }),
+        headers: {
+          'Authorization': 'Bearer $tokenUser1',
+          'content-type': 'application/json',
+        },
+      );
+
+      final res = await app.handler(pushReq);
+      expect(res.statusCode, equals(200));
+
+      final data = jsonDecode(await res.readAsString());
+      // Whole batch must be rolled back
+      expect(data['accepted'], isEmpty);
+      expect(data['conflicts'].length, equals(1));
+      expect(data['conflicts'].first['entity_id'], equals(failingSettlementId));
+      expect(data['conflicts'].first['resolution'], equals('rejected'));
+      expect(data['rolled_back'], equals([validTxnId]));
+
+      // Verify in PostgreSQL that validTxnId was NOT persisted
+      await appDbService.withUserContext(user1Id, (session) async {
+        final r = await session.execute(
+          'SELECT count(*) FROM ledger_transactions WHERE id = \$1',
+          parameters: [validTxnId],
+        );
+        expect(r.first[0], equals(0));
+      });
+    });
+
+    // -------------------------------------------------------------
+    // Scenario 7c: PostgreSQL pull pagination with version ties spanning multiple pages (SEC-03)
+    // -------------------------------------------------------------
+    test('7c. PostgreSQL pull pagination with several records sharing server_version and limit < tie group (SEC-03)', () async {
+      if (!isDbReachable) {
+        return reportBlocked('postgresql version tie pagination');
+      }
+
+      final tieWsId = ws1Id;
+      final ids = List.generate(5, (i) => uuid.v4())..sort();
+
+      // Insert 5 transactions directly into database
+      await appDbService.withUserContext(user1Id, (session) async {
+        for (final id in ids) {
+          await session.execute(
+            '''
+            INSERT INTO ledger_transactions (id, workspace_id, type, description, amount_paisa, currency_code, date, is_deleted, created_by, version)
+            VALUES (\$1, \$2, 'expense', 'Tie Txn', 1000, 'PKR', now(), false, \$3, 1)
+            ''',
+            parameters: [id, tieWsId, user1Id],
+          );
+        }
+
+        // Force all 5 to share the exact same server_version to simulate tie group
+        await session.execute(
+          '''
+          UPDATE ledger_transactions
+          SET server_version = 999999
+          WHERE id = ANY(\$1::uuid[])
+          ''',
+          parameters: [ids],
+        );
+      });
+
+      // Paginate with limit = 2 (smaller than tie group of 5)
+      final collectedIds = <String>[];
+      int sinceVersion = 0;
+      String? afterId;
+      bool hasMore = true;
+      int pageCount = 0;
+
+      while (hasMore && pageCount < 10) {
+        pageCount++;
+        var uriStr =
+            'http://localhost/api/v1/workspaces/$tieWsId/sync/pull?since_version=$sinceVersion&limit=2';
+        if (afterId != null) {
+          uriStr += '&after_id=$afterId';
+        }
+        final pullReq = Request(
+          'GET',
+          Uri.parse(uriStr),
+          headers: {'Authorization': 'Bearer $tokenUser1'},
+        );
+        final pullRes = await app.handler(pullReq);
+        expect(pullRes.statusCode, equals(200));
+
+        final pageData = jsonDecode(await pullRes.readAsString());
+        final txList = (pageData['entities']['transactions'] as List)
+            .where((t) => ids.contains(t['id']))
+            .toList();
+
+        for (final tx in txList) {
+          collectedIds.add(tx['id'] as String);
+        }
+
+        hasMore = pageData['has_more'] as bool;
+        sinceVersion = pageData['max_version'] as int;
+        afterId = pageData['next_cursor_id'] as String?;
+      }
+
+      // Verify all 5 records retrieved without skips or duplicates
+      expect(collectedIds.length, equals(5));
+      expect(collectedIds, equals(ids));
+      expect(collectedIds.toSet().length, equals(5));
     });
 
     // -------------------------------------------------------------

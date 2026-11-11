@@ -6,6 +6,7 @@ abstract class ISyncTransport {
   Future<Map<String, dynamic>> pull({
     required String workspaceId,
     required int sinceVersion,
+    String? afterId,
     int limit = 200,
   });
 
@@ -80,34 +81,50 @@ class SyncEngine {
 
     try {
       // -----------------------------------------------------------
-      // 1. PULL PHASE
+      // 1. PULL PHASE (with multi-page cursor continuation)
       // -----------------------------------------------------------
       _updateStatus(_status.copyWith(state: SyncState.pulling));
 
-      final pullResponse = await transport.pull(
-        workspaceId: workspaceId,
-        sinceVersion: _status.lastSyncVersion,
-      );
+      int currentSinceVersion = _status.lastSyncVersion;
+      String? currentAfterId;
+      int maxVersion = currentSinceVersion;
 
-      final entitiesRaw =
-          (pullResponse['entities'] as Map?)?.cast<String, dynamic>() ?? {};
-      final maxVersion = pullResponse['max_version'] as int? ?? _status.lastSyncVersion;
+      while (true) {
+        final pullResponse = await transport.pull(
+          workspaceId: workspaceId,
+          sinceVersion: currentSinceVersion,
+          afterId: currentAfterId,
+        );
+
+        final entitiesRaw =
+            (pullResponse['entities'] as Map?)?.cast<String, dynamic>() ?? {};
+        maxVersion = pullResponse['max_version'] as int? ?? currentSinceVersion;
+        final hasMore = pullResponse['has_more'] as bool? ?? false;
+        final nextCursorId = pullResponse['next_cursor_id'] as String?;
+
+        for (final entry in entitiesRaw.entries) {
+          final list = (entry.value as List<dynamic>?)
+                  ?.map((e) => e as Map<String, dynamic>)
+                  .toList() ??
+              [];
+          if (list.isNotEmpty) {
+            itemsPulled += list.length;
+            await onApplyPulledEntities(entry.key, list);
+          }
+        }
+
+        if (!hasMore) {
+          break;
+        }
+
+        currentSinceVersion = maxVersion;
+        currentAfterId = nextCursorId;
+      }
 
       // -----------------------------------------------------------
       // 2. MERGE PHASE
       // -----------------------------------------------------------
       _updateStatus(_status.copyWith(state: SyncState.idle));
-
-      for (final entry in entitiesRaw.entries) {
-        final list = (entry.value as List<dynamic>?)
-                ?.map((e) => e as Map<String, dynamic>)
-                .toList() ??
-            [];
-        if (list.isNotEmpty) {
-          itemsPulled += list.length;
-          await onApplyPulledEntities(entry.key, list);
-        }
-      }
 
       // -----------------------------------------------------------
       // 3. PUSH PHASE (Drain Queue in Batches of 50)
@@ -115,7 +132,8 @@ class SyncEngine {
       _updateStatus(_status.copyWith(state: SyncState.pushing));
 
       while (true) {
-        final batch = await queue.peekBatch(limit: 50, workspaceId: workspaceId);
+        final batch =
+            await queue.peekBatch(limit: 50, workspaceId: workspaceId);
         if (batch.isEmpty) break;
 
         final changes = batch
@@ -136,12 +154,17 @@ class SyncEngine {
 
         final accepted = pushResponse['accepted'] as List<dynamic>? ?? [];
         final conflicts = pushResponse['conflicts'] as List<dynamic>? ?? [];
+        final rolledBack = (pushResponse['rolled_back'] as List<dynamic>?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            [];
 
         itemsPushed += accepted.length;
         conflictsCount += conflicts.length;
 
         // Dequeue accepted operations
-        final acceptedIds = accepted.map((a) => a['entity_id'].toString()).toSet();
+        final acceptedIds =
+            accepted.map((a) => a['entity_id'].toString()).toSet();
         final opsToRemove = batch
             .where((op) => acceptedIds.contains(op.entityId))
             .map((op) => op.id)
@@ -150,20 +173,28 @@ class SyncEngine {
         await queue.dequeue(opsToRemove);
 
         // Handle conflicts
+        var dequeuedConflictCount = 0;
         if (conflicts.isNotEmpty) {
           _updateStatus(_status.copyWith(state: SyncState.resolvingConflicts));
           // Remove conflicting operations from queue to avoid infinite retry loop
-          final conflictIds = conflicts.map((c) => c['entity_id'].toString()).toSet();
+          final conflictIds =
+              conflicts.map((c) => c['entity_id'].toString()).toSet();
           final opsWithConflict = batch
               .where((op) => conflictIds.contains(op.entityId))
               .map((op) => op.id)
               .toList();
 
+          dequeuedConflictCount = opsWithConflict.length;
           await queue.dequeue(opsWithConflict);
         }
 
-        // If batch was smaller than 50 or no progress made, stop drain loop
-        if (batch.length < 50 || (accepted.isEmpty && conflicts.isEmpty)) {
+        // If no progress made, stop drain loop to prevent infinite loop
+        if (opsToRemove.isEmpty && dequeuedConflictCount == 0) {
+          break;
+        }
+
+        // If batch was smaller than limit and no items were rolled back, queue is exhausted
+        if (batch.length < 50 && rolledBack.isEmpty) {
           break;
         }
       }

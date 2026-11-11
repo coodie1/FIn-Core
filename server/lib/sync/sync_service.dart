@@ -9,6 +9,11 @@ import '../validation/validator.dart';
 import 'conflict_resolver.dart';
 import 'sync_models.dart';
 
+class _BatchRollbackException implements Exception {
+  final SyncConflict conflict;
+  _BatchRollbackException(this.conflict);
+}
+
 class SyncService {
   final DbService dbService;
   final bool isProduction;
@@ -20,11 +25,7 @@ class SyncService {
   final Map<String, int> _workspaceServerVersions = {};
   final List<Map<String, dynamic>> _inMemoryAuditLog = [];
 
-  int _nextInMemoryVersion(String workspaceId) {
-    final next = (_workspaceServerVersions[workspaceId] ?? 0) + 1;
-    _workspaceServerVersions[workspaceId] = next;
-    return next;
-  }
+  Map<String, Map<String, dynamic>> get inMemoryEntities => _inMemoryEntities;
 
   SyncService(this.dbService, {this.isProduction = false});
 
@@ -40,6 +41,7 @@ class SyncService {
   Future<SyncPullResponse> pull({
     required String workspaceId,
     required int sinceVersion,
+    String? afterId,
     int limit = 200,
     String? userId,
   }) async {
@@ -61,41 +63,50 @@ class SyncService {
 
     int highestVersion = sinceVersion;
     bool hasMore = false;
+    String? nextCursorId;
 
     if (dbService.isAvailable && dbService.pool != null) {
       Future<void> runPullQueries(Session session) async {
-        final cursorRows = await session.execute(
-          '''
+        final hasAfterId = afterId != null && afterId.isNotEmpty;
+        final filter = hasAfterId
+            ? 'workspace_id = \$1 AND (server_version > \$2 OR (server_version = \$2 AND id > \$3::uuid))'
+            : 'workspace_id = \$1 AND server_version > \$2';
+        final params = hasAfterId
+            ? [workspaceId, sinceVersion, afterId, limit]
+            : [workspaceId, sinceVersion, limit];
+        final limitParam = hasAfterId ? '\$4' : '\$3';
+
+        final cursorRows = await session.execute('''
           SELECT entity_type, id::text, server_version
           FROM (
-              SELECT 'persons' AS entity_type, id, server_version FROM persons WHERE workspace_id = \$1 AND server_version > \$2
+              SELECT 'persons' AS entity_type, id, server_version FROM persons WHERE $filter
               UNION ALL
-              SELECT 'transactions' AS entity_type, id, server_version FROM ledger_transactions WHERE workspace_id = \$1 AND server_version > \$2
+              SELECT 'transactions' AS entity_type, id, server_version FROM ledger_transactions WHERE $filter
               UNION ALL
-              SELECT 'shared_expenses' AS entity_type, id, server_version FROM shared_expenses WHERE workspace_id = \$1 AND server_version > \$2
+              SELECT 'shared_expenses' AS entity_type, id, server_version FROM shared_expenses WHERE $filter
               UNION ALL
-              SELECT 'settlements' AS entity_type, id, server_version FROM settlements WHERE workspace_id = \$1 AND server_version > \$2
+              SELECT 'settlements' AS entity_type, id, server_version FROM settlements WHERE $filter
               UNION ALL
-              SELECT 'reminders' AS entity_type, id, server_version FROM reminders WHERE workspace_id = \$1 AND server_version > \$2
+              SELECT 'reminders' AS entity_type, id, server_version FROM reminders WHERE $filter
               UNION ALL
-              SELECT 'recurring_bills' AS entity_type, id, server_version FROM recurring_bills WHERE workspace_id = \$1 AND server_version > \$2
+              SELECT 'recurring_bills' AS entity_type, id, server_version FROM recurring_bills WHERE $filter
               UNION ALL
-              SELECT 'category_budgets' AS entity_type, id, server_version FROM category_budgets WHERE workspace_id = \$1 AND server_version > \$2
+              SELECT 'category_budgets' AS entity_type, id, server_version FROM category_budgets WHERE $filter
           ) combined
           ORDER BY server_version ASC, id ASC
-          LIMIT \$3
-          ''',
-          parameters: [workspaceId, sinceVersion, limit],
-        );
+          LIMIT $limitParam
+          ''', parameters: params);
 
         if (cursorRows.isEmpty) {
           highestVersion = sinceVersion;
           hasMore = false;
+          nextCursorId = null;
           return;
         }
 
         hasMore = cursorRows.length >= limit;
         highestVersion = cursorRows.last[2] as int;
+        nextCursorId = hasMore ? cursorRows.last[1].toString() : null;
 
         final personIds = <String>[];
         final txIds = <String>[];
@@ -447,6 +458,7 @@ class SyncService {
         entities: entityMap,
         maxVersion: highestVersion,
         hasMore: hasMore,
+        nextCursorId: nextCursorId,
       );
     } else {
       // In-memory fallback
@@ -454,23 +466,39 @@ class SyncService {
       for (final e in _inMemoryEntities.values) {
         if (e['workspace_id'] == workspaceId) {
           final sv = e['server_version'] as int? ?? 0;
-          if (sv > sinceVersion) {
-            matching.add(e);
+          final eid = e['id']?.toString() ?? '';
+          if (afterId != null && afterId.isNotEmpty) {
+            if (sv > sinceVersion ||
+                (sv == sinceVersion && eid.compareTo(afterId) > 0)) {
+              matching.add(e);
+            }
+          } else {
+            if (sv > sinceVersion) {
+              matching.add(e);
+            }
           }
         }
       }
 
-      matching.sort(
-        (a, b) => (a['server_version'] as int? ?? 0).compareTo(
-          b['server_version'] as int? ?? 0,
-        ),
-      );
+      matching.sort((a, b) {
+        final svA = a['server_version'] as int? ?? 0;
+        final svB = b['server_version'] as int? ?? 0;
+        final svComp = svA.compareTo(svB);
+        if (svComp != 0) return svComp;
+        final idA = a['id']?.toString() ?? '';
+        final idB = b['id']?.toString() ?? '';
+        return idA.compareTo(idB);
+      });
 
       final page = matching.take(limit).toList();
+      String? inMemNextCursorId;
       if (page.isNotEmpty) {
         highestVersion = page.last['server_version'] as int? ?? sinceVersion;
       }
       hasMore = matching.length > page.length;
+      if (hasMore && page.isNotEmpty) {
+        inMemNextCursorId = page.last['id']?.toString();
+      }
 
       for (final e in page) {
         final type = e['entity_type'] as String? ?? 'transactions';
@@ -483,6 +511,7 @@ class SyncService {
         entities: entityMap,
         maxVersion: highestVersion,
         hasMore: hasMore,
+        nextCursorId: inMemNextCursorId,
       );
     }
   }
@@ -518,32 +547,6 @@ class SyncService {
     return filtered.sublist(start, end);
   }
 
-  void _recordAuditLogInMem({
-    required String workspaceId,
-    required String entityType,
-    required String entityId,
-    required String action,
-    required String actorId,
-    Map<String, dynamic>? oldData,
-    Map<String, dynamic>? newData,
-    required int serverVersion,
-  }) {
-    _inMemoryAuditLog.add({
-      'id': 'audit-${_inMemoryAuditLog.length + 1}',
-      'table_name': _tableNameFor(entityType),
-      'entity_type': entityType,
-      'record_id': entityId,
-      'workspace_id': workspaceId,
-      'action': action,
-      'old_data': oldData,
-      'new_data': newData,
-      'changed_by': actorId,
-      'client_ip': '127.0.0.1',
-      'server_version': serverVersion,
-      'created_at': DateTime.now().toIso8601String(),
-    });
-  }
-
   bool _isIdempotentRetry(SyncChange change, Map<String, dynamic> existing) {
     if (change.action == 'delete') {
       return false;
@@ -570,9 +573,13 @@ class SyncService {
     return true;
   }
 
-  /// Push client mutations with optimistic locking and conflict resolution.
-  /// When PostgreSQL is available, each entity mutation executes within an
-  /// isolated transaction scoped to the authenticated actor via DbService.withUserContext().
+  /// Push client mutations with atomic batch semantics, optimistic locking,
+  /// and conflict resolution.
+  /// When PostgreSQL is available, the entire batch executes within a single database
+  /// transaction scoped to the authenticated actor via DbService.withUserContext(),
+  /// with a workspace row lock acquired once per batch.
+  /// If any mutation fails, the transaction is rolled back and all database changes
+  /// from the batch are discarded.
   Future<SyncPushResponse> push({
     required String workspaceId,
     required String actorId,
@@ -584,15 +591,15 @@ class SyncService {
       );
     }
 
-    final accepted = <SyncAccepted>[];
-    final conflicts = <SyncConflict>[];
+    if (changes.isEmpty) {
+      return SyncPushResponse(accepted: [], conflicts: [], rolledBack: []);
+    }
 
+    // 1. Pre-validation pass (structural UUIDs)
+    final preValidationConflicts = <SyncConflict>[];
     for (final change in changes) {
-      final entityKey = '${change.entityType}:${change.entityId}';
-
-      // 1. Structural UUID validation
       if (!Validator.isValidUuid(change.entityId)) {
-        conflicts.add(
+        preValidationConflicts.add(
           SyncConflict(
             entityId: change.entityId,
             entityType: change.entityType,
@@ -601,26 +608,47 @@ class SyncService {
             serverVersion: 0,
           ),
         );
-        continue;
       }
+    }
 
-      // Ensure data maps have consistent workspaceId and id
-      change.data['id'] = change.entityId;
-      change.data['workspace_id'] = workspaceId;
+    if (preValidationConflicts.isNotEmpty) {
+      final conflictEntityIds = preValidationConflicts
+          .map((c) => c.entityId)
+          .toSet();
+      final rolledBackIds = changes
+          .where((c) => !conflictEntityIds.contains(c.entityId))
+          .map((c) => c.entityId)
+          .toList();
+      return SyncPushResponse(
+        accepted: [],
+        conflicts: preValidationConflicts,
+        rolledBack: rolledBackIds,
+      );
+    }
 
-      if (dbService.isAvailable && dbService.pool != null) {
-        try {
-          await dbService.withUserContext(actorId, (session) async {
-            // Explicitly acquire row lock on workspace to serialize concurrent writers per workspace
-            final wsLock = await session.execute(
-              'SELECT current_version FROM workspaces WHERE id = \$1 FOR UPDATE',
-              parameters: [workspaceId],
+    // 2. PostgreSQL persistence path (single transaction for the entire batch)
+    if (dbService.isAvailable && dbService.pool != null) {
+      final stagedAccepted = <SyncAccepted>[];
+      final stagedNotifications = <void Function()>[];
+      SyncChange? currentProcessingChange;
+
+      try {
+        await dbService.withUserContext(actorId, (session) async {
+          // Explicitly acquire row lock on workspace once per batch to serialize concurrent writers
+          final wsLock = await session.execute(
+            'SELECT current_version FROM workspaces WHERE id = \$1 FOR UPDATE',
+            parameters: [workspaceId],
+          );
+          if (wsLock.isEmpty) {
+            throw StateError(
+              'Workspace not found or access denied for actor: $actorId',
             );
-            if (wsLock.isEmpty) {
-              throw StateError(
-                'Workspace not found or access denied for actor: $actorId',
-              );
-            }
+          }
+
+          for (final change in changes) {
+            currentProcessingChange = change;
+            change.data['id'] = change.entityId;
+            change.data['workspace_id'] = workspaceId;
 
             final tableName = _tableNameFor(change.entityType);
 
@@ -699,13 +727,13 @@ class SyncService {
               }
             }
 
-            // 2. Check for soft-delete action
+            // Soft-delete action
             if (change.action == 'delete' ||
                 change.data['is_deleted'] == true) {
               if (existing != null) {
                 if (existing['is_deleted'] == true) {
                   // Already deleted -- idempotent delete
-                  accepted.add(
+                  stagedAccepted.add(
                     SyncAccepted(
                       entityId: change.entityId,
                       entityType: change.entityType,
@@ -713,7 +741,7 @@ class SyncService {
                       serverVersion: existing['server_version'] as int? ?? 0,
                     ),
                   );
-                  return;
+                  continue;
                 }
 
                 final delRes = await session.execute(
@@ -742,7 +770,7 @@ class SyncService {
                   serverVersion: newServerVer,
                 );
 
-                accepted.add(
+                stagedAccepted.add(
                   SyncAccepted(
                     entityId: change.entityId,
                     entityType: change.entityType,
@@ -751,17 +779,19 @@ class SyncService {
                   ),
                 );
 
-                _notifyChange(
-                  workspaceId,
-                  change.entityType,
-                  change.entityId,
-                  'DELETE',
-                  newServerVer,
-                  actorId,
+                stagedNotifications.add(
+                  () => _notifyChange(
+                    workspaceId,
+                    change.entityType,
+                    change.entityId,
+                    'DELETE',
+                    newServerVer,
+                    actorId,
+                  ),
                 );
               } else {
                 // Deleting non-existent record -- accept gracefully
-                accepted.add(
+                stagedAccepted.add(
                   SyncAccepted(
                     entityId: change.entityId,
                     entityType: change.entityType,
@@ -770,12 +800,12 @@ class SyncService {
                   ),
                 );
               }
-              return;
+              continue;
             }
 
-            // 3. Check for idempotent retry
+            // Idempotent retry
             if (existing != null && _isIdempotentRetry(change, existing)) {
-              accepted.add(
+              stagedAccepted.add(
                 SyncAccepted(
                   entityId: change.entityId,
                   entityType: change.entityType,
@@ -783,27 +813,25 @@ class SyncService {
                   serverVersion: existing['server_version'] as int? ?? 1,
                 ),
               );
-              return;
+              continue;
             }
 
-            // 4. Create new entity
+            // Create new entity
             if (existing == null) {
               final valResult = _validate(change.entityType, change.data);
               if (!valResult.isValid) {
-                conflicts.add(
-                  SyncConflict(
-                    entityId: change.entityId,
-                    entityType: change.entityType,
-                    resolution: 'rejected',
-                    serverState: {
-                      'validation_errors': valResult.errors
-                          .map((e) => e.toJson())
-                          .toList(),
-                    },
-                    serverVersion: 0,
-                  ),
+                final conflict = SyncConflict(
+                  entityId: change.entityId,
+                  entityType: change.entityType,
+                  resolution: 'rejected',
+                  serverState: {
+                    'validation_errors': valResult.errors
+                        .map((e) => e.toJson())
+                        .toList(),
+                  },
+                  serverVersion: 0,
                 );
-                return;
+                throw _BatchRollbackException(conflict);
               }
 
               final insertResult = await _insertEntityDb(
@@ -833,7 +861,7 @@ class SyncService {
                 serverVersion: newServerVer,
               );
 
-              accepted.add(
+              stagedAccepted.add(
                 SyncAccepted(
                   entityId: change.entityId,
                   entityType: change.entityType,
@@ -842,18 +870,20 @@ class SyncService {
                 ),
               );
 
-              _notifyChange(
-                workspaceId,
-                change.entityType,
-                change.entityId,
-                'INSERT',
-                newServerVer,
-                actorId,
+              stagedNotifications.add(
+                () => _notifyChange(
+                  workspaceId,
+                  change.entityType,
+                  change.entityId,
+                  'INSERT',
+                  newServerVer,
+                  actorId,
+                ),
               );
-              return;
+              continue;
             }
 
-            // 5. Update existing entity (Optimistic concurrency + Conflict resolution)
+            // Update existing entity (Optimistic concurrency + Conflict resolution)
             final currentServerVer = existing['server_version'] as int? ?? 1;
             final resolution = ConflictResolver.resolve(
               clientChange: change,
@@ -890,7 +920,7 @@ class SyncService {
                 serverVersion: newServerVer,
               );
 
-              accepted.add(
+              stagedAccepted.add(
                 SyncAccepted(
                   entityId: change.entityId,
                   entityType: change.entityType,
@@ -899,53 +929,92 @@ class SyncService {
                 ),
               );
 
-              _notifyChange(
-                workspaceId,
-                change.entityType,
-                change.entityId,
-                'UPDATE',
-                newServerVer,
-                actorId,
-              );
-            } else {
-              // Conflict / Server-Wins / Rejected
-              conflicts.add(
-                SyncConflict(
-                  entityId: change.entityId,
-                  entityType: change.entityType,
-                  resolution: resolution.type == ResolutionType.rejected
-                      ? 'rejected'
-                      : 'server_wins',
-                  serverState: existing,
-                  conflictFields: resolution.conflictFields,
-                  serverVersion: currentServerVer,
+              stagedNotifications.add(
+                () => _notifyChange(
+                  workspaceId,
+                  change.entityType,
+                  change.entityId,
+                  'UPDATE',
+                  newServerVer,
+                  actorId,
                 ),
               );
+            } else {
+              // Abort batch on conflict resolution failure
+              final conflict = SyncConflict(
+                entityId: change.entityId,
+                entityType: change.entityType,
+                resolution: resolution.type == ResolutionType.rejected
+                    ? 'rejected'
+                    : 'server_wins',
+                serverState: existing,
+                conflictFields: resolution.conflictFields,
+                serverVersion: currentServerVer,
+              );
+              throw _BatchRollbackException(conflict);
             }
-          });
-        } catch (e) {
-          // Relational constraint failure, foreign key error, or check constraint rollback
-          conflicts.add(
-            SyncConflict(
-              entityId: change.entityId,
-              entityType: change.entityType,
-              resolution: 'rejected',
-              serverState: {'error': e.toString()},
-              serverVersion: 0,
-            ),
-          );
-        }
-        continue;
+          }
+        });
+      } on _BatchRollbackException catch (e) {
+        final failingId = e.conflict.entityId;
+        final rolledBackIds = changes
+            .where((c) => c.entityId != failingId)
+            .map((c) => c.entityId)
+            .toList();
+        return SyncPushResponse(
+          accepted: [],
+          conflicts: [e.conflict],
+          rolledBack: rolledBackIds,
+        );
+      } catch (e) {
+        final failingChange = currentProcessingChange ?? changes.first;
+        final conflict = SyncConflict(
+          entityId: failingChange.entityId,
+          entityType: failingChange.entityType,
+          resolution: 'rejected',
+          serverState: {'error': e.toString()},
+          serverVersion: 0,
+        );
+        final rolledBackIds = changes
+            .where((c) => c.entityId != failingChange.entityId)
+            .map((c) => c.entityId)
+            .toList();
+        return SyncPushResponse(
+          accepted: [],
+          conflicts: [conflict],
+          rolledBack: rolledBackIds,
+        );
       }
 
-      // -------------------------------------------------------------
-      // IN-MEMORY FALLBACK (when PostgreSQL daemon is offline)
-      // -------------------------------------------------------------
-      final existing = _inMemoryEntities[entityKey];
+      // Transaction committed successfully; emit notifications
+      for (final notify in stagedNotifications) {
+        notify();
+      }
+
+      return SyncPushResponse(
+        accepted: stagedAccepted,
+        conflicts: [],
+        rolledBack: [],
+      );
+    }
+
+    // -------------------------------------------------------------
+    // IN-MEMORY FALLBACK (when PostgreSQL daemon is offline)
+    // -------------------------------------------------------------
+    final stagedEntities = <String, Map<String, dynamic>>{};
+    final stagedAuditLogs = <Map<String, dynamic>>[];
+    final stagedNotifications = <void Function()>[];
+    final stagedAccepted = <SyncAccepted>[];
+    var tempVersion = _workspaceServerVersions[workspaceId] ?? 0;
+
+    for (final change in changes) {
+      final entityKey = '${change.entityType}:${change.entityId}';
+      final existing =
+          stagedEntities[entityKey] ?? _inMemoryEntities[entityKey];
 
       // Deletion action
       if (change.action == 'delete' || change.data['is_deleted'] == true) {
-        final newServerVer = _nextInMemoryVersion(workspaceId);
+        tempVersion++;
         final deletedRecord = Map<String, dynamic>.from(
           existing ?? change.data,
         );
@@ -953,54 +1022,60 @@ class SyncService {
         deletedRecord['workspace_id'] = workspaceId;
         deletedRecord['is_deleted'] = true;
         deletedRecord['version'] = (existing?['version'] as int? ?? 0) + 1;
-        deletedRecord['server_version'] = newServerVer;
+        deletedRecord['server_version'] = tempVersion;
         deletedRecord['created_by'] = actorId;
         deletedRecord['updated_at'] = DateTime.now().toIso8601String();
         deletedRecord['entity_type'] = change.entityType;
 
-        _inMemoryEntities[entityKey] = deletedRecord;
+        stagedEntities[entityKey] = deletedRecord;
 
-        accepted.add(
+        stagedAccepted.add(
           SyncAccepted(
             entityId: change.entityId,
             entityType: change.entityType,
             newVersion: deletedRecord['version'] as int,
-            serverVersion: newServerVer,
+            serverVersion: tempVersion,
           ),
         );
 
-        _recordAuditLogInMem(
-          workspaceId: workspaceId,
-          entityType: change.entityType,
-          entityId: change.entityId,
-          action: 'DELETE',
-          actorId: actorId,
-          oldData: existing,
-          newData: deletedRecord,
-          serverVersion: newServerVer,
-        );
+        stagedAuditLogs.add({
+          'id':
+              'audit-${_inMemoryAuditLog.length + stagedAuditLogs.length + 1}',
+          'table_name': _tableNameFor(change.entityType),
+          'entity_type': change.entityType,
+          'record_id': change.entityId,
+          'workspace_id': workspaceId,
+          'action': 'DELETE',
+          'old_data': existing,
+          'new_data': deletedRecord,
+          'changed_by': actorId,
+          'client_ip': '127.0.0.1',
+          'server_version': tempVersion,
+          'created_at': DateTime.now().toIso8601String(),
+        });
 
-        _notifyChange(
-          workspaceId,
-          change.entityType,
-          change.entityId,
-          'DELETE',
-          newServerVer,
-          actorId,
+        final finalVer = tempVersion;
+        stagedNotifications.add(
+          () => _notifyChange(
+            workspaceId,
+            change.entityType,
+            change.entityId,
+            'DELETE',
+            finalVer,
+            actorId,
+          ),
         );
         continue;
       }
 
       // Idempotent retry
       if (existing != null && _isIdempotentRetry(change, existing)) {
-        accepted.add(
+        stagedAccepted.add(
           SyncAccepted(
             entityId: change.entityId,
             entityType: change.entityType,
             newVersion: existing['version'] as int? ?? 1,
-            serverVersion:
-                existing['server_version'] as int? ??
-                (_workspaceServerVersions[workspaceId] ?? 1),
+            serverVersion: existing['server_version'] as int? ?? tempVersion,
           ),
         );
         continue;
@@ -1009,61 +1084,75 @@ class SyncService {
       if (existing == null) {
         final valResult = _validate(change.entityType, change.data);
         if (!valResult.isValid) {
-          conflicts.add(
-            SyncConflict(
-              entityId: change.entityId,
-              entityType: change.entityType,
-              resolution: 'rejected',
-              serverState: {
-                'validation_errors': valResult.errors
-                    .map((e) => e.toJson())
-                    .toList(),
-              },
-              serverVersion: 0,
-            ),
+          final conflict = SyncConflict(
+            entityId: change.entityId,
+            entityType: change.entityType,
+            resolution: 'rejected',
+            serverState: {
+              'validation_errors': valResult.errors
+                  .map((e) => e.toJson())
+                  .toList(),
+            },
+            serverVersion: 0,
           );
-          continue;
+          final rolledBack = changes
+              .where((c) => c.entityId != change.entityId)
+              .map((c) => c.entityId)
+              .toList();
+          return SyncPushResponse(
+            accepted: [],
+            conflicts: [conflict],
+            rolledBack: rolledBack,
+          );
         }
 
-        final newServerVer = _nextInMemoryVersion(workspaceId);
+        tempVersion++;
         final record = Map<String, dynamic>.from(change.data);
         record['id'] = change.entityId;
         record['workspace_id'] = workspaceId;
         record['version'] = 1;
-        record['server_version'] = newServerVer;
+        record['server_version'] = tempVersion;
         record['created_by'] = actorId;
         record['updated_at'] = DateTime.now().toIso8601String();
         record['entity_type'] = change.entityType;
 
-        _inMemoryEntities[entityKey] = record;
+        stagedEntities[entityKey] = record;
 
-        accepted.add(
+        stagedAccepted.add(
           SyncAccepted(
             entityId: change.entityId,
             entityType: change.entityType,
             newVersion: 1,
-            serverVersion: newServerVer,
+            serverVersion: tempVersion,
           ),
         );
 
-        _recordAuditLogInMem(
-          workspaceId: workspaceId,
-          entityType: change.entityType,
-          entityId: change.entityId,
-          action: 'INSERT',
-          actorId: actorId,
-          oldData: null,
-          newData: record,
-          serverVersion: newServerVer,
-        );
+        stagedAuditLogs.add({
+          'id':
+              'audit-${_inMemoryAuditLog.length + stagedAuditLogs.length + 1}',
+          'table_name': _tableNameFor(change.entityType),
+          'entity_type': change.entityType,
+          'record_id': change.entityId,
+          'workspace_id': workspaceId,
+          'action': 'INSERT',
+          'old_data': null,
+          'new_data': record,
+          'changed_by': actorId,
+          'client_ip': '127.0.0.1',
+          'server_version': tempVersion,
+          'created_at': DateTime.now().toIso8601String(),
+        });
 
-        _notifyChange(
-          workspaceId,
-          change.entityType,
-          change.entityId,
-          'INSERT',
-          newServerVer,
-          actorId,
+        final finalVer = tempVersion;
+        stagedNotifications.add(
+          () => _notifyChange(
+            workspaceId,
+            change.entityType,
+            change.entityId,
+            'INSERT',
+            finalVer,
+            actorId,
+          ),
         );
       } else {
         final currentServerVer = existing['server_version'] as int? ?? 1;
@@ -1075,60 +1164,89 @@ class SyncService {
 
         if (resolution.type == ResolutionType.accepted ||
             resolution.type == ResolutionType.merged) {
-          final newServerVer = _nextInMemoryVersion(workspaceId);
+          tempVersion++;
           final updated = Map<String, dynamic>.from(resolution.finalData);
-          updated['server_version'] = newServerVer;
+          updated['server_version'] = tempVersion;
           updated['updated_at'] = DateTime.now().toIso8601String();
           updated['entity_type'] = change.entityType;
 
-          _inMemoryEntities[entityKey] = updated;
+          stagedEntities[entityKey] = updated;
 
-          accepted.add(
+          stagedAccepted.add(
             SyncAccepted(
               entityId: change.entityId,
               entityType: change.entityType,
               newVersion: updated['version'] as int,
-              serverVersion: newServerVer,
+              serverVersion: tempVersion,
             ),
           );
 
-          _recordAuditLogInMem(
-            workspaceId: workspaceId,
-            entityType: change.entityType,
-            entityId: change.entityId,
-            action: 'UPDATE',
-            actorId: actorId,
-            oldData: existing,
-            newData: updated,
-            serverVersion: newServerVer,
-          );
+          stagedAuditLogs.add({
+            'id':
+                'audit-${_inMemoryAuditLog.length + stagedAuditLogs.length + 1}',
+            'table_name': _tableNameFor(change.entityType),
+            'entity_type': change.entityType,
+            'record_id': change.entityId,
+            'workspace_id': workspaceId,
+            'action': 'UPDATE',
+            'old_data': existing,
+            'new_data': updated,
+            'changed_by': actorId,
+            'client_ip': '127.0.0.1',
+            'server_version': tempVersion,
+            'created_at': DateTime.now().toIso8601String(),
+          });
 
-          _notifyChange(
-            workspaceId,
-            change.entityType,
-            change.entityId,
-            'UPDATE',
-            newServerVer,
-            actorId,
+          final finalVer = tempVersion;
+          stagedNotifications.add(
+            () => _notifyChange(
+              workspaceId,
+              change.entityType,
+              change.entityId,
+              'UPDATE',
+              finalVer,
+              actorId,
+            ),
           );
         } else {
-          conflicts.add(
-            SyncConflict(
-              entityId: change.entityId,
-              entityType: change.entityType,
-              resolution: resolution.type == ResolutionType.rejected
-                  ? 'rejected'
-                  : 'server_wins',
-              serverState: existing,
-              conflictFields: resolution.conflictFields,
-              serverVersion: currentServerVer,
-            ),
+          // Abort entire in-memory batch on conflict resolution failure
+          final conflict = SyncConflict(
+            entityId: change.entityId,
+            entityType: change.entityType,
+            resolution: resolution.type == ResolutionType.rejected
+                ? 'rejected'
+                : 'server_wins',
+            serverState: existing,
+            conflictFields: resolution.conflictFields,
+            serverVersion: currentServerVer,
+          );
+          final rolledBack = changes
+              .where((c) => c.entityId != change.entityId)
+              .map((c) => c.entityId)
+              .toList();
+          return SyncPushResponse(
+            accepted: [],
+            conflicts: [conflict],
+            rolledBack: rolledBack,
           );
         }
       }
     }
 
-    return SyncPushResponse(accepted: accepted, conflicts: conflicts);
+    // All in-memory mutations succeeded: commit staged state
+    _workspaceServerVersions[workspaceId] = tempVersion;
+    _inMemoryEntities.addAll(stagedEntities);
+    _inMemoryAuditLog.addAll(stagedAuditLogs);
+
+    for (final notify in stagedNotifications) {
+      notify();
+    }
+
+    return SyncPushResponse(
+      accepted: stagedAccepted,
+      conflicts: [],
+      rolledBack: [],
+    );
   }
 
   /// Insert entity and its child relations into PostgreSQL
