@@ -47,6 +47,9 @@ Future<void> main() async {
       await Hive.openBox<String>('budgets_v1', encryptionCipher: cipher);
   final syncQueueBox =
       await Hive.openBox<String>('sync_queue_v1', encryptionCipher: cipher);
+  final syncQueueQuarantineBox = await Hive.openBox<String>(
+      HiveSyncQueue.defaultQuarantineBoxName,
+      encryptionCipher: cipher);
 
   final hivePeople = HivePersonRepository(peopleBox);
   final hiveTransactions = HiveTransactionRepository(transactionsBox);
@@ -57,7 +60,10 @@ Future<void> main() async {
   final budgets = HiveBudgetRepository(budgetsBox);
 
   // Cloud Sync & Auth Infrastructure
-  final syncQueue = HiveSyncQueue(syncQueueBox);
+  final syncQueue = HiveSyncQueue(
+    syncQueueBox,
+    quarantineBox: syncQueueQuarantineBox,
+  );
   final authService = AuthSessionService();
   final syncTransport = HttpSyncTransport(
     baseUrl: 'http://localhost:8080',
