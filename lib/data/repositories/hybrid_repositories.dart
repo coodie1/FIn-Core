@@ -13,12 +13,14 @@ class HybridPersonRepository implements IPersonRepository {
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
   final String activeWorkspaceId;
+  final String? Function()? getUserId;
 
   HybridPersonRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
     this.activeWorkspaceId = 'default-workspace',
+    this.getUserId,
   });
 
   @override
@@ -29,6 +31,12 @@ class HybridPersonRepository implements IPersonRepository {
 
   @override
   Future<void> save(Person person) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.save(person);
 
     final op = PendingSyncOperation(
@@ -40,6 +48,7 @@ class HybridPersonRepository implements IPersonRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: activeWorkspaceId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -48,6 +57,12 @@ class HybridPersonRepository implements IPersonRepository {
 
   @override
   Future<void> delete(String id) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.delete(id);
 
     final op = PendingSyncOperation(
@@ -59,6 +74,7 @@ class HybridPersonRepository implements IPersonRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: activeWorkspaceId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -66,7 +82,9 @@ class HybridPersonRepository implements IPersonRepository {
   }
 
   void _safeSync(String workspaceId) {
-    syncEngine?.synchronize(workspaceId).catchError((_) => SyncResult(success: false));
+    syncEngine
+        ?.synchronize(workspaceId)
+        .catchError((_) => SyncResult(success: false));
   }
 }
 
@@ -74,11 +92,13 @@ class HybridTransactionRepository implements ITransactionRepository {
   final ITransactionRepository localRepo;
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
+  final String? Function()? getUserId;
 
   HybridTransactionRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
+    this.getUserId,
   });
 
   @override
@@ -90,6 +110,12 @@ class HybridTransactionRepository implements ITransactionRepository {
 
   @override
   Future<void> save(LedgerTransaction transaction) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.save(transaction);
     final wsId = transaction.workspaceId ?? 'default-workspace';
 
@@ -102,6 +128,7 @@ class HybridTransactionRepository implements ITransactionRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: wsId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -110,6 +137,12 @@ class HybridTransactionRepository implements ITransactionRepository {
 
   @override
   Future<void> delete(String id) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     final existing = await localRepo.getById(id);
     final wsId = existing?.workspaceId ?? 'default-workspace';
 
@@ -124,6 +157,7 @@ class HybridTransactionRepository implements ITransactionRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: wsId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -131,7 +165,9 @@ class HybridTransactionRepository implements ITransactionRepository {
   }
 
   void _safeSync(String workspaceId) {
-    syncEngine?.synchronize(workspaceId).catchError((_) => SyncResult(success: false));
+    syncEngine
+        ?.synchronize(workspaceId)
+        .catchError((_) => SyncResult(success: false));
   }
 }
 
@@ -139,11 +175,13 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
   final ISharedExpenseRepository localRepo;
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
+  final String? Function()? getUserId;
 
   HybridSharedExpenseRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
+    this.getUserId,
   });
 
   @override
@@ -152,6 +190,12 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
 
   @override
   Future<void> save(SharedExpense expense) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.save(expense);
     final wsId = expense.workspaceId ?? 'default-workspace';
 
@@ -164,6 +208,7 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: wsId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -172,6 +217,12 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
 
   @override
   Future<void> delete(String id) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.delete(id);
 
     final op = PendingSyncOperation(
@@ -183,6 +234,7 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: 'default-workspace',
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -190,7 +242,9 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
   }
 
   void _safeSync(String workspaceId) {
-    syncEngine?.synchronize(workspaceId).catchError((_) => SyncResult(success: false));
+    syncEngine
+        ?.synchronize(workspaceId)
+        .catchError((_) => SyncResult(success: false));
   }
 }
 
@@ -198,11 +252,13 @@ class HybridWorkspaceRepository implements IWorkspaceRepository {
   final IWorkspaceRepository localRepo;
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
+  final String? Function()? getUserId;
 
   HybridWorkspaceRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
+    this.getUserId,
   });
 
   @override
@@ -213,6 +269,12 @@ class HybridWorkspaceRepository implements IWorkspaceRepository {
 
   @override
   Future<void> save(Workspace workspace) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.save(workspace);
 
     final op = PendingSyncOperation(
@@ -224,6 +286,7 @@ class HybridWorkspaceRepository implements IWorkspaceRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: workspace.id,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -232,6 +295,12 @@ class HybridWorkspaceRepository implements IWorkspaceRepository {
 
   @override
   Future<void> delete(String id) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.delete(id);
 
     final op = PendingSyncOperation(
@@ -243,6 +312,7 @@ class HybridWorkspaceRepository implements IWorkspaceRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: id,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -250,7 +320,9 @@ class HybridWorkspaceRepository implements IWorkspaceRepository {
   }
 
   void _safeSync(String workspaceId) {
-    syncEngine?.synchronize(workspaceId).catchError((_) => SyncResult(success: false));
+    syncEngine
+        ?.synchronize(workspaceId)
+        .catchError((_) => SyncResult(success: false));
   }
 }
 
@@ -259,12 +331,14 @@ class HybridSettlementRepository implements ISettlementRepository {
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
   final String activeWorkspaceId;
+  final String? Function()? getUserId;
 
   HybridSettlementRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
     this.activeWorkspaceId = 'default-workspace',
+    this.getUserId,
   });
 
   @override
@@ -272,6 +346,12 @@ class HybridSettlementRepository implements ISettlementRepository {
 
   @override
   Future<void> save(Settlement settlement) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.save(settlement);
 
     final op = PendingSyncOperation(
@@ -283,6 +363,7 @@ class HybridSettlementRepository implements ISettlementRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: activeWorkspaceId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -291,6 +372,12 @@ class HybridSettlementRepository implements ISettlementRepository {
 
   @override
   Future<void> delete(String id) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.delete(id);
 
     final op = PendingSyncOperation(
@@ -302,6 +389,7 @@ class HybridSettlementRepository implements ISettlementRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: activeWorkspaceId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -309,7 +397,9 @@ class HybridSettlementRepository implements ISettlementRepository {
   }
 
   void _safeSync(String workspaceId) {
-    syncEngine?.synchronize(workspaceId).catchError((_) => SyncResult(success: false));
+    syncEngine
+        ?.synchronize(workspaceId)
+        .catchError((_) => SyncResult(success: false));
   }
 }
 
@@ -318,22 +408,31 @@ class HybridReminderRepository implements IReminderRepository {
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
   final String activeWorkspaceId;
+  final String? Function()? getUserId;
 
   HybridReminderRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
     this.activeWorkspaceId = 'default-workspace',
+    this.getUserId,
   });
 
   @override
   Future<List<ScheduledReminder>> getAll() => localRepo.getAll();
 
   @override
-  Future<List<ScheduledReminder>> getPendingReminders() => localRepo.getPendingReminders();
+  Future<List<ScheduledReminder>> getPendingReminders() =>
+      localRepo.getPendingReminders();
 
   @override
   Future<void> save(ScheduledReminder reminder) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.save(reminder);
 
     final op = PendingSyncOperation(
@@ -345,6 +444,7 @@ class HybridReminderRepository implements IReminderRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: activeWorkspaceId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -353,6 +453,12 @@ class HybridReminderRepository implements IReminderRepository {
 
   @override
   Future<void> delete(String id) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.delete(id);
 
     final op = PendingSyncOperation(
@@ -364,6 +470,7 @@ class HybridReminderRepository implements IReminderRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: activeWorkspaceId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -371,7 +478,9 @@ class HybridReminderRepository implements IReminderRepository {
   }
 
   void _safeSync(String workspaceId) {
-    syncEngine?.synchronize(workspaceId).catchError((_) => SyncResult(success: false));
+    syncEngine
+        ?.synchronize(workspaceId)
+        .catchError((_) => SyncResult(success: false));
   }
 }
 
@@ -379,11 +488,13 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
   final IRecurringBillRepository localRepo;
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
+  final String? Function()? getUserId;
 
   HybridRecurringBillRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
+    this.getUserId,
   });
 
   @override
@@ -395,6 +506,12 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
 
   @override
   Future<void> save(RecurringBill bill) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.save(bill);
     final wsId = bill.workspaceId ?? 'default-workspace';
 
@@ -407,6 +524,7 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: wsId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -415,6 +533,12 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
 
   @override
   Future<void> delete(String id) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     final existing = await localRepo.getById(id);
     final wsId = existing?.workspaceId ?? 'default-workspace';
 
@@ -429,6 +553,7 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: wsId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -436,7 +561,9 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
   }
 
   void _safeSync(String workspaceId) {
-    syncEngine?.synchronize(workspaceId).catchError((_) => SyncResult(success: false));
+    syncEngine
+        ?.synchronize(workspaceId)
+        .catchError((_) => SyncResult(success: false));
   }
 }
 
@@ -444,15 +571,18 @@ class HybridBudgetRepository implements IBudgetRepository {
   final IBudgetRepository localRepo;
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
+  final String? Function()? getUserId;
 
   HybridBudgetRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
+    this.getUserId,
   });
 
   @override
-  Future<List<CategoryBudget>> getAll({String? workspaceId, int? month, int? year}) =>
+  Future<List<CategoryBudget>> getAll(
+          {String? workspaceId, int? month, int? year}) =>
       localRepo.getAll(workspaceId: workspaceId, month: month, year: year);
 
   @override
@@ -460,6 +590,12 @@ class HybridBudgetRepository implements IBudgetRepository {
 
   @override
   Future<void> save(CategoryBudget budget) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     await localRepo.save(budget);
     final wsId = budget.workspaceId ?? 'default-workspace';
 
@@ -472,6 +608,7 @@ class HybridBudgetRepository implements IBudgetRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: wsId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -480,6 +617,12 @@ class HybridBudgetRepository implements IBudgetRepository {
 
   @override
   Future<void> delete(String id) async {
+    final userId = getUserId?.call();
+    if (userId == null || userId.trim().isEmpty) {
+      throw StateError(
+        'Cannot perform mutation: active session has no authenticated user ID.',
+      );
+    }
     final existing = await localRepo.getById(id);
     final wsId = existing?.workspaceId ?? 'default-workspace';
 
@@ -494,6 +637,7 @@ class HybridBudgetRepository implements IBudgetRepository {
       clientVersion: 1,
       createdAt: DateTime.now(),
       workspaceId: wsId,
+      userId: userId,
     );
 
     await syncQueue.enqueue(op);
@@ -501,6 +645,8 @@ class HybridBudgetRepository implements IBudgetRepository {
   }
 
   void _safeSync(String workspaceId) {
-    syncEngine?.synchronize(workspaceId).catchError((_) => SyncResult(success: false));
+    syncEngine
+        ?.synchronize(workspaceId)
+        .catchError((_) => SyncResult(success: false));
   }
 }

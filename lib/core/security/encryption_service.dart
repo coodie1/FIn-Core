@@ -72,6 +72,9 @@ class HiveEncryptionService {
   /// Cached 256-bit key in memory. Exposed for testing fail-closed invariants.
   List<int>? get cachedKey => _cachedKey;
 
+  /// Underlying secure key store instance.
+  SecureKeyStore get keyStore => _keyStore;
+
   /// Retrieves or generates a 256-bit AES encryption key backed by platform secure storage.
   ///
   /// Enforces fail-closed semantics:
