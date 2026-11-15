@@ -55,6 +55,7 @@ class ServerApp {
       sync,
       jwtService: jwt,
       rbacGuard: rbac,
+      config: cfg,
     );
 
     return ServerApp(
@@ -101,18 +102,9 @@ class ServerApp {
     appRouter.mount('/', syncRoutes.router.call);
     appRouter.mount('/', docsRoutes.router.call);
 
-    // Build pipeline
+    // Build pipeline with secure CORS middleware
     final pipeline = Pipeline()
-        .addMiddleware(
-          corsHeaders(
-            headers: {
-              ACCESS_CONTROL_ALLOW_ORIGIN: '*',
-              ACCESS_CONTROL_ALLOW_METHODS: 'GET, POST, PUT, DELETE, OPTIONS',
-              ACCESS_CONTROL_ALLOW_HEADERS:
-                  'Origin, Content-Type, Authorization, Accept',
-            },
-          ),
-        )
+        .addMiddleware(secureCorsMiddleware(config))
         .addMiddleware(logRequests())
         .addMiddleware(rateLimitMiddleware(null, config.trustedProxies))
         .addMiddleware(
@@ -133,5 +125,57 @@ class ServerApp {
         .addHandler(appRouter.call);
 
     return pipeline;
+  }
+
+  /// Configures strict, non-wildcard CORS middleware backed by [EnvConfig].
+  ///
+  /// Invariants:
+  /// - Reflects the exact requesting origin only when allowlisted.
+  /// - Attaches `Vary: Origin` to ensure cache safety.
+  /// - Strictly omits `Access-Control-Allow-Credentials` so credentialed CORS is never enabled.
+  /// - Restricts allowed methods and headers to only those required by UdharBook.
+  /// - Explicitly returns 403 Forbidden for disallowed OPTIONS preflight requests.
+  /// - Normal requests without an Origin header (mobile apps, server-to-server) pass through untouched.
+  /// - Error responses (401, 403, 500) for allowed origins receive appropriate CORS headers.
+  static Middleware secureCorsMiddleware(EnvConfig config) {
+    final baseCors = corsHeaders(
+      headers: {
+        ACCESS_CONTROL_ALLOW_METHODS: 'GET, POST, PUT, DELETE, OPTIONS',
+        ACCESS_CONTROL_ALLOW_HEADERS:
+            'Origin, Content-Type, Authorization, Accept',
+        ACCESS_CONTROL_MAX_AGE: '86400',
+        VARY: 'Origin',
+      },
+      originChecker: config.isOriginAllowed,
+    );
+
+    return (Handler innerHandler) {
+      final corsHandler = baseCors(innerHandler);
+      return (Request request) async {
+        final origin = request.headers['origin'] ?? request.headers['Origin'];
+
+        // Disallowed preflight handling: explicitly reject unallowed browser preflights with 403 Forbidden
+        if (request.method == 'OPTIONS' &&
+            origin != null &&
+            !config.isOriginAllowed(origin)) {
+          return Response.forbidden('Origin not allowed by CORS policy.');
+        }
+
+        final response = await corsHandler(request);
+
+        // Explicitly omit Access-Control-Allow-Credentials so credentialed CORS is never enabled
+        final credKey = response.headers.keys.firstWhere(
+          (k) => k.toLowerCase() == 'access-control-allow-credentials',
+          orElse: () => '',
+        );
+        if (credKey.isNotEmpty) {
+          return response.change(
+            headers: {credKey: null, ACCESS_CONTROL_ALLOW_CREDENTIALS: null},
+          );
+        }
+
+        return response;
+      };
+    };
   }
 }

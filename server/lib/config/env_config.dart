@@ -17,6 +17,7 @@ class EnvConfig {
   final List<String> trustedProxies;
   final String appDbUser;
   final String appDbPassword;
+  final List<String> corsAllowedOrigins;
 
   /// Minimum secret length in characters (32 chars / 256 bits) for HMAC-SHA256 (HS256) per RFC 7518.
   static const int minSecretLength = 32;
@@ -98,6 +99,24 @@ class EnvConfig {
     }
   }
 
+  /// Validates whether a string is a well-formed RFC 6454 HTTP/HTTPS web origin (scheme://host[:port]).
+  static bool isValidOrigin(String origin) {
+    final trimmed = origin.trim();
+    if (trimmed.isEmpty || trimmed == '*') return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return false;
+    if (!uri.hasScheme || (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return false;
+    }
+    if (uri.host.isEmpty) return false;
+    // Origins must not contain paths, query parameters, or fragments
+    if (uri.path.isNotEmpty && uri.path != '/') return false;
+    if (uri.hasQuery || uri.hasFragment) return false;
+    // Port must be valid if specified
+    if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) return false;
+    return true;
+  }
+
   EnvConfig({
     required this.host,
     required this.port,
@@ -115,6 +134,7 @@ class EnvConfig {
     this.trustedProxies = const ['127.0.0.1', '::1'],
     this.appDbUser = 'udharbook_app',
     this.appDbPassword = 'udharbook_app_pw',
+    this.corsAllowedOrigins = const [],
   }) {
     final isProd = environment.toLowerCase() == 'production';
     if (isProd && enableMockAuth) {
@@ -128,6 +148,78 @@ class EnvConfig {
         refreshSecret: refreshSecret,
       );
     }
+
+    for (final origin in corsAllowedOrigins) {
+      if (origin == '*' || origin.trim() == '*') {
+        if (isProd) {
+          throw StateError(
+            'SECURITY CRITICAL: Wildcard "*" is strictly forbidden in CORS_ALLOWED_ORIGINS in production mode.',
+          );
+        } else {
+          throw StateError(
+            'SECURITY CRITICAL: Wildcard "*" is strictly forbidden in CORS_ALLOWED_ORIGINS.',
+          );
+        }
+      }
+      if (!isValidOrigin(origin)) {
+        throw StateError(
+          'SECURITY CRITICAL: Malformed origin "$origin" in CORS_ALLOWED_ORIGINS.',
+        );
+      }
+    }
+  }
+
+  /// Evaluates whether an incoming requesting origin is permitted by the CORS policy.
+  bool isOriginAllowed(String origin) {
+    final trimmed = origin.trim();
+    if (trimmed.isEmpty) return false;
+
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        !uri.hasScheme ||
+        (uri.scheme != 'http' && uri.scheme != 'https') ||
+        uri.host.isEmpty) {
+      return false;
+    }
+
+    final isProd = environment.toLowerCase() == 'production';
+    final host = uri.host.toLowerCase();
+    final scheme = uri.scheme.toLowerCase();
+    final port = uri.hasPort ? uri.port : null;
+
+    // Development/test defaults: allow http://localhost and http://127.0.0.1 on any valid port
+    if (!isProd) {
+      if (host == 'localhost' || host == '127.0.0.1') {
+        if (port == null || (port >= 1 && port <= 65535)) {
+          return true;
+        }
+      }
+    }
+
+    final normalized = port != null
+        ? '$scheme://$host:$port'
+        : '$scheme://$host';
+
+    for (final allowed in corsAllowedOrigins) {
+      final allowedUri = Uri.tryParse(allowed.trim());
+      if (allowedUri != null &&
+          allowedUri.hasScheme &&
+          allowedUri.host.isNotEmpty) {
+        final aHost = allowedUri.host.toLowerCase();
+        final aScheme = allowedUri.scheme.toLowerCase();
+        final aPort = allowedUri.hasPort ? allowedUri.port : null;
+        final aNormalized = aPort != null
+            ? '$aScheme://$aHost:$aPort'
+            : '$aScheme://$aHost';
+        if (normalized == aNormalized) {
+          return true;
+        }
+      } else if (allowed.trim().toLowerCase() == normalized) {
+        return true;
+      }
+    }
+
+    return false;
   }
 
   EnvConfig toAppRoleConfig() {
@@ -148,6 +240,7 @@ class EnvConfig {
       trustedProxies: trustedProxies,
       appDbUser: appDbUser,
       appDbPassword: appDbPassword,
+      corsAllowedOrigins: corsAllowedOrigins,
     );
   }
 
@@ -192,6 +285,38 @@ class EnvConfig {
       );
     }
 
+    final rawCors = env['CORS_ALLOWED_ORIGINS'];
+    final List<String> corsAllowedOrigins;
+    if (rawCors != null && rawCors.trim().isNotEmpty) {
+      final parsed = rawCors
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      for (final origin in parsed) {
+        if (origin == '*' || origin.trim() == '*') {
+          if (isProd) {
+            throw StateError(
+              'SECURITY CRITICAL: Wildcard "*" is strictly forbidden in CORS_ALLOWED_ORIGINS in production mode.',
+            );
+          } else {
+            throw StateError(
+              'SECURITY CRITICAL: Wildcard "*" is strictly forbidden in CORS_ALLOWED_ORIGINS.',
+            );
+          }
+        }
+        if (!isValidOrigin(origin)) {
+          throw StateError(
+            'SECURITY CRITICAL: Malformed origin "$origin" in CORS_ALLOWED_ORIGINS.',
+          );
+        }
+      }
+      corsAllowedOrigins = List.unmodifiable(parsed);
+    } else {
+      // In production or when unset: fail closed with an empty list
+      corsAllowedOrigins = const [];
+    }
+
     return EnvConfig(
       host: env['HOST'] ?? '0.0.0.0',
       port: int.tryParse(env['PORT'] ?? '') ?? 8080,
@@ -215,6 +340,7 @@ class EnvConfig {
           : const ['127.0.0.1', '::1'],
       appDbUser: env['APP_DB_USER'] ?? 'udharbook_app',
       appDbPassword: appDbPassword,
+      corsAllowedOrigins: corsAllowedOrigins,
     );
   }
 }

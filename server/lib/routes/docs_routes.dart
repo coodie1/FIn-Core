@@ -1,4 +1,5 @@
 import 'dart:io';
+
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 
@@ -48,10 +49,7 @@ class DocsRoutes {
       final spec = _loadOpenApiSpec();
       return Response.ok(
         spec,
-        headers: {
-          'content-type': 'text/yaml; charset=utf-8',
-          'access-control-allow-origin': '*',
-        },
+        headers: {'content-type': 'text/yaml; charset=utf-8'},
       );
     });
 
