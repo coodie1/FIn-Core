@@ -426,6 +426,7 @@ void main() {
       final hybridRepo = HybridTransactionRepository(
         localRepo: localRepo,
         syncQueue: syncQueue,
+        getUserId: () => 'mock-user-1',
       );
 
       final txn = LedgerTransaction(
@@ -461,6 +462,7 @@ void main() {
         localRepo: localRepo,
         syncQueue: syncQueue,
         activeWorkspaceId: 'ws-market',
+        getUserId: () => 'mock-user-1',
       );
 
       final person = Person(
@@ -488,6 +490,7 @@ void main() {
       final hybridRepo = HybridWorkspaceRepository(
         localRepo: localRepo,
         syncQueue: syncQueue,
+        getUserId: () => 'mock-user-1',
       );
 
       final ws = Workspace(
@@ -516,6 +519,7 @@ void main() {
         localRepo: localRepo,
         syncQueue: syncQueue,
         activeWorkspaceId: 'ws-settle',
+        getUserId: () => 'mock-user-1',
       );
 
       final settlement = Settlement(
@@ -544,6 +548,7 @@ void main() {
         localRepo: localRepo,
         syncQueue: syncQueue,
         activeWorkspaceId: 'ws-rem',
+        getUserId: () => 'mock-user-1',
       );
 
       final reminder = ScheduledReminder(
@@ -574,6 +579,7 @@ void main() {
       final hybridRepo = HybridRecurringBillRepository(
         localRepo: localRepo,
         syncQueue: syncQueue,
+        getUserId: () => 'mock-user-1',
       );
 
       final bill = RecurringBill(
@@ -613,6 +619,7 @@ void main() {
       final hybridRepo = HybridBudgetRepository(
         localRepo: localRepo,
         syncQueue: syncQueue,
+        getUserId: () => 'mock-user-1',
       );
 
       final budget = CategoryBudget(

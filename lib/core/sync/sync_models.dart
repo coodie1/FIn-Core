@@ -11,7 +11,8 @@ enum SyncState {
 
 class PendingSyncOperation {
   final String id;
-  final String entityType; // 'person', 'transaction', 'shared_expense', 'settlement', 'reminder', 'recurring_bill', 'budget'
+  final String
+      entityType; // 'person', 'transaction', 'shared_expense', 'settlement', 'reminder', 'recurring_bill', 'budget'
   final String entityId;
   final String action; // 'upsert' | 'delete'
   final Map<String, dynamic> snapshot;
@@ -19,6 +20,9 @@ class PendingSyncOperation {
   final DateTime createdAt;
   final int retryCount;
   final String workspaceId;
+  final String? userId;
+  final String? storageKey;
+  final String? rawPayload;
 
   PendingSyncOperation({
     required this.id,
@@ -30,10 +34,18 @@ class PendingSyncOperation {
     required this.createdAt,
     this.retryCount = 0,
     required this.workspaceId,
+    this.userId,
+    this.storageKey,
+    this.rawPayload,
   });
+
+  String get effectiveStorageKey => storageKey ?? id;
 
   PendingSyncOperation copyWith({
     int? retryCount,
+    String? userId,
+    String? storageKey,
+    String? rawPayload,
   }) {
     return PendingSyncOperation(
       id: id,
@@ -45,6 +57,9 @@ class PendingSyncOperation {
       createdAt: createdAt,
       retryCount: retryCount ?? this.retryCount,
       workspaceId: workspaceId,
+      userId: userId ?? this.userId,
+      storageKey: storageKey ?? this.storageKey,
+      rawPayload: rawPayload ?? this.rawPayload,
     );
   }
 
@@ -59,6 +74,7 @@ class PendingSyncOperation {
       createdAt: DateTime.parse(json['created_at'] as String),
       retryCount: json['retry_count'] as int? ?? 0,
       workspaceId: json['workspace_id'] as String,
+      userId: json['user_id'] as String?,
     );
   }
 
@@ -72,12 +88,30 @@ class PendingSyncOperation {
         'created_at': createdAt.toIso8601String(),
         'retry_count': retryCount,
         'workspace_id': workspaceId,
+        if (userId != null) 'user_id': userId,
       };
 
   String serialize() => jsonEncode(toJson());
 
   static PendingSyncOperation deserialize(String jsonStr) =>
-      PendingSyncOperation.fromJson(jsonDecode(jsonStr) as Map<String, dynamic>);
+      PendingSyncOperation.fromJson(
+          jsonDecode(jsonStr) as Map<String, dynamic>);
+}
+
+/// Explicit model representing a persisted queue record, preserving the actual
+/// Hive storage key, the internal operation ID, and the raw serialized payload.
+class SyncQueueEntry {
+  final String storageKey;
+  final String operationId;
+  final String rawPayload;
+  final PendingSyncOperation? operation;
+
+  const SyncQueueEntry({
+    required this.storageKey,
+    required this.operationId,
+    required this.rawPayload,
+    this.operation,
+  });
 }
 
 class SyncStatus {
@@ -105,7 +139,8 @@ class SyncStatus {
     return SyncStatus(
       state: state ?? this.state,
       lastSyncTime: lastSyncTime ?? this.lastSyncTime,
-      pendingOperationsCount: pendingOperationsCount ?? this.pendingOperationsCount,
+      pendingOperationsCount:
+          pendingOperationsCount ?? this.pendingOperationsCount,
       lastSyncVersion: lastSyncVersion ?? this.lastSyncVersion,
       lastError: lastError,
     );

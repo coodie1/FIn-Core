@@ -12,6 +12,12 @@ abstract class ISyncQueue {
   Future<void> incrementRetry(String operationId);
   Future<int> count({String? workspaceId});
   Future<void> clear();
+  Future<void> quarantineRecord(
+    String storageKey,
+    String raw, {
+    QuarantineErrorCategory? errorCategory,
+    String? errorMessage,
+  });
 }
 
 /// Structured categories for deserialization / corruption failures.
@@ -19,6 +25,8 @@ enum QuarantineErrorCategory {
   corruptedJson,
   missingRequiredFields,
   invalidSchema,
+  unattributedLegacyOperation,
+  sessionOwnerMismatch,
   unknown,
 }
 
@@ -156,8 +164,12 @@ class HiveSyncQueue implements ISyncQueue {
 
       try {
         final op = PendingSyncOperation.deserialize(raw);
-        if (workspaceId == null || op.workspaceId == workspaceId) {
-          validOps.add(op);
+        final opWithKey = op.copyWith(
+          storageKey: storageKey,
+          rawPayload: raw,
+        );
+        if (workspaceId == null || opWithKey.workspaceId == workspaceId) {
+          validOps.add(opWithKey);
         }
       } catch (e) {
         malformedEntries[storageKey] = raw;
@@ -184,6 +196,7 @@ class HiveSyncQueue implements ISyncQueue {
   @override
   Future<void> dequeue(List<String> operationIds) async {
     await box.deleteAll(operationIds);
+    await box.flush();
   }
 
   @override
@@ -223,12 +236,28 @@ class HiveSyncQueue implements ISyncQueue {
     await box.clear();
   }
 
-  /// Explicitly quarantines a malformed queue record.
+  /// Explicitly quarantines a malformed or unauthorized queue record.
   /// Durably writes the quarantine entry before removing it from the queue.
-  Future<void> quarantineRecord(String storageKey, String raw) =>
-      _quarantineEntry(storageKey, raw);
+  @override
+  Future<void> quarantineRecord(
+    String storageKey,
+    String raw, {
+    QuarantineErrorCategory? errorCategory,
+    String? errorMessage,
+  }) =>
+      _quarantineEntry(
+        storageKey,
+        raw,
+        errorCategory: errorCategory,
+        errorMessage: errorMessage,
+      );
 
-  Future<void> _quarantineEntry(String storageKey, String raw) async {
+  Future<void> _quarantineEntry(
+    String storageKey,
+    String raw, {
+    QuarantineErrorCategory? errorCategory,
+    String? errorMessage,
+  }) async {
     final targetBox = _effectiveQuarantineBox;
     if (targetBox == null) {
       // Quarantine box not configured; do not delete original record from queue
@@ -252,6 +281,7 @@ class HiveSyncQueue implements ISyncQueue {
         // Idempotency: exact same payload already quarantined in an earlier cycle;
         // safely delete the leftover active record to unblock queue processing.
         await box.delete(storageKey);
+        await box.flush();
         return;
       }
 
@@ -269,13 +299,15 @@ class HiveSyncQueue implements ISyncQueue {
     }
 
     final metadata = QuarantinedSyncOperation.extractMetadataSafely(raw);
-    final errorCategory = QuarantinedSyncOperation.categorizeError(raw);
+    final category =
+        errorCategory ?? QuarantinedSyncOperation.categorizeError(raw);
+    final message = errorMessage ?? 'Failed to deserialize queue entry';
     final record = QuarantinedSyncOperation(
       storageKey: chosenQuarantineKey,
       rawPayload: raw,
       quarantinedAt: DateTime.now().toUtc(),
-      errorCategory: errorCategory,
-      errorMessage: 'Failed to deserialize queue entry',
+      errorCategory: category,
+      errorMessage: message,
       operationId: metadata['id'],
       workspaceId: metadata['workspace_id'],
       entityType: metadata['entity_type'],
@@ -290,6 +322,12 @@ class HiveSyncQueue implements ISyncQueue {
     final verified = targetBox.get(chosenQuarantineKey);
     if (verified != null && targetBox.containsKey(chosenQuarantineKey)) {
       await box.delete(storageKey);
+      await box.flush();
+      if (box.containsKey(storageKey)) {
+        throw StateError(
+          'Failed to verify deletion of active queue record for storageKey: $storageKey',
+        );
+      }
     } else {
       throw StateError(
         'Failed to verify quarantine persistence for key: $chosenQuarantineKey',
@@ -368,6 +406,8 @@ class HiveSyncQueue implements ISyncQueue {
 
 class InMemorySyncQueue implements ISyncQueue {
   final Map<String, PendingSyncOperation> _items = {};
+  final Map<String, QuarantinedSyncOperation> _quarantined = {};
+  bool failQuarantine = false;
 
   @override
   Future<void> enqueue(PendingSyncOperation op) async {
@@ -379,8 +419,12 @@ class InMemorySyncQueue implements ISyncQueue {
     int limit = 50,
     String? workspaceId,
   }) async {
-    final ops = _items.values
-        .where((op) => workspaceId == null || op.workspaceId == workspaceId)
+    final ops = _items.entries
+        .where((e) => workspaceId == null || e.value.workspaceId == workspaceId)
+        .map((e) => e.value.copyWith(
+              storageKey: e.key,
+              rawPayload: e.value.serialize(),
+            ))
         .toList();
     ops.sort((a, b) {
       final comp = a.createdAt.compareTo(b.createdAt);
@@ -415,4 +459,34 @@ class InMemorySyncQueue implements ISyncQueue {
   Future<void> clear() async {
     _items.clear();
   }
+
+  @override
+  Future<void> quarantineRecord(
+    String storageKey,
+    String raw, {
+    QuarantineErrorCategory? errorCategory,
+    String? errorMessage,
+  }) async {
+    if (failQuarantine) {
+      throw StateError('Simulated quarantine failure for key $storageKey');
+    }
+    final metadata = QuarantinedSyncOperation.extractMetadataSafely(raw);
+    _quarantined[storageKey] = QuarantinedSyncOperation(
+      storageKey: storageKey,
+      rawPayload: raw,
+      quarantinedAt: DateTime.now().toUtc(),
+      errorCategory: errorCategory ?? QuarantineErrorCategory.unknown,
+      errorMessage: errorMessage ?? 'Quarantined operation',
+      operationId: metadata['id'] ?? storageKey,
+      workspaceId: metadata['workspace_id'],
+      entityType: metadata['entity_type'],
+      action: metadata['action'],
+    );
+    _items.remove(storageKey);
+  }
+
+  Future<int> quarantinedCount() async => _quarantined.length;
+  Future<List<QuarantinedSyncOperation>> getQuarantinedOperations() async =>
+      _quarantined.values.toList();
+  Future<void> clearQuarantine() async => _quarantined.clear();
 }

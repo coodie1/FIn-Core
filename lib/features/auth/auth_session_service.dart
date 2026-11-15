@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
+import 'package:uuid/uuid.dart';
+import '../../core/security/session_security_manager.dart';
 
 class UserProfile {
   final String id;
@@ -35,7 +37,9 @@ class AuthSessionService extends ChangeNotifier {
   UserProfile? _currentUser;
   String? _accessToken;
   String? _refreshToken;
+  String? _sessionId;
   bool _isLoading = false;
+  SessionSecurityManager? _securityManager;
 
   AuthSessionService({
     this.apiBaseUrl = 'http://localhost:8080',
@@ -44,11 +48,19 @@ class AuthSessionService extends ChangeNotifier {
   UserProfile? get currentUser => _currentUser;
   String? get accessToken => _accessToken;
   String? get refreshToken => _refreshToken;
+  String? get sessionId => _sessionId;
   bool get isAuthenticated => _accessToken != null && _currentUser != null;
   bool get isLoading => _isLoading;
+  SessionSecurityManager? get securityManager => _securityManager;
+
+  /// Attaches the centralized session security manager.
+  void attachSecurityManager(SessionSecurityManager manager) {
+    _securityManager = manager;
+  }
 
   /// Fast mock login for offline or demo use (strictly disabled in release builds)
   void loginMock({
+    String? id,
     String name = 'Umair Khan',
     String email = 'umair@udharbook.app',
     String role = 'owner',
@@ -59,14 +71,21 @@ class AuthSessionService extends ChangeNotifier {
         'Mock authentication is strictly disabled in release builds.',
       );
     }
+    if (_securityManager != null && _securityManager!.isCleanupFailed) {
+      throw const SessionSecurityException(
+        'Cannot authenticate: previous session cleanup failed and local storage is contaminated.',
+      );
+    }
+    _sessionId = const Uuid().v4();
     _currentUser = UserProfile(
-      id: 'mock-user-1',
+      id: id ?? 'mock-user-1',
       displayName: name,
       email: email,
       workspaces: {workspaceId: role},
     );
     _accessToken = 'mock-jwt-access-token';
     _refreshToken = 'mock-jwt-refresh-token';
+    _securityManager?.notifyAuthenticated();
     notifyListeners();
   }
 
@@ -77,6 +96,12 @@ class AuthSessionService extends ChangeNotifier {
     String? deviceId,
     http.Client? client,
   }) async {
+    if (_securityManager != null && _securityManager!.isCleanupFailed) {
+      throw const SessionSecurityException(
+        'Cannot authenticate: previous session cleanup failed and local storage is contaminated.',
+      );
+    }
+
     _isLoading = true;
     notifyListeners();
 
@@ -103,10 +128,12 @@ class AuthSessionService extends ChangeNotifier {
           if (accessToken != null &&
               accessToken.isNotEmpty &&
               userJson != null) {
+            _sessionId = const Uuid().v4();
             _accessToken = accessToken;
             _refreshToken = refreshToken;
             _currentUser = UserProfile.fromJson(userJson);
             _isLoading = false;
+            _securityManager?.notifyAuthenticated();
             notifyListeners();
             return true;
           }
@@ -129,10 +156,22 @@ class AuthSessionService extends ChangeNotifier {
     }
   }
 
-  void logout() {
+  /// Invalidates authenticated session memory. Called during secure teardown.
+  void clearSessionMemory() {
     _currentUser = null;
     _accessToken = null;
     _refreshToken = null;
+    _sessionId = null;
     notifyListeners();
+  }
+
+  /// Centralized logout sequence. Delegates to [SessionSecurityManager] when configured,
+  /// guaranteeing that all local financial data and pending queues are cleared and verified.
+  Future<void> logout() async {
+    if (_securityManager != null) {
+      await _securityManager!.logout();
+    } else {
+      clearSessionMemory();
+    }
   }
 }

@@ -13,6 +13,7 @@ import 'features/auth/auth_session_service.dart';
 import 'features/nlp/llm_gateway.dart';
 import 'presentation/udhar_app.dart';
 import 'core/security/encryption_service.dart';
+import 'core/security/session_security_manager.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
@@ -73,6 +74,9 @@ Future<void> main() async {
   final syncEngine = SyncEngine(
     queue: syncQueue,
     transport: syncTransport,
+    isAuthenticated: () => authService.isAuthenticated,
+    getActiveUserId: () => authService.currentUser?.id,
+    getActiveSessionId: () => authService.sessionId,
     onApplyPulledEntities: (entityType, entities) async {
       for (final item in entities) {
         final id = item['id']?.toString();
@@ -133,45 +137,84 @@ Future<void> main() async {
     },
   );
 
+  // Centralized Session Security Manager (SEC-05)
+  final sessionSecurityManager = SessionSecurityManager(
+    authService: authService,
+    userBoxes: [
+      peopleBox,
+      transactionsBox,
+      workspacesBox,
+      expensesBox,
+      settlementBox,
+      remindersBox,
+      recurringBillsBox,
+      budgetsBox,
+    ],
+    syncQueue: syncQueue,
+    syncEngine: syncEngine,
+    markerStore: SecureKeyStoreCleanupMarkerStore(
+      keyStore: encryptionService.keyStore,
+    ),
+  );
+
+  // Crash-safe Startup Recovery: Complete interrupted logout and verify storage isolation
+  try {
+    await sessionSecurityManager.performStartupRecovery();
+  } catch (e) {
+    runApp(StorageErrorApp(
+      errorMessage:
+          'Storage security initialization failed: storage cannot be safely verified ($e)',
+    ));
+    return;
+  }
+
   final people = HybridPersonRepository(
     localRepo: hivePeople,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
+    getUserId: () => authService.currentUser?.id,
   );
   final transactions = HybridTransactionRepository(
     localRepo: hiveTransactions,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
+    getUserId: () => authService.currentUser?.id,
   );
   final workspaces = HybridWorkspaceRepository(
     localRepo: hiveWorkspaces,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
+    getUserId: () => authService.currentUser?.id,
   );
   final expenses = HybridSharedExpenseRepository(
     localRepo: hiveExpenses,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
+    getUserId: () => authService.currentUser?.id,
   );
   final settlements = HybridSettlementRepository(
     localRepo: HiveSettlementRepository(settlementBox),
     syncQueue: syncQueue,
     syncEngine: syncEngine,
+    getUserId: () => authService.currentUser?.id,
   );
   final hybridReminders = HybridReminderRepository(
     localRepo: reminders,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
+    getUserId: () => authService.currentUser?.id,
   );
   final hybridBills = HybridRecurringBillRepository(
     localRepo: recurringBills,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
+    getUserId: () => authService.currentUser?.id,
   );
   final hybridBudgets = HybridBudgetRepository(
     localRepo: budgets,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
+    getUserId: () => authService.currentUser?.id,
   );
 
   await SeedData.load(
@@ -188,6 +231,7 @@ Future<void> main() async {
     MultiProvider(
       providers: [
         ChangeNotifierProvider<AuthSessionService>.value(value: authService),
+        Provider<SessionSecurityManager>.value(value: sessionSecurityManager),
         Provider<SyncEngine>.value(value: syncEngine),
         Provider<ISyncQueue>.value(value: syncQueue),
         Provider<IPersonRepository>.value(value: people),
