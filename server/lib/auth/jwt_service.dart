@@ -1,4 +1,5 @@
 import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
+
 import '../config/env_config.dart';
 
 class TokenPair {
@@ -13,17 +14,18 @@ class TokenPair {
   });
 
   Map<String, dynamic> toJson() => {
-        'access_token': accessToken,
-        'refresh_token': refreshToken,
-        'token_type': 'Bearer',
-        'expires_in': expiresInSeconds,
-      };
+    'access_token': accessToken,
+    'refresh_token': refreshToken,
+    'token_type': 'Bearer',
+    'expires_in': expiresInSeconds,
+  };
 }
 
 class JwtUserClaims {
   final String userId;
   final String? email;
-  final Map<String, String> workspaces; // workspaceId -> role ('owner'|'admin'|'editor'|'viewer')
+  final Map<String, String>
+  workspaces; // workspaceId -> role ('owner'|'admin'|'editor'|'viewer')
   final String? deviceId;
 
   JwtUserClaims({
@@ -49,11 +51,11 @@ class JwtUserClaims {
   }
 
   Map<String, dynamic> toMap() => {
-        'sub': userId,
-        if (email != null) 'email': email,
-        'workspaces': workspaces,
-        if (deviceId != null) 'device_id': deviceId,
-      };
+    'sub': userId,
+    if (email != null) 'email': email,
+    'workspaces': workspaces,
+    if (deviceId != null) 'device_id': deviceId,
+  };
 }
 
 class JwtService {
@@ -111,11 +113,13 @@ class JwtService {
       );
       return JwtUserClaims.fromMap(jwt.payload as Map<String, dynamic>);
     } on JWTExpiredException {
-      throw FormatException('Token has expired');
-    } on JWTInvalidException catch (e) {
-      throw FormatException('Invalid token: ${e.message}');
-    } catch (e) {
-      throw FormatException('Token verification failed: $e');
+      throw const FormatException('Token has expired');
+    } on JWTInvalidException {
+      throw const FormatException('Invalid token');
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw const FormatException('Token verification failed');
     }
   }
 
@@ -130,20 +134,22 @@ class JwtService {
       );
       final payload = jwt.payload as Map<String, dynamic>;
       if (payload['type'] != 'refresh') {
-        throw FormatException('Invalid token type for refresh');
+        throw const FormatException('Invalid token type for refresh');
       }
 
       if (expectedDeviceId != null &&
           payload['device_id'] != null &&
           payload['device_id'] != expectedDeviceId) {
-        throw FormatException('Device ID mismatch');
+        throw const FormatException('Device ID mismatch');
       }
 
       return payload['sub'] as String;
     } on JWTExpiredException {
-      throw FormatException('Refresh token has expired');
-    } catch (e) {
-      throw FormatException('Invalid refresh token: $e');
+      throw const FormatException('Refresh token has expired');
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      throw const FormatException('Invalid refresh token');
     }
   }
 }

@@ -1,7 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
+
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
+
 import '../auth/firebase_verifier.dart';
 import '../auth/jwt_service.dart';
 import '../db/db_service.dart';
@@ -23,27 +26,57 @@ class AuthRoutes {
 
     // POST /api/v1/auth/login
     router.post('/api/v1/auth/login', (Request request) async {
+      final String bodyStr;
       try {
-        final bodyStr = await request.readAsString();
-        if (bodyStr.trim().isEmpty) {
-          return ApiError.badRequest('Request body cannot be empty.');
-        }
+        bodyStr = await request.readAsString();
+      } catch (e, st) {
+        stderr.writeln(
+          '[AuthRoutes] Unexpected error reading login request body: $e\n$st',
+        );
+        return ApiError.internal(
+          'An unexpected error occurred during authentication.',
+        );
+      }
 
-        final body = jsonDecode(bodyStr);
-        if (body is! Map<String, dynamic>) {
-          return ApiError.badRequest('Expected JSON object payload.');
-        }
+      if (bodyStr.trim().isEmpty) {
+        return ApiError.badRequest('Request body cannot be empty.');
+      }
 
-        final idToken = body['idToken'] as String? ?? body['id_token'] as String?;
-        final deviceId = body['deviceId'] as String? ?? body['device_id'] as String?;
+      final dynamic body;
+      try {
+        body = jsonDecode(bodyStr);
+      } on FormatException {
+        return ApiError.badRequest('Malformed JSON payload.');
+      }
 
-        if (idToken == null || idToken.trim().isEmpty) {
-          return ApiError.badRequest('Missing required field: idToken');
-        }
+      if (body is! Map<String, dynamic>) {
+        return ApiError.badRequest('Expected JSON object payload.');
+      }
 
-        // 1. Verify Firebase token
-        final firebaseUser = await firebaseVerifier.verifyIdToken(idToken);
+      final idToken = body['idToken'] as String? ?? body['id_token'] as String?;
+      final deviceId =
+          body['deviceId'] as String? ?? body['device_id'] as String?;
 
+      if (idToken == null || idToken.trim().isEmpty) {
+        return ApiError.badRequest('Missing required field: idToken');
+      }
+
+      // 1. Verify Firebase token
+      final FirebaseDecodedUser firebaseUser;
+      try {
+        firebaseUser = await firebaseVerifier.verifyIdToken(idToken);
+      } on FormatException {
+        return ApiError.unauthorized('Invalid credentials.');
+      } catch (e, st) {
+        stderr.writeln(
+          '[AuthRoutes] Unexpected error verifying Firebase token: $e\n$st',
+        );
+        return ApiError.internal(
+          'An unexpected error occurred during authentication.',
+        );
+      }
+
+      try {
         String userId;
         Map<String, String> userWorkspaces = {};
 
@@ -132,28 +165,70 @@ class AuthRoutes {
           jsonEncode(responsePayload),
           headers: {'content-type': 'application/json'},
         );
-      } catch (e) {
-        return ApiError.unauthorized('Authentication failed: $e');
+      } catch (e, st) {
+        stderr.writeln(
+          '[AuthRoutes] Unexpected database or server error during login: $e\n$st',
+        );
+        return ApiError.internal(
+          'An unexpected error occurred during authentication.',
+        );
       }
     });
 
     // POST /api/v1/auth/refresh
     router.post('/api/v1/auth/refresh', (Request request) async {
+      final String bodyStr;
       try {
-        final bodyStr = await request.readAsString();
-        final body = jsonDecode(bodyStr) as Map<String, dynamic>;
-        final refreshToken = body['refreshToken'] as String? ?? body['refresh_token'] as String?;
-        final deviceId = body['deviceId'] as String? ?? body['device_id'] as String?;
+        bodyStr = await request.readAsString();
+      } catch (e, st) {
+        stderr.writeln(
+          '[AuthRoutes] Unexpected error reading refresh request body: $e\n$st',
+        );
+        return ApiError.internal(
+          'An unexpected error occurred while refreshing session.',
+        );
+      }
 
-        if (refreshToken == null || refreshToken.trim().isEmpty) {
-          return ApiError.badRequest('Missing required field: refreshToken');
-        }
+      if (bodyStr.trim().isEmpty) {
+        return ApiError.badRequest('Request body cannot be empty.');
+      }
 
-        final userId = jwtService.verifyRefreshToken(
+      final dynamic body;
+      try {
+        body = jsonDecode(bodyStr);
+      } on FormatException {
+        return ApiError.badRequest('Malformed JSON payload.');
+      }
+
+      if (body is! Map<String, dynamic>) {
+        return ApiError.badRequest('Expected JSON object payload.');
+      }
+
+      final refreshToken =
+          body['refreshToken'] as String? ?? body['refresh_token'] as String?;
+      final deviceId =
+          body['deviceId'] as String? ?? body['device_id'] as String?;
+
+      if (refreshToken == null || refreshToken.trim().isEmpty) {
+        return ApiError.badRequest('Missing required field: refreshToken');
+      }
+
+      final String userId;
+      try {
+        userId = jwtService.verifyRefreshToken(
           refreshToken,
           expectedDeviceId: deviceId,
         );
+      } on FormatException {
+        return ApiError.unauthorized('Invalid or expired refresh token.');
+      } catch (e, st) {
+        stderr.writeln(
+          '[AuthRoutes] Unexpected error verifying refresh token: $e\n$st',
+        );
+        return ApiError.unauthorized('Invalid or expired refresh token.');
+      }
 
+      try {
         Map<String, String> userWorkspaces = {};
         String? email;
 
@@ -194,10 +269,13 @@ class AuthRoutes {
           jsonEncode(tokenPair.toJson()),
           headers: {'content-type': 'application/json'},
         );
-      } on FormatException catch (e) {
-        return ApiError.unauthorized(e.message);
-      } catch (e) {
-        return ApiError.unauthorized('Token refresh failed: $e');
+      } catch (e, st) {
+        stderr.writeln(
+          '[AuthRoutes] Unexpected database or server error during token refresh: $e\n$st',
+        );
+        return ApiError.internal(
+          'An unexpected error occurred while refreshing session.',
+        );
       }
     });
 
