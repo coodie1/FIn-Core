@@ -196,7 +196,10 @@ void main() {
 
       final body = jsonDecode(await res.readAsString());
       expect(body['error']['code'], equals('UNAUTHORIZED'));
-      expect(body['error']['message'], equals('Invalid or expired authentication token.'));
+      expect(
+        body['error']['message'],
+        equals('Invalid or expired authentication token.'),
+      );
     });
 
     test('blocks protected path with expired Bearer token and returns sanitized message', () async {
@@ -220,33 +223,45 @@ void main() {
 
       final body = jsonDecode(await res.readAsString());
       expect(body['error']['code'], equals('UNAUTHORIZED'));
-      expect(body['error']['message'], equals('Invalid or expired authentication token.'));
-    });
-
-    test('does not intercept or convert downstream handler exceptions into 401', () async {
-      final tokenPair = jwtService.generateTokenPair(JwtUserClaims(
-        userId: 'verified-user-789',
-        workspaces: {'ws-1': 'admin'},
-      ));
-
-      final throwingPipeline = const Pipeline()
-          .addMiddleware(authMiddleware(jwtService, publicPaths: {'/health'}))
-          .addHandler((req) => throw FormatException('Downstream custom format error'));
-
-      final req = Request(
-        'GET',
-        Uri.parse('http://localhost/api/v1/workspaces'),
-        headers: {'Authorization': 'Bearer ${tokenPair.accessToken}'},
-      );
-
       expect(
-        () => throwingPipeline(req),
-        throwsA(isA<FormatException>().having(
-          (e) => e.message,
-          'message',
-          equals('Downstream custom format error'),
-        )),
+        body['error']['message'],
+        equals('Invalid or expired authentication token.'),
       );
     });
+
+    test(
+      'does not intercept or convert downstream handler exceptions into 401',
+      () async {
+        final tokenPair = jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: 'verified-user-789',
+            workspaces: {'ws-1': 'admin'},
+          ),
+        );
+
+        final throwingPipeline = const Pipeline()
+            .addMiddleware(authMiddleware(jwtService, publicPaths: {'/health'}))
+            .addHandler(
+              (req) => throw FormatException('Downstream custom format error'),
+            );
+
+        final req = Request(
+          'GET',
+          Uri.parse('http://localhost/api/v1/workspaces'),
+          headers: {'Authorization': 'Bearer ${tokenPair.accessToken}'},
+        );
+
+        expect(
+          () => throwingPipeline(req),
+          throwsA(
+            isA<FormatException>().having(
+              (e) => e.message,
+              'message',
+              equals('Downstream custom format error'),
+            ),
+          ),
+        );
+      },
+    );
   });
 }
