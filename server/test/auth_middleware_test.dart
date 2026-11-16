@@ -1,7 +1,6 @@
 import 'dart:convert';
 
 import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
-import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
 import 'package:shelf/shelf.dart';
 import 'package:server/auth/auth_middleware.dart';
 import 'package:server/auth/jwt_service.dart';
