@@ -1,4 +1,5 @@
 import 'package:shelf/shelf.dart';
+
 import '../models/api_error.dart';
 import 'jwt_service.dart';
 
@@ -27,8 +28,8 @@ Middleware authMiddleware(
         return innerHandler(request);
       }
 
-      final authHeader = request.headers['Authorization'] ??
-          request.headers['authorization'];
+      final authHeader =
+          request.headers['Authorization'] ?? request.headers['authorization'];
 
       if (authHeader == null || !authHeader.startsWith('Bearer ')) {
         return ApiError.unauthorized(
@@ -41,21 +42,21 @@ Middleware authMiddleware(
         return ApiError.unauthorized('Empty Bearer token provided.');
       }
 
+      final JwtUserClaims claims;
       try {
-        final claims = jwtService.verifyAccessToken(token);
-
-        // Inject claims into context
-        final updatedRequest = request.change(context: {
-          'auth': claims,
-          'userId': claims.userId,
-        });
-
-        return await innerHandler(updatedRequest);
-      } on FormatException catch (e) {
-        return ApiError.unauthorized(e.message);
-      } catch (e) {
-        return ApiError.unauthorized('Invalid or expired authentication token.');
+        claims = jwtService.verifyAccessToken(token);
+      } catch (_) {
+        return ApiError.unauthorized(
+          'Invalid or expired authentication token.',
+        );
       }
+
+      // Inject claims into context
+      final updatedRequest = request.change(
+        context: {'auth': claims, 'userId': claims.userId},
+      );
+
+      return await innerHandler(updatedRequest);
     };
   };
 }
