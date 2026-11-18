@@ -11,6 +11,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   postgres-rls-integration:
     name: PostgreSQL 16 Live RLS & Server Suite
@@ -23,12 +26,12 @@ jobs:
       - name: Set up Dart SDK
         uses: dart-lang/setup-dart@v1
         with:
-          sdk: stable
+          sdk: '3.13.3'
 
       - name: Install server dependencies
         run: |
           cd server
-          dart pub get
+          dart pub get --enforce-lockfile
 
       - name: Verify server static analysis
         run: |
@@ -65,17 +68,17 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          flutter-version: '3.x'
+          flutter-version: '3.47.4'
           channel: 'stable'
           cache: true
 
       - name: Install Flutter dependencies
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
 
       - name: Install server dependencies
         run: |
           cd server
-          dart pub get
+          dart pub get --enforce-lockfile
 
       - name: Verify Flutter static analysis
         run: dart analyze lib test --fatal-infos
