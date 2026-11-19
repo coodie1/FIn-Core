@@ -25,10 +25,10 @@ void main() {
     late String tokenUser2;
     bool isDbReachable = false;
 
-    const user1 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    const user2 = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
-    const ws1 = '11111111-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-    const ws2 = '22222222-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
+    const user1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const user2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const ws1 = '11111111-1111-4111-8111-111111111111';
+    const ws2 = '22222222-2222-4222-8222-222222222222';
 
     setUpAll(() async {
       config = EnvConfig.fromEnv();
@@ -694,6 +694,7 @@ void main() {
           reportBlocked('audit log filter SQL injection');
           return;
         }
++
 
         final maliciousFilters = [
           "ledger_transactions' OR '1'='1",
@@ -832,15 +833,26 @@ void main() {
           expect(tRow.first[1], equals(injectedCategory));
 
           // Verify audit_log snapshot contains payload verbatim inside JSONB without executing
-          final auditRows = await session.execute(
+          final txnAuditRows = await session.execute(
             r'SELECT action, snapshot::text FROM audit_log WHERE entity_id = $1',
             parameters: [syncTxnId],
           );
-          expect(auditRows, isNotEmpty);
-          expect(auditRows.first[0], equals('CREATE'));
+          expect(txnAuditRows, isNotEmpty);
+          expect(txnAuditRows.first[0], equals('CREATE'));
           expect(
-            auditRows.first[1],
+            txnAuditRows.first[1],
             contains('TRUNCATE TABLE ledger_transactions'),
+          );
+
+          final personAuditRows = await session.execute(
+            r'SELECT action, snapshot::text FROM audit_log WHERE entity_id = $1',
+            parameters: [syncPersonId],
+          );
+          expect(personAuditRows, isNotEmpty);
+          expect(personAuditRows.first[0], equals('CREATE'));
+          expect(
+            personAuditRows.first[1],
+            contains("Hacker'); DROP TABLE audit_log; --"),
           );
         });
 
