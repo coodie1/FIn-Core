@@ -40,6 +40,11 @@ void main() {
       adminDbService = DbService(config);
       appDbService = DbService(config.toAppRoleConfig());
 
+      final isStrict =
+          Platform.environment['STRICT_RLS']?.trim() == 'true' ||
+          Platform.environment['CI']?.trim() == 'true';
+
+      String? setupFailureReason;
       try {
         final socket = await Socket.connect(
           config.dbHost,
@@ -83,18 +88,31 @@ void main() {
               ON CONFLICT (id) DO NOTHING;
               ''');
           });
+        } else {
+          setupFailureReason =
+              'PostgreSQL socket reachable but database initialization failed.';
         }
-      } catch (_) {
+      } on SocketException {
         isDbReachable = false;
+        setupFailureReason =
+            'PostgreSQL socket ${config.dbHost}:${config.dbPort} is offline.';
+      } catch (e) {
+        isDbReachable = false;
+        setupFailureReason = 'PostgreSQL setup failed: ${e.runtimeType}: $e';
       }
 
+      // Initialize ServerApp before potential strict-mode fail so that
+      // tearDownAll can safely call app.dbService.close() regardless.
+      app = ServerApp.create(config);
+
       if (!isDbReachable) {
+        final reason =
+            setupFailureReason ??
+            'PostgreSQL socket ${config.dbHost}:${config.dbPort} is offline.';
         stderr.writeln(
           '\n================================================================',
         );
-        stderr.writeln(
-          'TEST BLOCKED: PostgreSQL socket ${config.dbHost}:${config.dbPort} is offline.',
-        );
+        stderr.writeln('TEST BLOCKED: $reason');
         stderr.writeln(
           'Live PostgreSQL sync persistence tests require a running PostgreSQL 16 daemon.',
         );
@@ -107,10 +125,18 @@ void main() {
         stderr.writeln(
           '================================================================\n',
         );
+
+        // H-01: In CI / strict mode, fail immediately in setUpAll so that
+        // no test can silently skip. This is the primary fail-closed gate;
+        // per-test reportBlocked calls remain as defense-in-depth.
+        if (isStrict) {
+          fail(
+            '$reason '
+            '(CI/STRICT_RLS mode: live PostgreSQL tests must not be skipped)',
+          );
+        }
       }
 
-      // Initialize ServerApp connected to the live database
-      app = ServerApp.create(config);
       if (isDbReachable) {
         await app.dbService.initialize();
       }
