@@ -1,4 +1,5 @@
 import 'dart:convert';
+
 import 'package:http/http.dart' as http;
 import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:test/test.dart';
@@ -56,18 +57,24 @@ void main() {
       final loginRes = await client.post(
         Uri.parse('$serverUrl/api/v1/auth/login'),
         headers: {'content-type': 'application/json'},
-        body: jsonEncode({'idToken': 'mock-uid-alice:alice@udharbook.app:Alice'}),
+        body: jsonEncode({
+          'idToken': 'mock-uid-alice:alice@udharbook.app:Alice',
+        }),
       );
       final loginData = jsonDecode(loginRes.body) as Map<String, dynamic>;
       final validToken = loginData['access_token'] as String;
 
       // Tamper with the token parts
       final parts = validToken.split('.');
-      final tamperedPayload = base64Url.encode(utf8.encode(jsonEncode({
-        'uid': 'alice',
-        'email': 'alice@udharbook.app',
-        'workspaces': {'ws-unauthorized': 'owner'},
-      })));
+      final tamperedPayload = base64Url.encode(
+        utf8.encode(
+          jsonEncode({
+            'uid': 'alice',
+            'email': 'alice@udharbook.app',
+            'workspaces': {'ws-unauthorized': 'owner'},
+          }),
+        ),
+      );
 
       final tamperedToken = '${parts[0]}.$tamperedPayload.${parts[2]}';
 
@@ -124,7 +131,9 @@ void main() {
       );
 
       final res = await client.get(
-        Uri.parse('$serverUrl/api/v1/workspaces/ws-other/sync/pull?since_version=0'),
+        Uri.parse(
+          '$serverUrl/api/v1/workspaces/ws-other/sync/pull?since_version=0',
+        ),
         headers: {'authorization': 'Bearer ${userClaims.accessToken}'},
       );
 
@@ -162,25 +171,28 @@ void main() {
       expect(body['error']['code'], equals('FORBIDDEN'));
     });
 
-    test('editor role cannot view audit logs (requires admin or owner)', () async {
-      // User with 'editor' role
-      final claims = app.jwtService.generateTokenPair(
-        JwtUserClaims(
-          userId: 'user-editor',
-          email: 'editor@udharbook.app',
-          workspaces: {'ws-active': 'editor'},
-        ),
-      );
+    test(
+      'editor role cannot view audit logs (requires admin or owner)',
+      () async {
+        // User with 'editor' role
+        final claims = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: 'user-editor',
+            email: 'editor@udharbook.app',
+            workspaces: {'ws-active': 'editor'},
+          ),
+        );
 
-      final res = await client.get(
-        Uri.parse('$serverUrl/api/v1/workspaces/ws-active/audit-log'),
-        headers: {'authorization': 'Bearer ${claims.accessToken}'},
-      );
+        final res = await client.get(
+          Uri.parse('$serverUrl/api/v1/workspaces/ws-active/audit-log'),
+          headers: {'authorization': 'Bearer ${claims.accessToken}'},
+        );
 
-      expect(res.statusCode, equals(403));
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      expect(body['error']['code'], equals('FORBIDDEN'));
-    });
+        expect(res.statusCode, equals(403));
+        final body = jsonDecode(res.body) as Map<String, dynamic>;
+        expect(body['error']['code'], equals('FORBIDDEN'));
+      },
+    );
 
     test('admin role is permitted to view audit logs', () async {
       final claims = app.jwtService.generateTokenPair(
@@ -204,6 +216,9 @@ void main() {
   });
 
   group('T6: SQL Injection Defense', () {
+    // Note: Unit/offline smoke test with simulated storage. Full live PostgreSQL 16
+    // database-backed integration tests under the unprivileged application role
+    // (udharbook_app) are in server/test/postgres_rls_integration_test.dart
     test('handles malicious SQL strings in entity payload safely without injection', () async {
       const workspaceId = '9e0c78c0-6fce-4841-ab2f-e20366b66e65';
       final claims = app.jwtService.generateTokenPair(

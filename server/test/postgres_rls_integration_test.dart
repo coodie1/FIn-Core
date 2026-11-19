@@ -1,25 +1,40 @@
 @Tags(['postgres-live'])
 library;
 
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:postgres/postgres.dart';
+import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
+import 'package:uuid/uuid.dart';
+import 'package:server/auth/jwt_service.dart';
 import 'package:server/config/env_config.dart';
 import 'package:server/db/db_service.dart';
 import 'package:server/db/migration_runner.dart';
+import 'package:server/server_app.dart';
 
 void main() {
   group('Live PostgreSQL RLS & Schema Migrations Integration Suite', () {
+    const uuid = Uuid();
     late EnvConfig config;
     late DbService adminDbService;
     late DbService appDbService;
+    late ServerApp app;
+    late String tokenUser1;
+    late String tokenUser2;
     bool isDbReachable = false;
+
+    const user1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const user2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const ws1 = '11111111-1111-4111-8111-111111111111';
+    const ws2 = '22222222-2222-4222-8222-222222222222';
 
     setUpAll(() async {
       config = EnvConfig.fromEnv();
       adminDbService = DbService(config);
       appDbService = DbService(config.toAppRoleConfig());
+      app = ServerApp.create(config.toAppRoleConfig());
 
       // Attempt live TCP socket connection to PostgreSQL
       try {
@@ -36,6 +51,44 @@ void main() {
             (conn) => runner.runPending(conn),
           );
           await appDbService.initialize();
+          await app.dbService.initialize();
+
+          // Seed test users and workspaces
+          await adminDbService.pool!.withConnection((conn) async {
+            await conn.execute('''
+            INSERT INTO users (id, auth_provider_id, display_name)
+            VALUES ('$user1', 'auth-user-1', 'User 1'), ('$user2', 'auth-user-2', 'User 2')
+            ON CONFLICT (id) DO NOTHING;
+            ''');
+            await conn.execute('''
+            INSERT INTO workspaces (id, name, owner_id)
+            VALUES ('$ws1', 'Workspace 1', '$user1'), ('$ws2', 'Workspace 2', '$user2')
+            ON CONFLICT (id) DO NOTHING;
+            ''');
+            await conn.execute('''
+            INSERT INTO workspace_memberships (workspace_id, user_id, role)
+            VALUES ('$ws1', '$user1', 'owner'), ('$ws2', '$user2', 'owner')
+            ON CONFLICT (workspace_id, user_id) DO NOTHING;
+            ''');
+          });
+
+          final tPair1 = app.jwtService.generateTokenPair(
+            JwtUserClaims(
+              userId: user1,
+              email: 'user1@udharbook.app',
+              workspaces: {ws1: 'owner'},
+            ),
+          );
+          tokenUser1 = tPair1.accessToken;
+
+          final tPair2 = app.jwtService.generateTokenPair(
+            JwtUserClaims(
+              userId: user2,
+              email: 'user2@udharbook.app',
+              workspaces: {ws2: 'owner'},
+            ),
+          );
+          tokenUser2 = tPair2.accessToken;
         }
       } catch (_) {
         isDbReachable = false;
@@ -65,6 +118,9 @@ void main() {
     });
 
     tearDownAll(() async {
+      if (isDbReachable) {
+        await app.dbService.close();
+      }
       await appDbService.close();
       await adminDbService.close();
     });
@@ -105,11 +161,6 @@ void main() {
           reportBlocked('RLS tenant isolation');
           return;
         }
-
-        final user1 = 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-        final user2 = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
-        final ws1 = '11111111-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-        final ws2 = '22222222-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 
         // Seed fixture records using privileged admin connection
         await adminDbService.pool!.withConnection((conn) async {
@@ -168,9 +219,6 @@ void main() {
         return;
       }
 
-      final ws1 = '11111111-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-      final ws2 = '22222222-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
-
       // Empty user context must yield 0 records
       await appDbService.withUserContext('', (session) async {
         final res = await session.execute(
@@ -219,9 +267,6 @@ void main() {
         reportBlocked('privileged admin role inspection');
         return;
       }
-
-      final ws1 = '11111111-aaaa-aaaa-aaaa-aaaaaaaaaaaa';
-      final ws2 = '22222222-bbbb-bbbb-bbbb-bbbbbbbbbbbb';
 
       // Privileged role (without SET LOCAL ROLE demotion) can inspect both workspaces for system administration
       await adminDbService.withUserContext('admin-bypass-test', (
@@ -296,5 +341,632 @@ void main() {
         );
       },
     );
+
+    group('SQL Injection Defense & Parameterization Live Integration Tests', () {
+      test('verifies malicious user-context injection payloads safely fail closed under RLS and preserve database integrity', () async {
+        if (!isDbReachable) {
+          reportBlocked('withUserContext SQL injection');
+          return;
+        }
+
+        final maliciousPayloads = [
+          "'; DROP TABLE audit_log; --",
+          "' OR '1'='1",
+          "' UNION SELECT id, name, owner_id FROM workspaces --",
+          "nonexistent' OR 1=1; SELECT * FROM users; --",
+          "'; TRUNCATE TABLE ledger_transactions CASCADE; --",
+          "admin'/*comment*/",
+          r"\'; DROP TABLE persons; --",
+          "00000000-0000-0000-0000-000000000000' OR true; --",
+        ];
+
+        for (final payload in maliciousPayloads) {
+          await appDbService.withUserContext(payload, (session) async {
+            // Safely parameterize target workspace IDs rather than interpolating strings
+            final res = await session.execute(
+              r'SELECT id::text FROM workspaces WHERE id = $1 OR id = $2',
+              parameters: [ws1, ws2],
+            );
+            final ids = res.map((r) => r[0] as String).toList();
+            expect(
+              ids,
+              isEmpty,
+              reason:
+                  'Hostile session user context "$payload" must fail closed and deny all tenant rows',
+            );
+          });
+        }
+
+        // Verify database integrity and baseline fixture survival via admin connection
+        await adminDbService.pool!.withConnection((conn) async {
+          // 1. Verify tables still exist in information_schema
+          final tableRes = await conn.execute(
+            r"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ANY($1::text[])",
+            parameters: [
+              [
+                'audit_log',
+                'workspaces',
+                'users',
+                'persons',
+                'ledger_transactions',
+              ],
+            ],
+          );
+          final existingTables = tableRes.map((r) => r[0] as String).toSet();
+          expect(
+            existingTables,
+            containsAll([
+              'audit_log',
+              'workspaces',
+              'users',
+              'persons',
+              'ledger_transactions',
+            ]),
+            reason: 'Destructive DDL payloads must not drop tables',
+          );
+
+          // 2. Verify baseline workspace fixture rows survived with expected values
+          final ws1Check = await conn.execute(
+            r'SELECT id::text, name, owner_id::text FROM workspaces WHERE id = $1',
+            parameters: [ws1],
+          );
+          expect(ws1Check.length, equals(1));
+          expect(ws1Check.first[1], equals('Workspace 1'));
+          expect(ws1Check.first[2], equals(user1));
+
+          final ws2Check = await conn.execute(
+            r'SELECT id::text, name, owner_id::text FROM workspaces WHERE id = $1',
+            parameters: [ws2],
+          );
+          expect(ws2Check.length, equals(1));
+          expect(ws2Check.first[1], equals('Workspace 2'));
+          expect(ws2Check.first[2], equals(user2));
+
+          // 3. Verify baseline user fixture rows survived with expected values
+          final user1Check = await conn.execute(
+            r'SELECT id::text, display_name, auth_provider_id FROM users WHERE id = $1',
+            parameters: [user1],
+          );
+          expect(user1Check.length, equals(1));
+          expect(user1Check.first[1], equals('User 1'));
+          expect(user1Check.first[2], equals('auth-user-1'));
+        });
+      });
+
+      test('verifies malicious SQL strings in HTTP transaction payload are safely stored as literal text in PostgreSQL (Authentic T6)', () async {
+        if (!isDbReachable) {
+          reportBlocked('HTTP entity SQL injection');
+          return;
+        }
+
+        const maliciousDescription = "'; DROP TABLE users; --";
+        const maliciousNotes = "'; DELETE FROM workspaces WHERE '1'='1'; --";
+        final txnId = uuid.v4();
+
+        // 1. Verify actual HTTP route behavior: accepts valid JSON entity containing SQL metacharacters
+        final req = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/workspaces/$ws1/transactions'),
+          body: jsonEncode({
+            'id': txnId,
+            'workspace_id': ws1,
+            'type': 'expense',
+            'description': maliciousDescription,
+            'amount_paisa': 75000,
+            'date': DateTime.now().toUtc().toIso8601String(),
+            'notes': maliciousNotes,
+          }),
+          headers: {
+            'content-type': 'application/json',
+            'authorization': 'Bearer $tokenUser1',
+          },
+        );
+
+        final res = await app.handler(req);
+        expect(res.statusCode, equals(200));
+
+        final body =
+            jsonDecode(await res.readAsString()) as Map<String, dynamic>;
+        expect(body['id'], equals(txnId));
+        expect(body['description'], equals(maliciousDescription));
+
+        // 2. Verify parameterized literal storage in database under unprivileged application role
+        await appDbService.withUserContext(user1, (session) async {
+          final rows = await session.execute(
+            r'SELECT description, notes FROM ledger_transactions WHERE id = $1',
+            parameters: [txnId],
+          );
+          expect(rows.length, equals(1));
+          expect(rows.first[0], equals(maliciousDescription));
+          expect(rows.first[1], equals(maliciousNotes));
+        });
+
+        // 3. Verify database integrity: users and workspaces tables and baseline records survived
+        await adminDbService.pool!.withConnection((conn) async {
+          final user1Check = await conn.execute(
+            r'SELECT display_name FROM users WHERE id = $1',
+            parameters: [user1],
+          );
+          expect(user1Check.length, equals(1));
+          expect(user1Check.first[0], equals('User 1'));
+
+          final ws1Check = await conn.execute(
+            r'SELECT name FROM workspaces WHERE id = $1',
+            parameters: [ws1],
+          );
+          expect(ws1Check.length, equals(1));
+          expect(ws1Check.first[0], equals('Workspace 1'));
+
+          final ws2Check = await conn.execute(
+            r'SELECT name FROM workspaces WHERE id = $1',
+            parameters: [ws2],
+          );
+          expect(ws2Check.length, equals(1));
+          expect(ws2Check.first[0], equals('Workspace 2'));
+        });
+      });
+
+      test('verifies entity text fields safely store SQL metacharacters, comments, and stacked commands as literal data in PostgreSQL', () async {
+        if (!isDbReachable) {
+          reportBlocked('data layer SQL injection metacharacters');
+          return;
+        }
+
+        final personId = uuid.v4();
+        const maliciousName = "Robert'); DROP TABLE persons; --";
+        const maliciousNotes = "' OR '1'='1' /* comment */ --";
+
+        // 1. Verify parameterized literal storage on INSERT via unprivileged application role
+        await appDbService.withUserContext(user1, (session) async {
+          await session.execute(
+            r'''
+              INSERT INTO persons (id, workspace_id, name, notes, created_by)
+              VALUES ($1, $2, $3, $4, $5)
+              ''',
+            parameters: [personId, ws1, maliciousName, maliciousNotes, user1],
+          );
+
+          final rows = await session.execute(
+            r'SELECT name, notes FROM persons WHERE id = $1',
+            parameters: [personId],
+          );
+          expect(rows.length, equals(1));
+          expect(rows.first[0], equals(maliciousName));
+          expect(rows.first[1], equals(maliciousNotes));
+        });
+
+        // 2. Verify parameterized literal storage on UPDATE (UNION SELECT attempt)
+        const updatedName = "' UNION ALL SELECT id, email FROM users --";
+        await appDbService.withUserContext(user1, (session) async {
+          await session.execute(
+            r'''
+              UPDATE persons
+              SET name = $1
+              WHERE id = $2 AND workspace_id = $3
+              ''',
+            parameters: [updatedName, personId, ws1],
+          );
+
+          final updatedRows = await session.execute(
+            r'SELECT name FROM persons WHERE id = $1',
+            parameters: [personId],
+          );
+          expect(updatedRows.length, equals(1));
+          expect(updatedRows.first[0], equals(updatedName));
+        });
+
+        // 3. Verify database integrity: persons and users tables exist and baseline user survived
+        await adminDbService.pool!.withConnection((conn) async {
+          final tableRes = await conn.execute(
+            r"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = ANY($1::text[])",
+            parameters: [
+              ['persons', 'users'],
+            ],
+          );
+          expect(
+            tableRes.map((r) => r[0] as String).toSet(),
+            containsAll(['persons', 'users']),
+          );
+
+          final user1Check = await conn.execute(
+            r'SELECT display_name FROM users WHERE id = $1',
+            parameters: [user1],
+          );
+          expect(user1Check.length, equals(1));
+          expect(user1Check.first[0], equals('User 1'));
+        });
+      });
+
+      test('verifies SQL injection attempts in query parameters cannot bypass Row-Level Security tenant isolation', () async {
+        if (!isDbReachable) {
+          reportBlocked('cross-tenant SQL injection isolation');
+          return;
+        }
+
+        final user2TxnId = uuid.v4();
+        final user1TxnId = uuid.v4();
+
+        // 1. User 2 creates a private transaction in Workspace 2 via authenticated HTTP
+        final u2Req = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/workspaces/$ws2/transactions'),
+          body: jsonEncode({
+            'id': user2TxnId,
+            'workspace_id': ws2,
+            'type': 'expense',
+            'description': 'User 2 Confidential Financial Record',
+            'amount_paisa': 99000,
+            'date': DateTime.now().toUtc().toIso8601String(),
+          }),
+          headers: {
+            'content-type': 'application/json',
+            'authorization': 'Bearer $tokenUser2',
+          },
+        );
+        final u2Res = await app.handler(u2Req);
+        expect(u2Res.statusCode, equals(200));
+
+        // 2. Actual HTTP route behavior: User 1 is forbidden from mutating Workspace 2 (RBAC layer)
+        final crossHttpReq = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/workspaces/$ws2/transactions'),
+          body: jsonEncode({
+            'id': uuid.v4(),
+            'workspace_id': ws2,
+            'type': 'expense',
+            'description': 'Unauthorized Cross-Tenant Attempt',
+            'amount_paisa': 5000,
+            'date': DateTime.now().toUtc().toIso8601String(),
+          }),
+          headers: {
+            'content-type': 'application/json',
+            'authorization': 'Bearer $tokenUser1',
+          },
+        );
+        final crossHttpRes = await app.handler(crossHttpReq);
+        expect(
+          crossHttpRes.statusCode,
+          equals(403),
+          reason:
+              'User 1 must be forbidden from Workspace 2 at the route layer',
+        );
+
+        // 3. User 1 creates legitimate transaction in Workspace 1
+        await appDbService.withUserContext(user1, (session) async {
+          await session.execute(
+            r'''
+              INSERT INTO ledger_transactions (id, workspace_id, type, description, amount_paisa, date, created_by)
+              VALUES ($1, $2, 'expense', 'User 1 Normal Record', 15000, now(), $3)
+              ''',
+            parameters: [user1TxnId, ws1, user1],
+          );
+        });
+
+        // 4. Verify RLS tenant isolation: User 1 cannot access User 2 records via parameter injection
+        await appDbService.withUserContext(user1, (session) async {
+          // Attack A: Direct query for User 2 transaction ID (RLS filters out other tenant's row)
+          final directQuery = await session.execute(
+            r'SELECT id::text FROM ledger_transactions WHERE id = $1',
+            parameters: [user2TxnId],
+          );
+          expect(
+            directQuery,
+            isEmpty,
+            reason:
+                'RLS must deny User 1 from accessing User 2 transaction by ID',
+          );
+
+          // Attack B: Parameterized tautology in description (treated as literal, not SQL logic)
+          final tautologyQuery = await session.execute(
+            r'SELECT id::text FROM ledger_transactions WHERE description = $1',
+            parameters: ["' OR '1'='1"],
+          );
+          expect(
+            tautologyQuery,
+            isEmpty,
+            reason: 'Tautology payload must be treated as inert data parameter',
+          );
+
+          // Attack C: Workspace ID breakout attempt via parameter
+          final wsBreakoutQuery = await session.execute(
+            r'SELECT id::text FROM ledger_transactions WHERE workspace_id::text = $1',
+            parameters: ["$ws1' OR workspace_id = '$ws2"],
+          );
+          expect(
+            wsBreakoutQuery,
+            isEmpty,
+            reason:
+                'Injected workspace ID must not match or expand tenant scope',
+          );
+
+          // Legitimate query: User 1 can only access User 1 transaction
+          final legitQuery = await session.execute(
+            r'SELECT id::text FROM ledger_transactions WHERE id = $1',
+            parameters: [user1TxnId],
+          );
+          expect(legitQuery.length, equals(1));
+          expect(legitQuery.first[0], equals(user1TxnId));
+        });
+      });
+
+      test('verifies audit log filter queries treat SQL injection parameters as inert literals without command execution or data leakage', () async {
+        if (!isDbReachable) {
+          reportBlocked('audit log filter SQL injection');
+          return;
+        }
+
+        final maliciousFilters = [
+          "ledger_transactions' OR '1'='1",
+          "'; DROP TABLE audit_log; --",
+          "' UNION SELECT id::text, 'workspaces', id::text, 'HACK', '{}'::jsonb, '{}'::jsonb, NULL, NULL, now() FROM workspaces --",
+        ];
+
+        // 1. Parameterized literal filtering: payloads are treated as literal text, matching 0 rows
+        for (final filter in maliciousFilters) {
+          await appDbService.withUserContext(user1, (session) async {
+            final res = await session.execute(
+              r'''
+                SELECT id, entity_type, action, snapshot
+                FROM audit_log
+                WHERE workspace_id = $1 AND entity_type = $2
+                ''',
+              parameters: [ws1, filter],
+            );
+            expect(
+              res,
+              isEmpty,
+              reason:
+                  'No rows should match malicious literal entity_type "$filter"',
+            );
+          });
+        }
+
+        // Verify action parameter injection
+        await appDbService.withUserContext(user1, (session) async {
+          final res = await session.execute(
+            r'''
+              SELECT id, entity_type, action
+              FROM audit_log
+              WHERE workspace_id = $1 AND action = $2
+              ''',
+            parameters: [ws1, "CREATE' OR '1'='1"],
+          );
+          expect(res, isEmpty);
+        });
+
+        // 2. Verify database integrity: audit_log table exists and baseline fixtures survive
+        await adminDbService.pool!.withConnection((conn) async {
+          final tableRes = await conn.execute(
+            r"SELECT table_name FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'audit_log'",
+          );
+          expect(
+            tableRes.length,
+            equals(1),
+            reason: 'audit_log table must exist',
+          );
+
+          final ws1Check = await conn.execute(
+            r'SELECT name FROM workspaces WHERE id = $1',
+            parameters: [ws1],
+          );
+          expect(ws1Check.length, equals(1));
+          expect(ws1Check.first[0], equals('Workspace 1'));
+        });
+      });
+
+      test('verifies batch sync push safely persists mutations containing SQL injection payloads and writes audit log JSONB snapshots safely', () async {
+        if (!isDbReachable) {
+          reportBlocked('sync batch SQL injection');
+          return;
+        }
+
+        final syncTxnId = uuid.v4();
+        final syncPersonId = uuid.v4();
+
+        const injectedTxnDesc = "'; TRUNCATE TABLE ledger_transactions; --";
+        const injectedPersonName = "Hacker'); DROP TABLE audit_log; --";
+        const injectedCategory = "food'; DROP SCHEMA public CASCADE; --";
+
+        // 1. Actual HTTP route behavior: batch sync push accepts entities containing SQL syntax
+        final pushReq = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/workspaces/$ws1/sync/push'),
+          body: jsonEncode({
+            'changes': [
+              {
+                'entity_type': 'person',
+                'entity_id': syncPersonId,
+                'action': 'upsert',
+                'client_version': 1,
+                'data': {
+                  'id': syncPersonId,
+                  'workspace_id': ws1,
+                  'name': injectedPersonName,
+                  'notes': "test' OR 1=1; --",
+                },
+              },
+              {
+                'entity_type': 'transaction',
+                'entity_id': syncTxnId,
+                'action': 'upsert',
+                'client_version': 1,
+                'data': {
+                  'id': syncTxnId,
+                  'workspace_id': ws1,
+                  'type': 'expense',
+                  'description': injectedTxnDesc,
+                  'amount_paisa': 35000,
+                  'date': DateTime.now().toUtc().toIso8601String(),
+                  'category': injectedCategory,
+                },
+              },
+            ],
+          }),
+          headers: {
+            'authorization': 'Bearer $tokenUser1',
+            'content-type': 'application/json',
+          },
+        );
+
+        final res = await app.handler(pushReq);
+        expect(res.statusCode, equals(200));
+
+        final data =
+            jsonDecode(await res.readAsString()) as Map<String, dynamic>;
+        expect(data['accepted'].length, equals(2));
+        expect(data['conflicts'], isEmpty);
+
+        // 2. Parameterized literal storage: database holds exact strings byte-for-byte
+        await appDbService.withUserContext(user1, (session) async {
+          final pRow = await session.execute(
+            r'SELECT name FROM persons WHERE id = $1',
+            parameters: [syncPersonId],
+          );
+          expect(pRow.first[0], equals(injectedPersonName));
+
+          final tRow = await session.execute(
+            r'SELECT description, category FROM ledger_transactions WHERE id = $1',
+            parameters: [syncTxnId],
+          );
+          expect(tRow.first[0], equals(injectedTxnDesc));
+          expect(tRow.first[1], equals(injectedCategory));
+
+          // Verify audit_log snapshot contains payload verbatim inside JSONB without executing
+          final txnAuditRows = await session.execute(
+            r'SELECT action, snapshot::text FROM audit_log WHERE entity_id = $1',
+            parameters: [syncTxnId],
+          );
+          expect(txnAuditRows, isNotEmpty);
+          expect(txnAuditRows.first[0], equals('CREATE'));
+          expect(
+            txnAuditRows.first[1],
+            contains('TRUNCATE TABLE ledger_transactions'),
+          );
+
+          final personAuditRows = await session.execute(
+            r'SELECT action, snapshot::text FROM audit_log WHERE entity_id = $1',
+            parameters: [syncPersonId],
+          );
+          expect(personAuditRows, isNotEmpty);
+          expect(personAuditRows.first[0], equals('CREATE'));
+          expect(
+            personAuditRows.first[1],
+            contains("Hacker'); DROP TABLE audit_log; --"),
+          );
+        });
+
+        // 3. Database integrity: schema public, tables, and baseline records survived
+        await adminDbService.pool!.withConnection((conn) async {
+          final schemaCheck = await conn.execute(
+            r"SELECT schema_name FROM information_schema.schemata WHERE schema_name = 'public'",
+          );
+          expect(
+            schemaCheck.length,
+            equals(1),
+            reason: 'schema public must not be dropped',
+          );
+
+          final ws1Check = await conn.execute(
+            r'SELECT name FROM workspaces WHERE id = $1',
+            parameters: [ws1],
+          );
+          expect(ws1Check.length, equals(1));
+          expect(ws1Check.first[0], equals('Workspace 1'));
+
+          // Verify ledger_transactions was not truncated: newly inserted sync txn still exists
+          final txnCheck = await conn.execute(
+            r'SELECT id::text FROM ledger_transactions WHERE id = $1',
+            parameters: [syncTxnId],
+          );
+          expect(txnCheck.length, equals(1));
+        });
+      });
+
+      test('verifies normal legitimate operations and tenant isolation continue working without regression after injection attempts', () async {
+        if (!isDbReachable) {
+          reportBlocked('legitimate operations regression verification');
+          return;
+        }
+
+        final legitTxnId = uuid.v4();
+        final legitPersonId = uuid.v4();
+
+        // 1. User 1 performs legitimate insertions and queries in Workspace 1
+        await appDbService.withUserContext(user1, (session) async {
+          await session.execute(
+            r'''
+              INSERT INTO persons (id, workspace_id, name, phone, created_by)
+              VALUES ($1, $2, 'Ali Khan', '+923001112233', $3)
+              ''',
+            parameters: [legitPersonId, ws1, user1],
+          );
+
+          await session.execute(
+            r'''
+              INSERT INTO ledger_transactions (id, workspace_id, type, description, amount_paisa, date, created_by)
+              VALUES ($1, $2, 'expense', 'Office Supplies', 12500, now(), $3)
+              ''',
+            parameters: [legitTxnId, ws1, user1],
+          );
+
+          final personCheck = await session.execute(
+            r'SELECT name FROM persons WHERE id = $1',
+            parameters: [legitPersonId],
+          );
+          expect(personCheck.first[0], equals('Ali Khan'));
+
+          final txnCheck = await session.execute(
+            r'SELECT description, amount_paisa FROM ledger_transactions WHERE id = $1',
+            parameters: [legitTxnId],
+          );
+          expect(txnCheck.first[0], equals('Office Supplies'));
+          expect(txnCheck.first[1], equals(12500));
+        });
+
+        // 2. Verify RLS tenant isolation: User 2 cannot see User 1's records
+        await appDbService.withUserContext(user2, (session) async {
+          final crossCheck = await session.execute(
+            r'SELECT id::text FROM ledger_transactions WHERE id = $1',
+            parameters: [legitTxnId],
+          );
+          expect(
+            crossCheck,
+            isEmpty,
+            reason: 'RLS must prevent User 2 from seeing User 1 transaction',
+          );
+        });
+
+        // 3. User 2 performs legitimate insertions in Workspace 2
+        final user2LegitTxnId = uuid.v4();
+        await appDbService.withUserContext(user2, (session) async {
+          await session.execute(
+            r'''
+              INSERT INTO ledger_transactions (id, workspace_id, type, description, amount_paisa, date, created_by)
+              VALUES ($1, $2, 'expense', 'User 2 Grocery', 8500, now(), $3)
+              ''',
+            parameters: [user2LegitTxnId, ws2, user2],
+          );
+
+          final u2Check = await session.execute(
+            r'SELECT description FROM ledger_transactions WHERE id = $1',
+            parameters: [user2LegitTxnId],
+          );
+          expect(u2Check.first[0], equals('User 2 Grocery'));
+        });
+
+        // 4. Verify RLS tenant isolation: User 1 cannot see User 2's records
+        await appDbService.withUserContext(user1, (session) async {
+          final crossCheck2 = await session.execute(
+            r'SELECT id::text FROM ledger_transactions WHERE id = $1',
+            parameters: [user2LegitTxnId],
+          );
+          expect(
+            crossCheck2,
+            isEmpty,
+            reason: 'RLS must prevent User 1 from seeing User 2 transaction',
+          );
+        });
+      });
+    });
   });
 }
