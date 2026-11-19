@@ -669,7 +669,7 @@ void main() {
 
           // Attack C: Workspace ID breakout attempt via parameter
           final wsBreakoutQuery = await session.execute(
-            r'SELECT id::text FROM ledger_transactions WHERE workspace_id = $1',
+            r'SELECT id::text FROM ledger_transactions WHERE workspace_id::text = $1',
             parameters: ["$ws1' OR workspace_id = '$ws2"],
           );
           expect(
