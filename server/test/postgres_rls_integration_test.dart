@@ -694,7 +694,6 @@ void main() {
           reportBlocked('audit log filter SQL injection');
           return;
         }
-+
 
         final maliciousFilters = [
           "ledger_transactions' OR '1'='1",
