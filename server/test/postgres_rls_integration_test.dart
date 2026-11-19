@@ -36,7 +36,12 @@ void main() {
       appDbService = DbService(config.toAppRoleConfig());
       app = ServerApp.create(config.toAppRoleConfig());
 
+      final isStrict =
+          Platform.environment['STRICT_RLS']?.trim() == 'true' ||
+          Platform.environment['CI']?.trim() == 'true';
+
       // Attempt live TCP socket connection to PostgreSQL
+      String? setupFailureReason;
       try {
         final socket = await Socket.connect(
           config.dbHost,
@@ -89,19 +94,27 @@ void main() {
             ),
           );
           tokenUser2 = tPair2.accessToken;
+        } else {
+          setupFailureReason =
+              'PostgreSQL socket reachable but database initialization failed.';
         }
-      } catch (_) {
+      } on SocketException {
         isDbReachable = false;
+        setupFailureReason =
+            'PostgreSQL socket ${config.dbHost}:${config.dbPort} is offline.';
+      } catch (e) {
+        isDbReachable = false;
+        setupFailureReason = 'PostgreSQL setup failed: ${e.runtimeType}: $e';
       }
 
       if (!isDbReachable) {
-        // Explicitly report status per Rule 4
+        final reason =
+            setupFailureReason ??
+            'PostgreSQL socket ${config.dbHost}:${config.dbPort} is offline.';
         stderr.writeln(
           '\n================================================================',
         );
-        stderr.writeln(
-          'TEST BLOCKED: PostgreSQL socket ${config.dbHost}:${config.dbPort} is offline.',
-        );
+        stderr.writeln('TEST BLOCKED: $reason');
         stderr.writeln(
           'Live RLS and migration tests require a running PostgreSQL 16 daemon.',
         );
@@ -114,6 +127,16 @@ void main() {
         stderr.writeln(
           '================================================================\n',
         );
+
+        // H-01: In CI / strict mode, fail immediately in setUpAll so that
+        // no test can silently skip. This is the primary fail-closed gate;
+        // per-test reportBlocked calls remain as defense-in-depth.
+        if (isStrict) {
+          fail(
+            '$reason '
+            '(CI/STRICT_RLS mode: live PostgreSQL tests must not be skipped)',
+          );
+        }
       }
     });
 
