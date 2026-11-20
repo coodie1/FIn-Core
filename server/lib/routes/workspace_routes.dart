@@ -1,7 +1,9 @@
 import 'dart:convert';
+
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
+
 import '../auth/jwt_service.dart';
 import '../db/db_service.dart';
 import '../models/api_error.dart';
@@ -29,7 +31,8 @@ class WorkspaceRoutes {
     // GET /api/v1/workspaces
     router.get('/api/v1/workspaces', (Request request) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (auth == null)
+        return ApiError.unauthorized('Authentication required.');
 
       if (dbService.isAvailable && dbService.pool != null) {
         final results = await dbService.pool!.execute(
@@ -43,15 +46,19 @@ class WorkspaceRoutes {
           parameters: [auth.userId],
         );
 
-        final workspaces = results.map((row) => {
-              'id': row[0].toString(),
-              'name': row[1].toString(),
-              'type': row[2].toString(),
-              'color': row[3].toString(),
-              'description': row[4]?.toString(),
-              'role': row[5].toString(),
-              'created_at': row[6]?.toString(),
-            }).toList();
+        final workspaces = results
+            .map(
+              (row) => {
+                'id': row[0].toString(),
+                'name': row[1].toString(),
+                'type': row[2].toString(),
+                'color': row[3].toString(),
+                'description': row[4]?.toString(),
+                'role': row[5].toString(),
+                'created_at': row[6]?.toString(),
+              },
+            )
+            .toList();
 
         return Response.ok(
           jsonEncode({'workspaces': workspaces}),
@@ -72,14 +79,18 @@ class WorkspaceRoutes {
 
         // If none found in _inMemoryWorkspaces, fallback to token claim workspaces
         if (userWorkspaces.isEmpty) {
-          final mockList = auth.workspaces.entries.map((e) => {
-                'id': e.key,
-                'name': 'Primary Workspace',
-                'type': 'personal',
-                'color': '#0F766E',
-                'role': e.value,
-                'created_at': DateTime.now().toIso8601String(),
-              }).toList();
+          final mockList = auth.workspaces.entries
+              .map(
+                (e) => {
+                  'id': e.key,
+                  'name': 'Primary Workspace',
+                  'type': 'personal',
+                  'color': '#0F766E',
+                  'role': e.value,
+                  'created_at': DateTime.now().toIso8601String(),
+                },
+              )
+              .toList();
           return Response.ok(
             jsonEncode({'workspaces': mockList}),
             headers: {'content-type': 'application/json'},
@@ -96,7 +107,8 @@ class WorkspaceRoutes {
     // POST /api/v1/workspaces
     router.post('/api/v1/workspaces', (Request request) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (auth == null)
+        return ApiError.unauthorized('Authentication required.');
 
       final bodyStr = await request.readAsString();
       final body = jsonDecode(bodyStr) as Map<String, dynamic>;
@@ -118,7 +130,14 @@ class WorkspaceRoutes {
             INSERT INTO workspaces (id, name, type, color, description, owner_id)
             VALUES (\$1, \$2, \$3, \$4, \$5, \$6)
             ''',
-            parameters: [workspaceId, name, type, color, description, auth.userId],
+            parameters: [
+              workspaceId,
+              name,
+              type,
+              color,
+              description,
+              auth.userId,
+            ],
           );
 
           await session.execute(
@@ -166,9 +185,13 @@ class WorkspaceRoutes {
     });
 
     // POST /api/v1/workspaces/<id>/invitations
-    router.post('/api/v1/workspaces/<id>/invitations', (Request request, String id) async {
+    router.post('/api/v1/workspaces/<id>/invitations', (
+      Request request,
+      String id,
+    ) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (auth == null)
+        return ApiError.unauthorized('Authentication required.');
 
       // Check permission via RBAC
       final role = await rbacGuard.resolveRole(auth, id);
@@ -176,7 +199,9 @@ class WorkspaceRoutes {
         return ApiError.forbidden('You are not a member of this workspace.');
       }
       if (!role.canPerform(Permission.inviteMembers)) {
-        return ApiError.forbidden('Insufficient permissions to invite members (admin+ required).');
+        return ApiError.forbidden(
+          'Insufficient permissions to invite members (admin+ required).',
+        );
       }
 
       final bodyStr = await request.readAsString();
@@ -185,8 +210,11 @@ class WorkspaceRoutes {
       final phone = body['phone'] as String?;
       final targetRole = body['role'] as String? ?? 'editor';
 
-      if ((email == null || email.isEmpty) && (phone == null || phone.isEmpty)) {
-        return ApiError.badRequest('Either email or phone is required for invitation.');
+      if ((email == null || email.isEmpty) &&
+          (phone == null || phone.isEmpty)) {
+        return ApiError.badRequest(
+          'Either email or phone is required for invitation.',
+        );
       }
 
       final inviteCode = const Uuid().v4().replaceAll('-', '').substring(0, 12);
@@ -237,7 +265,8 @@ class WorkspaceRoutes {
     // POST /api/v1/invitations/accept
     router.post('/api/v1/invitations/accept', (Request request) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (auth == null)
+        return ApiError.unauthorized('Authentication required.');
 
       final bodyStr = await request.readAsString();
       final body = jsonDecode(bodyStr) as Map<String, dynamic>;
@@ -349,14 +378,20 @@ class WorkspaceRoutes {
     });
 
     // GET /api/v1/workspaces/<id>/members
-    router.get('/api/v1/workspaces/<id>/members', (Request request, String id) async {
+    router.get('/api/v1/workspaces/<id>/members', (
+      Request request,
+      String id,
+    ) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (auth == null)
+        return ApiError.unauthorized('Authentication required.');
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) return ApiError.forbidden('Not a workspace member.');
       if (!role.canPerform(Permission.viewWorkspace)) {
-        return ApiError.forbidden('Insufficient permissions to view workspace.');
+        return ApiError.forbidden(
+          'Insufficient permissions to view workspace.',
+        );
       }
 
       if (dbService.isAvailable && dbService.pool != null) {
@@ -371,14 +406,18 @@ class WorkspaceRoutes {
           parameters: [id],
         );
 
-        final members = results.map((row) => {
-              'id': row[0].toString(),
-              'display_name': row[1].toString(),
-              'email': row[2]?.toString(),
-              'role': row[3].toString(),
-              'is_active': row[4] == true,
-              'accepted_at': row[5]?.toString(),
-            }).toList();
+        final members = results
+            .map(
+              (row) => {
+                'id': row[0].toString(),
+                'display_name': row[1].toString(),
+                'email': row[2]?.toString(),
+                'role': row[3].toString(),
+                'is_active': row[4] == true,
+                'accepted_at': row[5]?.toString(),
+              },
+            )
+            .toList();
 
         return Response.ok(
           jsonEncode({'workspace_id': id, 'members': members}),
@@ -412,75 +451,158 @@ class WorkspaceRoutes {
     });
 
     // GET /api/v1/workspaces/<id>/audit-log
-    router.get('/api/v1/workspaces/<id>/audit-log', (Request request, String id) async {
+    router.get('/api/v1/workspaces/<id>/audit-log', (
+      Request request,
+      String id,
+    ) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (auth == null) {
+        return ApiError.unauthorized('Authentication required.');
+      }
 
       // RBAC check: only owner and admin can view audit logs
       final role = await rbacGuard.resolveRole(auth, id);
-      if (role == null) return ApiError.forbidden('Not a workspace member.');
+      if (role == null) {
+        return ApiError.forbidden('Not a workspace member.');
+      }
       if (!role.canPerform(Permission.viewAuditLog)) {
-        return ApiError.forbidden('Insufficient permissions to view audit log.');
+        return ApiError.forbidden(
+          'Insufficient permissions to view audit log.',
+        );
       }
 
-      final limit = int.tryParse(request.url.queryParameters['limit'] ?? '50')?.clamp(1, 200) ?? 50;
-      final offset = int.tryParse(request.url.queryParameters['offset'] ?? '0')?.clamp(0, 100000) ?? 0;
-      final tableFilter = request.url.queryParameters['table_name'];
+      final limit =
+          int.tryParse(request.url.queryParameters['limit'] ?? '50')
+              ?.clamp(1, 200) ??
+          50;
+      final offset =
+          int.tryParse(request.url.queryParameters['offset'] ?? '0')
+              ?.clamp(0, 100000) ??
+          0;
+      final entityFilter =
+          request.url.queryParameters['entity_type'] ??
+          request.url.queryParameters['table_name'];
       final actionFilter = request.url.queryParameters['action'];
 
       if (dbService.isAvailable && dbService.pool != null) {
-        var query = '''
-          SELECT id, table_name, record_id, action, old_data, new_data, changed_by, client_ip, created_at
-          FROM audit_log
-          WHERE workspace_id = \$1
-        ''';
-        final params = <dynamic>[id];
+        try {
+          final entries = await dbService.withUserContext(auth.userId, (
+            session,
+          ) async {
+            var query = '''
+              SELECT id, entity_type, entity_id, action, actor_id, actor_ip, actor_user_agent, changes, snapshot, server_version, created_at
+              FROM audit_log
+              WHERE workspace_id = \$1
+            ''';
+            final params = <dynamic>[id];
 
-        if (tableFilter != null && tableFilter.isNotEmpty) {
-          params.add(tableFilter);
-          query += ' AND table_name = \$${params.length}';
-        }
-        if (actionFilter != null && actionFilter.isNotEmpty) {
-          params.add(actionFilter);
-          query += ' AND action = \$${params.length}';
-        }
+            if (entityFilter != null && entityFilter.isNotEmpty) {
+              final mapped = _mapTableToEntityType(entityFilter);
+              if (mapped != null && mapped != entityFilter) {
+                params.addAll([entityFilter, mapped]);
+                query +=
+                    ' AND (entity_type = \$${params.length - 1} OR entity_type = \$${params.length})';
+              } else {
+                params.add(entityFilter);
+                query += ' AND entity_type = \$${params.length}';
+              }
+            }
+            if (actionFilter != null && actionFilter.isNotEmpty) {
+              params.add(actionFilter);
+              query += ' AND action = \$${params.length}';
+            }
 
-        query += ' ORDER BY created_at DESC LIMIT \$${params.length + 1} OFFSET \$${params.length + 2}';
-        params.addAll([limit, offset]);
+            query +=
+                ' ORDER BY created_at DESC LIMIT \$${params.length + 1} OFFSET \$${params.length + 2}';
+            params.addAll([limit, offset]);
 
-        final results = await dbService.pool!.execute(query, parameters: params);
+            final results = await session.execute(query, parameters: params);
 
-        final entries = results.map((row) => {
-              'id': row[0].toString(),
-              'table_name': row[1].toString(),
-              'record_id': row[2].toString(),
-              'action': row[3].toString(),
-              'old_data': row[4],
-              'new_data': row[5],
-              'changed_by': row[6]?.toString(),
-              'client_ip': row[7]?.toString(),
-              'created_at': row[8]?.toString(),
+            return results.map((row) {
+              final changesVal = _parseJsonColumn(row[7]);
+              final snapshotVal = _parseJsonColumn(row[8]);
+              return {
+                'id': row[0].toString(),
+                'entity_type': row[1].toString(),
+                'table_name': row[1].toString(), // Backward-compatible alias
+                'entity_id': row[2].toString(),
+                'record_id': row[2].toString(), // Backward-compatible alias
+                'action': row[3].toString(),
+                'actor_id': row[4]?.toString(),
+                'changed_by': row[4]?.toString(), // Backward-compatible alias
+                'actor_ip': row[5]?.toString(),
+                'client_ip': row[5]?.toString(), // Backward-compatible alias
+                'actor_user_agent': row[6]?.toString(),
+                'changes': changesVal,
+                'old_data': changesVal, // Backward-compatible alias
+                'snapshot': snapshotVal,
+                'new_data': snapshotVal, // Backward-compatible alias
+                'server_version': row[9] is int
+                    ? row[9]
+                    : int.tryParse(row[9]?.toString() ?? '0') ?? 0,
+                'created_at': row[10]?.toString(),
+              };
             }).toList();
+          });
 
-        return Response.ok(
-          jsonEncode({
-            'workspace_id': id,
-            'limit': limit,
-            'offset': offset,
-            'count': entries.length,
-            'entries': entries,
-          }),
-          headers: {'content-type': 'application/json'},
-        );
+          return Response.ok(
+            jsonEncode({
+              'workspace_id': id,
+              'limit': limit,
+              'offset': offset,
+              'count': entries.length,
+              'entries': entries,
+            }),
+            headers: {'content-type': 'application/json'},
+          );
+        } catch (_) {
+          return ApiError.internal('Failed to retrieve audit log.');
+        }
       } else {
         if (syncService != null) {
-          final entries = syncService.getAuditLog(
+          final rawEntries = syncService.getAuditLog(
             workspaceId: id,
-            tableName: tableFilter,
+            tableName: entityFilter,
             action: actionFilter,
             limit: limit,
             offset: offset,
           );
+          final entries = rawEntries
+              .map(
+                (e) => {
+                  'id': e['id']?.toString(),
+                  'entity_type':
+                      e['entity_type']?.toString() ??
+                      e['table_name']?.toString(),
+                  'table_name':
+                      e['table_name']?.toString() ??
+                      e['entity_type']?.toString(),
+                  'entity_id':
+                      e['entity_id']?.toString() ?? e['record_id']?.toString(),
+                  'record_id':
+                      e['record_id']?.toString() ?? e['entity_id']?.toString(),
+                  'action': e['action']?.toString(),
+                  'actor_id':
+                      e['actor_id']?.toString() ?? e['changed_by']?.toString(),
+                  'changed_by':
+                      e['changed_by']?.toString() ?? e['actor_id']?.toString(),
+                  'actor_ip':
+                      e['actor_ip']?.toString() ?? e['client_ip']?.toString(),
+                  'client_ip':
+                      e['client_ip']?.toString() ?? e['actor_ip']?.toString(),
+                  'actor_user_agent': e['actor_user_agent']?.toString(),
+                  'changes': _parseJsonColumn(e['changes'] ?? e['old_data']),
+                  'old_data': _parseJsonColumn(e['old_data'] ?? e['changes']),
+                  'snapshot': _parseJsonColumn(e['snapshot'] ?? e['new_data']),
+                  'new_data': _parseJsonColumn(e['new_data'] ?? e['snapshot']),
+                  'server_version': e['server_version'] is int
+                      ? e['server_version']
+                      : int.tryParse(e['server_version']?.toString() ?? '0') ??
+                            0,
+                  'created_at': e['created_at']?.toString(),
+                },
+              )
+              .toList();
           return Response.ok(
             jsonEncode({
               'workspace_id': id,
@@ -507,5 +629,41 @@ class WorkspaceRoutes {
     });
 
     return router;
+  }
+
+  static dynamic _parseJsonColumn(dynamic value) {
+    if (value == null) return null;
+    if (value is Map || value is List) return value;
+    if (value is String) {
+      try {
+        return jsonDecode(value);
+      } catch (_) {
+        return value;
+      }
+    }
+    return value;
+  }
+
+  static String? _mapTableToEntityType(String filter) {
+    switch (filter) {
+      case 'ledger_transactions':
+      case 'transactions':
+        return 'transaction';
+      case 'persons':
+        return 'person';
+      case 'shared_expenses':
+        return 'shared_expense';
+      case 'settlements':
+        return 'settlement';
+      case 'reminders':
+        return 'reminder';
+      case 'recurring_bills':
+        return 'recurring_bill';
+      case 'category_budgets':
+      case 'budgets':
+        return 'budget';
+      default:
+        return null;
+    }
   }
 }

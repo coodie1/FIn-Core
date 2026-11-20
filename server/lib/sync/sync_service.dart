@@ -530,7 +530,9 @@ class SyncService {
       filtered = filtered
           .where(
             (e) =>
-                e['table_name'] == tableName || e['entity_type'] == tableName,
+                e['table_name'] == tableName ||
+                e['entity_type'] == tableName ||
+                _tableNameFor(e['entity_type']?.toString() ?? '') == tableName,
           )
           .toList();
     }
@@ -893,8 +895,10 @@ class SyncService {
 
             if (resolution.type == ResolutionType.accepted ||
                 resolution.type == ResolutionType.merged) {
-              final valResult =
-                  _validate(change.entityType, resolution.finalData);
+              final valResult = _validate(
+                change.entityType,
+                resolution.finalData,
+              );
               if (!valResult.isValid) {
                 final conflict = SyncConflict(
                   entityId: change.entityId,
@@ -1064,12 +1068,17 @@ class SyncService {
           'table_name': _tableNameFor(change.entityType),
           'entity_type': change.entityType,
           'record_id': change.entityId,
+          'entity_id': change.entityId,
           'workspace_id': workspaceId,
           'action': 'DELETE',
           'old_data': existing,
+          'changes': {'is_deleted': true},
           'new_data': deletedRecord,
+          'snapshot': deletedRecord,
           'changed_by': actorId,
+          'actor_id': actorId,
           'client_ip': '127.0.0.1',
+          'actor_ip': '127.0.0.1',
           'server_version': tempVersion,
           'created_at': DateTime.now().toIso8601String(),
         });
@@ -1153,12 +1162,17 @@ class SyncService {
           'table_name': _tableNameFor(change.entityType),
           'entity_type': change.entityType,
           'record_id': change.entityId,
+          'entity_id': change.entityId,
           'workspace_id': workspaceId,
           'action': 'INSERT',
           'old_data': null,
+          'changes': null,
           'new_data': record,
+          'snapshot': record,
           'changed_by': actorId,
+          'actor_id': actorId,
           'client_ip': '127.0.0.1',
+          'actor_ip': '127.0.0.1',
           'server_version': tempVersion,
           'created_at': DateTime.now().toIso8601String(),
         });
@@ -1184,8 +1198,7 @@ class SyncService {
 
         if (resolution.type == ResolutionType.accepted ||
             resolution.type == ResolutionType.merged) {
-          final valResult =
-              _validate(change.entityType, resolution.finalData);
+          final valResult = _validate(change.entityType, resolution.finalData);
           if (!valResult.isValid) {
             final conflict = SyncConflict(
               entityId: change.entityId,
@@ -1232,12 +1245,17 @@ class SyncService {
             'table_name': _tableNameFor(change.entityType),
             'entity_type': change.entityType,
             'record_id': change.entityId,
+            'entity_id': change.entityId,
             'workspace_id': workspaceId,
             'action': 'UPDATE',
             'old_data': existing,
+            'changes': change.data,
             'new_data': updated,
+            'snapshot': updated,
             'changed_by': actorId,
+            'actor_id': actorId,
             'client_ip': '127.0.0.1',
+            'actor_ip': '127.0.0.1',
             'server_version': tempVersion,
             'created_at': DateTime.now().toIso8601String(),
           });
