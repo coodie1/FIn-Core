@@ -495,7 +495,7 @@ class WorkspaceRoutes {
             session,
           ) async {
             var query = '''
-              SELECT id, entity_type, entity_id, action, actor_id, actor_ip::text, actor_user_agent, changes, snapshot, server_version, created_at
+              SELECT id, entity_type, entity_id, action, actor_id, host(actor_ip) AS actor_ip, actor_user_agent, changes, snapshot, server_version, created_at
               FROM audit_log
               WHERE workspace_id = \$1
             ''';

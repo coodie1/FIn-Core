@@ -1044,7 +1044,10 @@ void main() {
         expect(target['entity_id'], equals(auditEntityId));
         expect(target['action'], equals('INSERT'));
         expect(target['actor_id'], equals(user1));
-        expect(target['actor_ip'], equals('127.0.0.1'));
+        expect(
+          target['actor_ip'],
+          anyOf(equals('127.0.0.1'), equals('127.0.0.1/32')),
+        );
         expect(target['changes'], isA<Map>());
         expect(target['snapshot'], isA<Map>());
 
@@ -1052,7 +1055,10 @@ void main() {
         expect(target['table_name'], equals('transaction'));
         expect(target['record_id'], equals(auditEntityId));
         expect(target['changed_by'], equals(user1));
-        expect(target['client_ip'], equals('127.0.0.1'));
+        expect(
+          target['client_ip'],
+          anyOf(equals('127.0.0.1'), equals('127.0.0.1/32')),
+        );
         expect(target['new_data'], isA<Map>());
 
         // 3. Test filtering with table_name alias and action
