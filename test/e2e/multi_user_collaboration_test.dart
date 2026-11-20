@@ -61,7 +61,7 @@ void main() {
     // Ensure server dependencies are resolved in CI environments
     final packageConfig = File('server/.dart_tool/package_config.json');
     if (!packageConfig.existsSync()) {
-      await Process.run(dartExec, ['pub', 'get'], workingDirectory: 'server', runInShell: true);
+      await Process.run(dartExec, ['pub', 'get', '--enforce-lockfile'], workingDirectory: 'server', runInShell: true);
     }
 
     final serverLogs = StringBuffer();
