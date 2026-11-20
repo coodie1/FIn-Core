@@ -73,8 +73,9 @@ class RbacGuard {
         // Authoritative: not found or is_active is false in database -> fail closed.
         // Never fall back to stale JWT claims when database is available.
         return null;
-      } catch (_) {
+      } catch (e, st) {
         // Fail closed on database query error
+        print('RESOLVE_ROLE_DB_ERROR: $e\n$st');
         return null;
       }
     }

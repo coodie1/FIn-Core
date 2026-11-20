@@ -70,7 +70,8 @@ class WorkspaceRoutes {
             jsonEncode({'workspaces': workspaces}),
             headers: {'content-type': 'application/json'},
           );
-        } catch (_) {
+        } catch (e, st) {
+          print('GET_WORKSPACES_DB_ERROR: $e\n$st');
           return ApiError.internal('Failed to retrieve workspaces.');
         }
       } else {
@@ -444,7 +445,8 @@ class WorkspaceRoutes {
             jsonEncode({'workspace_id': id, 'members': members}),
             headers: {'content-type': 'application/json'},
           );
-        } catch (_) {
+        } catch (e, st) {
+          print('GET_MEMBERS_DB_ERROR: $e\n$st');
           return ApiError.internal('Failed to retrieve workspace members.');
         }
       } else {
