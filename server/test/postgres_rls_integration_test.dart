@@ -998,24 +998,25 @@ void main() {
         }
 
         final auditEntityId = uuid.v4();
-        final auditLogId = uuid.v4();
+        late String auditLogId;
 
-        // 1. Insert audit log row into live PostgreSQL audit_log table
+        // 1. Insert audit log row into live PostgreSQL audit_log table (id is BIGSERIAL)
         await adminDbService.pool!.withConnection((conn) async {
-          await conn.execute(
+          final insertRes = await conn.execute(
             r'''
             INSERT INTO audit_log (
-              id, workspace_id, entity_type, entity_id, action,
+              workspace_id, entity_type, entity_id, action,
               actor_id, actor_ip, actor_user_agent, changes, snapshot,
               server_version, created_at
             ) VALUES (
-              $1, $2, 'transaction', $3, 'INSERT',
-              $4, '127.0.0.1', 'Dart/Test', '{"amount_paisa": 50000}'::jsonb, '{"id": "test", "amount_paisa": 50000}'::jsonb,
+              $1, 'transaction', $2, 'INSERT',
+              $3, '127.0.0.1', 'Dart/Test', '{"amount_paisa": 50000}'::jsonb, '{"id": "test", "amount_paisa": 50000}'::jsonb,
               1, now()
-            )
+            ) RETURNING id
             ''',
-            parameters: [auditLogId, ws1, auditEntityId, user1],
+            parameters: [ws1, auditEntityId, user1],
           );
+          auditLogId = insertRes.first[0].toString();
         });
 
         // 2. Query audit-log route as owner (User 1) via HTTP handler
@@ -1034,10 +1035,11 @@ void main() {
         expect(entries, isNotEmpty);
 
         final target = entries.firstWhere(
-          (e) => e['id'] == auditLogId,
+          (e) => e['entity_id'] == auditEntityId,
           orElse: () => null,
         );
         expect(target, isNotNull);
+        expect(target['id'], equals(auditLogId));
         expect(target['entity_type'], equals('transaction'));
         expect(target['entity_id'], equals(auditEntityId));
         expect(target['action'], equals('INSERT'));
@@ -1066,7 +1068,10 @@ void main() {
         final filterBody =
             jsonDecode(await filterRes.readAsString()) as Map<String, dynamic>;
         final filterEntries = filterBody['entries'] as List<dynamic>;
-        expect(filterEntries.any((e) => e['id'] == auditLogId), isTrue);
+        expect(
+          filterEntries.any((e) => e['entity_id'] == auditEntityId),
+          isTrue,
+        );
 
         // 4. Test RBAC and RLS isolation: User 2 cannot access User 1's workspace audit log
         final unauthorizedReq = Request(
@@ -1088,7 +1093,7 @@ void main() {
         final u2Body =
             jsonDecode(await u2Res.readAsString()) as Map<String, dynamic>;
         final u2Entries = u2Body['entries'] as List<dynamic>;
-        expect(u2Entries.any((e) => e['id'] == auditLogId), isFalse);
+        expect(u2Entries.any((e) => e['entity_id'] == auditEntityId), isFalse);
       });
     });
   });
