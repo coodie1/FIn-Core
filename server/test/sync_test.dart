@@ -872,5 +872,435 @@ void main() {
         expect(pushData['accepted'].length, equals(1));
       },
     );
+
+    group('SEC-VULN-01: Sync UPDATE Entity Validation Hardening (In-Memory)', () {
+      test('Rejects UPDATE to shared expense with unreconciled participant allocations', () async {
+        final expenseId = uuid.v4();
+        final person1Id = uuid.v4();
+        final person2Id = uuid.v4();
+
+        // 1. Initial valid creation: total 10000 paisa, 6000 + 4000
+        final initialPush = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': expenseId,
+                    'workspace_id': workspaceId,
+                    'description': 'Initial dinner expense',
+                    'total_paisa': 10000,
+                    'split_method': 'equal',
+                    'date': '2026-10-20T12:00:00Z',
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': 6000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 4000},
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(initialPush.statusCode, equals(200));
+        final initialData = jsonDecode(await initialPush.readAsString());
+        expect(initialData['accepted'].length, equals(1));
+
+        // 2. Malformed UPDATE: total 10000 paisa, but participants sum to 9000 (1000 missing)
+        final updatePush = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'description': 'Updated dinner with broken shares',
+                    'total_paisa': 10000,
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': 5000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 4000},
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(updatePush.statusCode, equals(200));
+        final updateData = jsonDecode(await updatePush.readAsString());
+        expect(updateData['accepted'], isEmpty);
+        expect(updateData['conflicts'].length, equals(1));
+        final conflict = updateData['conflicts'].first;
+        expect(conflict['entity_id'], equals(expenseId));
+        expect(conflict['resolution'], equals('rejected'));
+        final errors = (conflict['server_state']['validation_errors'] as List);
+        expect(errors.any((e) => e['field'] == 'participants'), isTrue);
+
+        // 3. Verify in-memory state was NOT mutated
+        final stored = app.syncService.inMemoryEntities['shared_expense:$expenseId'];
+        expect(stored, isNotNull);
+        expect(stored!['description'], equals('Initial dinner expense'));
+        expect(
+          (stored['participants'] as List).first['assigned_share_paisa'],
+          equals(6000),
+        );
+      });
+
+      test('Rejects UPDATE to shared expense with negative participant share value', () async {
+        final expenseId = uuid.v4();
+        final person1Id = uuid.v4();
+        final person2Id = uuid.v4();
+
+        // 1. Initial valid creation
+        await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': expenseId,
+                    'workspace_id': workspaceId,
+                    'description': 'Valid expense',
+                    'total_paisa': 10000,
+                    'split_method': 'equal',
+                    'date': '2026-10-20T12:00:00Z',
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': 5000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 5000},
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+
+        // 2. UPDATE with negative share
+        final updatePush = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'description': 'Negative share exploit',
+                    'total_paisa': 10000,
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': -2000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 12000},
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(updatePush.statusCode, equals(200));
+        final updateData = jsonDecode(await updatePush.readAsString());
+        expect(updateData['accepted'], isEmpty);
+        expect(updateData['conflicts'].length, equals(1));
+        final conflict = updateData['conflicts'].first;
+        expect(conflict['entity_id'], equals(expenseId));
+        expect(conflict['resolution'], equals('rejected'));
+        final errors = (conflict['server_state']['validation_errors'] as List);
+        expect(errors.any((e) => e['field'].toString().contains('assigned_share_paisa')), isTrue);
+      });
+
+      test('Accepts valid shared expense UPDATE and persists reconciled state', () async {
+        final expenseId = uuid.v4();
+        final person1Id = uuid.v4();
+        final person2Id = uuid.v4();
+
+        // 1. Initial creation: 10000 paisa, 5000 + 5000
+        await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': expenseId,
+                    'workspace_id': workspaceId,
+                    'description': 'Initial expense',
+                    'total_paisa': 10000,
+                    'split_method': 'equal',
+                    'date': '2026-10-20T12:00:00Z',
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': 5000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 5000},
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+
+        // 2. Valid UPDATE: update total to 15000, new valid split 9000 + 6000
+        final updatePush = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'description': 'Updated legitimate expense',
+                    'total_paisa': 15000,
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': 9000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 6000},
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(updatePush.statusCode, equals(200));
+        final updateData = jsonDecode(await updatePush.readAsString());
+        expect(updateData['conflicts'], isEmpty);
+        expect(updateData['accepted'].length, equals(1));
+        expect(updateData['accepted'].first['entity_id'], equals(expenseId));
+
+        final stored = app.syncService.inMemoryEntities['shared_expense:$expenseId'];
+        expect(stored!['description'], equals('Updated legitimate expense'));
+        expect(stored['total_paisa'], equals(15000));
+      });
+
+      test('Rejects invalid UPDATE to ledger transaction (zero amount_paisa) and prevents persistence', () async {
+        final txnId = uuid.v4();
+
+        // 1. Initial valid transaction: 5000 paisa
+        await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'transaction',
+                  'entity_id': txnId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': txnId,
+                    'workspace_id': workspaceId,
+                    'type': 'expense',
+                    'description': 'Valid transaction',
+                    'amount_paisa': 5000,
+                    'date': '2026-10-20T10:00:00Z',
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+
+        // 2. UPDATE with amount_paisa = 0 (forbidden by EntityValidators)
+        final updatePush = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'transaction',
+                  'entity_id': txnId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'description': 'Zero amount update attempt',
+                    'amount_paisa': 0,
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(updatePush.statusCode, equals(200));
+        final updateData = jsonDecode(await updatePush.readAsString());
+        expect(updateData['accepted'], isEmpty);
+        expect(updateData['conflicts'].length, equals(1));
+        final conflict = updateData['conflicts'].first;
+        expect(conflict['entity_id'], equals(txnId));
+        expect(conflict['resolution'], equals('rejected'));
+        final errors = (conflict['server_state']['validation_errors'] as List);
+        expect(errors.any((e) => e['field'] == 'amount_paisa'), isTrue);
+
+        final stored = app.syncService.inMemoryEntities['transaction:$txnId'];
+        expect(stored!['amount_paisa'], equals(5000));
+        expect(stored['description'], equals('Valid transaction'));
+      });
+
+      test('Multi-entity UPDATE batch rolls back atomically when one UPDATE is invalid', () async {
+        final expenseId = uuid.v4();
+        final txnId = uuid.v4();
+        final person1Id = uuid.v4();
+        final person2Id = uuid.v4();
+
+        // 1. Initial creation
+        await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': expenseId,
+                    'workspace_id': workspaceId,
+                    'description': 'Base expense',
+                    'total_paisa': 10000,
+                    'split_method': 'equal',
+                    'date': '2026-10-20T12:00:00Z',
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': 5000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 5000},
+                    ],
+                  },
+                },
+                {
+                  'entity_type': 'transaction',
+                  'entity_id': txnId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': txnId,
+                    'workspace_id': workspaceId,
+                    'type': 'expense',
+                    'description': 'Base txn',
+                    'amount_paisa': 5000,
+                    'date': '2026-10-20T10:00:00Z',
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+
+        // 2. Batch UPDATE: valid txn update + invalid expense update (unreconciled shares)
+        final batchPush = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'transaction',
+                  'entity_id': txnId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'description': 'Valid txn update in batch',
+                    'amount_paisa': 8000,
+                  },
+                },
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'description': 'Invalid expense update in batch',
+                    'total_paisa': 10000,
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': 2000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 2000},
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $accessToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(batchPush.statusCode, equals(200));
+        final batchData = jsonDecode(await batchPush.readAsString());
+        expect(batchData['accepted'], isEmpty);
+        expect(batchData['conflicts'].length, equals(1));
+        expect(batchData['conflicts'].first['entity_id'], equals(expenseId));
+        expect(batchData['rolled_back'], equals([txnId]));
+
+        // Transaction must NOT have been updated in storage
+        final storedTxn = app.syncService.inMemoryEntities['transaction:$txnId'];
+        expect(storedTxn!['amount_paisa'], equals(5000));
+        expect(storedTxn['description'], equals('Base txn'));
+      });
+    });
   });
 }

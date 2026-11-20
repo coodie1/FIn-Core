@@ -1900,5 +1900,270 @@ void main() {
       expect(persons.any((p) => p['id'] == incrementalId), isTrue);
       expect(pullData['max_version'], equals(newVer));
     });
+
+    // -------------------------------------------------------------
+    // Scenario 20: SEC-VULN-01 - PostgreSQL Sync UPDATE Entity Validation Hardening
+    // -------------------------------------------------------------
+    test(
+      '20. SEC-VULN-01: verifies UPDATE mutations enforce entity validation and atomic rollback in live PostgreSQL',
+      () async {
+        if (!isDbReachable) {
+          return reportBlocked('postgres sync update validation hardening');
+        }
+
+        final expenseId = uuid.v4();
+        final txnId = uuid.v4();
+
+        // 1. Initial valid shared expense creation
+        final initialExpenseRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': expenseId,
+                    'workspace_id': ws1Id,
+                    'description': 'Live DB Dinner',
+                    'total_paisa': 10000,
+                    'split_method': 'equal',
+                    'date': '2026-10-22T18:00:00Z',
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': 6000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 4000},
+                    ],
+                  },
+                },
+                {
+                  'entity_type': 'transaction',
+                  'entity_id': txnId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': txnId,
+                    'workspace_id': ws1Id,
+                    'type': 'expense',
+                    'description': 'Live DB Txn',
+                    'amount_paisa': 5000,
+                    'date': '2026-10-22T10:00:00Z',
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenUser1',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(initialExpenseRes.statusCode, equals(200));
+        final initData = jsonDecode(await initialExpenseRes.readAsString());
+        expect(initData['accepted'].length, equals(2));
+
+        // 2. UPDATE with unreconciled shares (sum is 9000 != 10000)
+        final unreconciledRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'description': 'Broken unreconciled update',
+                    'total_paisa': 10000,
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': 5000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 4000},
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenUser1',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(unreconciledRes.statusCode, equals(200));
+        final unreconciledData = jsonDecode(
+          await unreconciledRes.readAsString(),
+        );
+        expect(unreconciledData['accepted'], isEmpty);
+        expect(unreconciledData['conflicts'].length, equals(1));
+        expect(
+          unreconciledData['conflicts'].first['resolution'],
+          equals('rejected'),
+        );
+
+        // Verify PostgreSQL DB was not altered
+        await adminDbService.pool!.withConnection((conn) async {
+          final r = await conn.execute(
+            'SELECT description, total_paisa FROM shared_expenses WHERE id = \$1',
+            parameters: [expenseId],
+          );
+          expect(r.first[0], equals('Live DB Dinner'));
+          expect(r.first[1], equals(10000));
+
+          final p = await conn.execute(
+            'SELECT person_id, assigned_share_paisa FROM expense_participants WHERE shared_expense_id = \$1 ORDER BY assigned_share_paisa DESC',
+            parameters: [expenseId],
+          );
+          expect(p.length, equals(2));
+          expect(p[0][1], equals(6000));
+          expect(p[1][1], equals(4000));
+        });
+
+        // 3. UPDATE with negative share
+        final negativeRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'description': 'Negative share update attempt',
+                    'total_paisa': 10000,
+                    'participants': [
+                      {
+                        'person_id': person1Id,
+                        'assigned_share_paisa': -1000,
+                      },
+                      {
+                        'person_id': person2Id,
+                        'assigned_share_paisa': 11000,
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenUser1',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(negativeRes.statusCode, equals(200));
+        final negativeData = jsonDecode(await negativeRes.readAsString());
+        expect(negativeData['accepted'], isEmpty);
+        expect(negativeData['conflicts'].length, equals(1));
+        expect(
+          negativeData['conflicts'].first['resolution'],
+          equals('rejected'),
+        );
+
+        // 4. Invalid transaction UPDATE (amount_paisa = 0)
+        final invalidTxnRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'transaction',
+                  'entity_id': txnId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'amount_paisa': 0,
+                    'description': 'Zero amount update',
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenUser1',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(invalidTxnRes.statusCode, equals(200));
+        final invalidTxnData = jsonDecode(await invalidTxnRes.readAsString());
+        expect(invalidTxnData['accepted'], isEmpty);
+        expect(invalidTxnData['conflicts'].length, equals(1));
+        expect(
+          invalidTxnData['conflicts'].first['resolution'],
+          equals('rejected'),
+        );
+
+        // Verify transaction amount in DB remains 5000
+        await adminDbService.pool!.withConnection((conn) async {
+          final r = await conn.execute(
+            'SELECT amount_paisa FROM ledger_transactions WHERE id = \$1',
+            parameters: [txnId],
+          );
+          expect(r.first[0], equals(5000));
+        });
+
+        // 5. Valid shared expense UPDATE
+        final validUpdateRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'description': 'Legitimate Reconciled Update',
+                    'total_paisa': 12000,
+                    'participants': [
+                      {'person_id': person1Id, 'assigned_share_paisa': 7000},
+                      {'person_id': person2Id, 'assigned_share_paisa': 5000},
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenUser1',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(validUpdateRes.statusCode, equals(200));
+        final validUpdateData = jsonDecode(
+          await validUpdateRes.readAsString(),
+        );
+        expect(validUpdateData['conflicts'], isEmpty);
+        expect(validUpdateData['accepted'].length, equals(1));
+
+        // Verify PostgreSQL DB has updated fields
+        await adminDbService.pool!.withConnection((conn) async {
+          final r = await conn.execute(
+            'SELECT description, total_paisa FROM shared_expenses WHERE id = \$1',
+            parameters: [expenseId],
+          );
+          expect(r.first[0], equals('Legitimate Reconciled Update'));
+          expect(r.first[1], equals(12000));
+
+          final p = await conn.execute(
+            'SELECT person_id, assigned_share_paisa FROM expense_participants WHERE shared_expense_id = \$1 ORDER BY assigned_share_paisa DESC',
+            parameters: [expenseId],
+          );
+          expect(p.length, equals(2));
+          expect(p[0][1], equals(7000));
+          expect(p[1][1], equals(5000));
+        });
+      },
+    );
   });
 }

@@ -308,7 +308,7 @@ class EntityValidators {
       int sumShares = 0;
       for (int i = 0; i < participants.length; i++) {
         final p = participants[i];
-        if (p is Map<String, dynamic>) {
+        if (p is Map) {
           final personId = p['person_id'] as String?;
           if (!Validator.isValidUuid(personId)) {
             result.addError(
@@ -327,6 +327,8 @@ class EntityValidators {
           } else {
             sumShares += share;
           }
+        } else {
+          result.addError('participants[$i]', 'must be an object', p);
         }
       }
 

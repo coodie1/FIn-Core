@@ -893,6 +893,23 @@ class SyncService {
 
             if (resolution.type == ResolutionType.accepted ||
                 resolution.type == ResolutionType.merged) {
+              final valResult =
+                  _validate(change.entityType, resolution.finalData);
+              if (!valResult.isValid) {
+                final conflict = SyncConflict(
+                  entityId: change.entityId,
+                  entityType: change.entityType,
+                  resolution: 'rejected',
+                  serverState: {
+                    'validation_errors': valResult.errors
+                        .map((e) => e.toJson())
+                        .toList(),
+                  },
+                  serverVersion: currentServerVer,
+                );
+                throw _BatchRollbackException(conflict);
+              }
+
               final updateResult = await _updateEntityDb(
                 session: session,
                 tableName: tableName,
@@ -1008,6 +1025,9 @@ class SyncService {
     var tempVersion = _workspaceServerVersions[workspaceId] ?? 0;
 
     for (final change in changes) {
+      change.data['id'] = change.entityId;
+      change.data['workspace_id'] = workspaceId;
+
       final entityKey = '${change.entityType}:${change.entityId}';
       final existing =
           stagedEntities[entityKey] ?? _inMemoryEntities[entityKey];
@@ -1164,6 +1184,31 @@ class SyncService {
 
         if (resolution.type == ResolutionType.accepted ||
             resolution.type == ResolutionType.merged) {
+          final valResult =
+              _validate(change.entityType, resolution.finalData);
+          if (!valResult.isValid) {
+            final conflict = SyncConflict(
+              entityId: change.entityId,
+              entityType: change.entityType,
+              resolution: 'rejected',
+              serverState: {
+                'validation_errors': valResult.errors
+                    .map((e) => e.toJson())
+                    .toList(),
+              },
+              serverVersion: currentServerVer,
+            );
+            final rolledBack = changes
+                .where((c) => c.entityId != change.entityId)
+                .map((c) => c.entityId)
+                .toList();
+            return SyncPushResponse(
+              accepted: [],
+              conflicts: [conflict],
+              rolledBack: rolledBack,
+            );
+          }
+
           tempVersion++;
           final updated = Map<String, dynamic>.from(resolution.finalData);
           updated['server_version'] = tempVersion;
