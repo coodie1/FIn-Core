@@ -31,8 +31,9 @@ class WorkspaceRoutes {
     // GET /api/v1/workspaces
     router.get('/api/v1/workspaces', (Request request) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null)
+      if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
 
       if (dbService.isAvailable && dbService.pool != null) {
         final results = await dbService.pool!.execute(
@@ -107,8 +108,9 @@ class WorkspaceRoutes {
     // POST /api/v1/workspaces
     router.post('/api/v1/workspaces', (Request request) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null)
+      if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
 
       final bodyStr = await request.readAsString();
       final body = jsonDecode(bodyStr) as Map<String, dynamic>;
@@ -190,8 +192,9 @@ class WorkspaceRoutes {
       String id,
     ) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null)
+      if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
 
       // Check permission via RBAC
       final role = await rbacGuard.resolveRole(auth, id);
@@ -265,8 +268,9 @@ class WorkspaceRoutes {
     // POST /api/v1/invitations/accept
     router.post('/api/v1/invitations/accept', (Request request) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null)
+      if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
 
       final bodyStr = await request.readAsString();
       final body = jsonDecode(bodyStr) as Map<String, dynamic>;
@@ -383,8 +387,9 @@ class WorkspaceRoutes {
       String id,
     ) async {
       final auth = request.context['auth'] as JwtUserClaims?;
-      if (auth == null)
+      if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) return ApiError.forbidden('Not a workspace member.');
