@@ -47,6 +47,7 @@ jobs:
         env:
           CI: "true"
           STRICT_RLS: "true"
+          POSTGRES_IMAGE: "postgres:16-alpine@sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857"
         run: |
           chmod +x scripts/test_postgres_rls.sh
           ./scripts/test_postgres_rls.sh
