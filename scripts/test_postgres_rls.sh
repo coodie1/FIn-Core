@@ -18,13 +18,14 @@ if ! command -v docker &> /dev/null; then
 fi
 
 CONTAINER_NAME="udharbook_test_pg_$(date +%s)"
+POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:16-alpine@sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857}"
 
-echo "[1/4] Spawning disposable PostgreSQL 16 container: ${CONTAINER_NAME}..."
+echo "[1/4] Spawning disposable PostgreSQL 16 container: ${CONTAINER_NAME} (${POSTGRES_IMAGE})..."
 docker run --name "${CONTAINER_NAME}" \
     -e POSTGRES_PASSWORD=postgres \
     -e POSTGRES_DB=udharbook \
     -p 5432:5432 \
-    -d postgres:16-alpine
+    -d "${POSTGRES_IMAGE}"
 
 # Trap to guarantee container teardown
 cleanup() {
