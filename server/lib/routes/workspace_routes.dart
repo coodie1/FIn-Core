@@ -36,35 +36,43 @@ class WorkspaceRoutes {
       }
 
       if (dbService.isAvailable && dbService.pool != null) {
-        final results = await dbService.pool!.execute(
-          '''
-          SELECT w.id, w.name, w.type, w.color, w.description, wm.role, w.created_at
-          FROM workspaces w
-          JOIN workspace_memberships wm ON w.id = wm.workspace_id
-          WHERE wm.user_id = \$1 AND wm.is_active = TRUE AND w.is_archived = FALSE
-          ORDER BY w.created_at DESC
-          ''',
-          parameters: [auth.userId],
-        );
+        try {
+          final workspaces = await dbService.withUserContext(auth.userId, (
+            session,
+          ) async {
+            final results = await session.execute(
+              '''
+              SELECT w.id, w.name, w.type, w.color, w.description, wm.role, w.created_at
+              FROM workspaces w
+              JOIN workspace_memberships wm ON w.id = wm.workspace_id
+              WHERE wm.user_id = \$1 AND wm.is_active = TRUE AND w.is_archived = FALSE
+              ORDER BY w.created_at DESC
+              ''',
+              parameters: [auth.userId],
+            );
 
-        final workspaces = results
-            .map(
-              (row) => {
-                'id': row[0].toString(),
-                'name': row[1].toString(),
-                'type': row[2].toString(),
-                'color': row[3].toString(),
-                'description': row[4]?.toString(),
-                'role': row[5].toString(),
-                'created_at': row[6]?.toString(),
-              },
-            )
-            .toList();
+            return results
+                .map(
+                  (row) => {
+                    'id': row[0].toString(),
+                    'name': row[1].toString(),
+                    'type': row[2].toString(),
+                    'color': row[3].toString(),
+                    'description': row[4]?.toString(),
+                    'role': row[5].toString(),
+                    'created_at': row[6]?.toString(),
+                  },
+                )
+                .toList();
+          });
 
-        return Response.ok(
-          jsonEncode({'workspaces': workspaces}),
-          headers: {'content-type': 'application/json'},
-        );
+          return Response.ok(
+            jsonEncode({'workspaces': workspaces}),
+            headers: {'content-type': 'application/json'},
+          );
+        } catch (_) {
+          return ApiError.internal('Failed to retrieve workspaces.');
+        }
       } else {
         // Collect in-memory workspaces user has membership in
         final userWorkspaces = <Map<String, dynamic>>[];
@@ -78,9 +86,10 @@ class WorkspaceRoutes {
           }
         }
 
-        // If none found in _inMemoryWorkspaces, fallback to token claim workspaces
+        // If none found in _inMemoryWorkspaces, fallback to token claim workspaces if not revoked
         if (userWorkspaces.isEmpty) {
           final mockList = auth.workspaces.entries
+              .where((e) => !rbacGuard.isRevoked(e.key, auth.userId))
               .map(
                 (e) => {
                   'id': e.key,
@@ -392,7 +401,9 @@ class WorkspaceRoutes {
       }
 
       final role = await rbacGuard.resolveRole(auth, id);
-      if (role == null) return ApiError.forbidden('Not a workspace member.');
+      if (role == null) {
+        return ApiError.forbidden('Not a workspace member.');
+      }
       if (!role.canPerform(Permission.viewWorkspace)) {
         return ApiError.forbidden(
           'Insufficient permissions to view workspace.',
@@ -400,39 +411,52 @@ class WorkspaceRoutes {
       }
 
       if (dbService.isAvailable && dbService.pool != null) {
-        final results = await dbService.pool!.execute(
-          '''
-          SELECT u.id, u.display_name, u.email, wm.role, wm.is_active, wm.accepted_at
-          FROM workspace_memberships wm
-          JOIN users u ON wm.user_id = u.id
-          WHERE wm.workspace_id = \$1 AND wm.is_active = TRUE
-          ORDER BY (wm.role = 'owner') DESC, wm.created_at ASC
-          ''',
-          parameters: [id],
-        );
+        try {
+          final members = await dbService.withUserContext(auth.userId, (
+            session,
+          ) async {
+            final results = await session.execute(
+              '''
+              SELECT u.id, u.display_name, u.email, wm.role, wm.is_active, wm.accepted_at
+              FROM workspace_memberships wm
+              JOIN users u ON wm.user_id = u.id
+              WHERE wm.workspace_id = \$1 AND wm.is_active = TRUE
+              ORDER BY (wm.role = 'owner') DESC, wm.created_at ASC
+              ''',
+              parameters: [id],
+            );
 
-        final members = results
-            .map(
-              (row) => {
-                'id': row[0].toString(),
-                'display_name': row[1].toString(),
-                'email': row[2]?.toString(),
-                'role': row[3].toString(),
-                'is_active': row[4] == true,
-                'accepted_at': row[5]?.toString(),
-              },
-            )
-            .toList();
+            return results
+                .map(
+                  (row) => {
+                    'id': row[0].toString(),
+                    'display_name': row[1].toString(),
+                    'email': row[2]?.toString(),
+                    'role': row[3].toString(),
+                    'is_active': row[4] == true,
+                    'accepted_at': row[5]?.toString(),
+                  },
+                )
+                .toList();
+          });
 
-        return Response.ok(
-          jsonEncode({'workspace_id': id, 'members': members}),
-          headers: {'content-type': 'application/json'},
-        );
+          return Response.ok(
+            jsonEncode({'workspace_id': id, 'members': members}),
+            headers: {'content-type': 'application/json'},
+          );
+        } catch (_) {
+          return ApiError.internal('Failed to retrieve workspace members.');
+        }
       } else {
         final members = _inMemoryMembers[id];
         if (members != null && members.isNotEmpty) {
+          final activeMembers = members.where((m) {
+            final mId = m['id']?.toString() ?? '';
+            return !rbacGuard.isRevoked(id, mId) && m['is_active'] != false;
+          }).toList();
+
           return Response.ok(
-            jsonEncode({'workspace_id': id, 'members': members}),
+            jsonEncode({'workspace_id': id, 'members': activeMembers}),
             headers: {'content-type': 'application/json'},
           );
         }
@@ -449,6 +473,127 @@ class WorkspaceRoutes {
                 'is_active': true,
               },
             ],
+          }),
+          headers: {'content-type': 'application/json'},
+        );
+      }
+    });
+
+    // DELETE /api/v1/workspaces/<id>/members/<memberId>
+    router.delete('/api/v1/workspaces/<id>/members/<memberId>', (
+      Request request,
+      String id,
+      String memberId,
+    ) async {
+      final auth = request.context['auth'] as JwtUserClaims?;
+      if (auth == null) {
+        return ApiError.unauthorized('Authentication required.');
+      }
+
+      final role = await rbacGuard.resolveRole(auth, id);
+      if (role == null) {
+        return ApiError.forbidden('You are not a member of this workspace.');
+      }
+      if (!role.canPerform(Permission.removeMembers)) {
+        return ApiError.forbidden(
+          'Insufficient permissions to remove members (admin+ required).',
+        );
+      }
+
+      if (dbService.isAvailable && dbService.pool != null) {
+        try {
+          final removalResult = await dbService.withUserContext(auth.userId, (
+            session,
+          ) async {
+            final targetQuery = await session.execute(
+              '''
+              SELECT role, is_active FROM workspace_memberships
+              WHERE workspace_id = \$1 AND user_id = \$2
+              ''',
+              parameters: [id, memberId],
+            );
+
+            if (targetQuery.isEmpty || targetQuery.first[1] == false) {
+              return 'not_found';
+            }
+
+            final targetRoleStr = targetQuery.first[0]?.toString();
+            if (targetRoleStr == 'owner') {
+              return 'cannot_remove_owner';
+            }
+
+            if (role == WorkspaceRole.admin &&
+                targetRoleStr == 'admin' &&
+                memberId != auth.userId) {
+              return 'admin_cannot_remove_admin';
+            }
+
+            await session.execute(
+              '''
+              UPDATE workspace_memberships
+              SET is_active = FALSE
+              WHERE workspace_id = \$1 AND user_id = \$2
+              ''',
+              parameters: [id, memberId],
+            );
+
+            return 'removed';
+          });
+
+          if (removalResult == 'not_found') {
+            return ApiError.notFound('Member not found or already inactive.');
+          }
+          if (removalResult == 'cannot_remove_owner') {
+            return ApiError.forbidden('Cannot remove the workspace owner.');
+          }
+          if (removalResult == 'admin_cannot_remove_admin') {
+            return ApiError.forbidden('Admins cannot remove other admins.');
+          }
+
+          rbacGuard.removeMembership(id, memberId);
+          _inMemoryMembers[id]?.removeWhere((m) => m['id'] == memberId);
+
+          return Response.ok(
+            jsonEncode({
+              'status': 'removed',
+              'workspace_id': id,
+              'member_id': memberId,
+            }),
+            headers: {'content-type': 'application/json'},
+          );
+        } catch (_) {
+          return ApiError.internal('Failed to remove member.');
+        }
+      } else {
+        final members = _inMemoryMembers[id];
+        final targetMember = members?.cast<Map<String, dynamic>?>().firstWhere(
+          (m) => m?['id'] == memberId,
+          orElse: () => null,
+        );
+        final targetRole = rbacGuard.getMembership(id, memberId);
+
+        if (targetRole == null && targetMember == null) {
+          return ApiError.notFound('Member not found.');
+        }
+        if (targetRole == WorkspaceRole.owner ||
+            targetMember?['role'] == 'owner') {
+          return ApiError.forbidden('Cannot remove the workspace owner.');
+        }
+        if (role == WorkspaceRole.admin &&
+            (targetRole == WorkspaceRole.admin ||
+                targetMember?['role'] == 'admin') &&
+            memberId != auth.userId) {
+          return ApiError.forbidden('Admins cannot remove other admins.');
+        }
+
+        _inMemoryMembers[id]?.removeWhere((m) => m['id'] == memberId);
+        rbacGuard.removeMembership(id, memberId);
+
+        return Response.ok(
+          jsonEncode({
+            'status': 'removed',
+            'workspace_id': id,
+            'member_id': memberId,
           }),
           headers: {'content-type': 'application/json'},
         );

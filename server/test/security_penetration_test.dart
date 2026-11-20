@@ -6,6 +6,7 @@ import 'package:test/test.dart';
 import 'package:uuid/uuid.dart';
 import 'package:server/auth/jwt_service.dart';
 import 'package:server/config/env_config.dart';
+import 'package:server/rbac/roles.dart';
 import 'package:server/server_app.dart';
 import 'package:server/sync/sync_models.dart';
 
@@ -531,6 +532,124 @@ void main() {
         Uri.parse('$serverUrl/api/v1/workspaces/$auditWsId/audit-log'),
       );
       expect(unauthRes.statusCode, equals(401));
+    });
+  });
+
+  group('SEC-VULN-03: Workspace Membership Revocation and Immediate Stale Token Denial', () {
+    late String ownerId;
+    late String editorId;
+    late String wsId;
+    late String ownerToken;
+    late String editorToken;
+
+    setUpAll(() async {
+      ownerId = const Uuid().v4();
+      editorId = const Uuid().v4();
+      wsId = const Uuid().v4();
+
+      final tPairOwner = app.jwtService.generateTokenPair(
+        JwtUserClaims(
+          userId: ownerId,
+          email: 'owner-sec03@udharbook.app',
+          workspaces: {wsId: 'owner'},
+        ),
+      );
+      ownerToken = tPairOwner.accessToken;
+
+      final tPairEditor = app.jwtService.generateTokenPair(
+        JwtUserClaims(
+          userId: editorId,
+          email: 'editor-sec03@udharbook.app',
+          workspaces: {wsId: 'editor'},
+        ),
+      );
+      editorToken = tPairEditor.accessToken;
+
+      // Register workspace and memberships in server app
+      app.rbacGuard.addMembership(wsId, ownerId, WorkspaceRole.owner);
+      app.rbacGuard.addMembership(wsId, editorId, WorkspaceRole.editor);
+    });
+
+    test('active editor can access members list and transactions', () async {
+      final res = await client.get(
+        Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members'),
+        headers: {'authorization': 'Bearer $editorToken'},
+      );
+      expect(res.statusCode, equals(200));
+    });
+
+    test(
+      'editor without removeMembers permission cannot remove members',
+      () async {
+        final res = await client.delete(
+          Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members/$ownerId'),
+          headers: {'authorization': 'Bearer $editorToken'},
+        );
+        expect(res.statusCode, equals(403));
+        final body = jsonDecode(res.body);
+        expect(
+          body['error']['message'],
+          contains('Insufficient permissions to remove members'),
+        );
+      },
+    );
+
+    test('owner cannot be removed from workspace', () async {
+      final res = await client.delete(
+        Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members/$ownerId'),
+        headers: {'authorization': 'Bearer $ownerToken'},
+      );
+      expect(res.statusCode, equals(403));
+      final body = jsonDecode(res.body);
+      expect(
+        body['error']['message'],
+        contains('Cannot remove the workspace owner'),
+      );
+    });
+
+    test('owner can remove editor and revoked editor is immediately denied on all protected routes', () async {
+      // 1. Owner removes editor
+      final delRes = await client.delete(
+        Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members/$editorId'),
+        headers: {'authorization': 'Bearer $ownerToken'},
+      );
+      expect(delRes.statusCode, equals(200));
+      final delBody = jsonDecode(delRes.body);
+      expect(delBody['status'], equals('removed'));
+      expect(delBody['member_id'], equals(editorId));
+
+      // 2. Editor attempts to read workspace members using their existing, non-expired JWT token
+      final membersRes = await client.get(
+        Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members'),
+        headers: {'authorization': 'Bearer $editorToken'},
+      );
+      expect(membersRes.statusCode, equals(403));
+      final membersBody = jsonDecode(membersRes.body);
+      expect(membersBody['error']['code'], equals('FORBIDDEN'));
+
+      // 3. Editor attempts to create transaction using their existing valid JWT token
+      final txnRes = await client.post(
+        Uri.parse('$serverUrl/api/v1/workspaces/$wsId/transactions'),
+        headers: {
+          'authorization': 'Bearer $editorToken',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode({
+          'id': const Uuid().v4(),
+          'description': 'Revoked user attempt',
+          'amount_paisa': 1000,
+          'type': 'expense',
+          'date': '2026-11-20T10:00:00Z',
+        }),
+      );
+      expect(txnRes.statusCode, equals(403));
+
+      // 4. Owner still retains full access
+      final ownerRes = await client.get(
+        Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members'),
+        headers: {'authorization': 'Bearer $ownerToken'},
+      );
+      expect(ownerRes.statusCode, equals(200));
     });
   });
 }
