@@ -1494,8 +1494,8 @@ void main() {
         // 1. Same-workspace members succeed on INSERT
         await appDbService.withUserContext(userA, (session) async {
           await session.execute('''
-          INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, frequency, due_day, created_by)
-          VALUES ('$billValid', '$wsA', 'Electricity Bill', 'electricity', 12000, 'monthly', 5, '$userA')
+          INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, frequency, due_day, next_due_date, created_by)
+          VALUES ('$billValid', '$wsA', 'Electricity Bill', 'electricity', 12000, 'monthly', 5, CURRENT_DATE, '$userA')
           ''');
           await session.execute('''
           INSERT INTO recurring_bill_members (bill_id, person_id, share_paisa)
@@ -1515,8 +1515,8 @@ void main() {
         await expectLater(
           appDbService.withUserContext(userA, (session) async {
             await session.execute('''
-            INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, frequency, due_day, created_by)
-            VALUES ('$billInvalid', '$wsA', 'Cross-ws Bill', 'internet', 5000, 'monthly', 10, '$userA')
+            INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, frequency, due_day, next_due_date, created_by)
+            VALUES ('$billInvalid', '$wsA', 'Cross-ws Bill', 'internet', 5000, 'monthly', 10, CURRENT_DATE, '$userA')
             ''');
             await session.execute('''
             INSERT INTO recurring_bill_members (bill_id, person_id, share_paisa)
@@ -1628,7 +1628,16 @@ void main() {
           return;
         }
 
-        // personA1 is referenced by settlementValid, billValid, expenseValid, txnValid in wsA
+        // Seed a settlement referencing personA1 in wsA
+        final refSettlement = uuid.v4();
+        await appDbService.withUserContext(userA, (session) async {
+          await session.execute('''
+          INSERT INTO settlements (id, workspace_id, from_person_id, to_person_id, amount_paisa, created_by)
+          VALUES ('$refSettlement', '$wsA', '$personA1', '$personA2', 1000, '$userA')
+          ''');
+        });
+
+        // Attempting to move personA1 to wsB while referenced in wsA must be rejected
         await expectLater(
           adminDbService.pool!.withConnection((conn) async {
             await conn.execute('''
