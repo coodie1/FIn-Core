@@ -1294,8 +1294,8 @@ void main() {
           // Create users
           await conn.execute('''
           INSERT INTO users (id, auth_provider_id, display_name)
-          VALUES ('$userA', 'auth-sec4-user-a', 'User A'),
-                 ('$userB', 'auth-sec4-user-b', 'User B')
+          VALUES ('$userA', 'auth-sec4-user-a-$userA', 'User A'),
+                 ('$userB', 'auth-sec4-user-b-$userB', 'User B')
           ON CONFLICT (id) DO NOTHING;
           ''');
 
