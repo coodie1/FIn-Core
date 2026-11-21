@@ -533,4 +533,149 @@ void main() {
       expect(unauthRes.statusCode, equals(401));
     });
   });
+
+  group(
+    'SEC-VULN-03: Member Removal & Stale JWT Revocation Penetration Tests',
+    () {
+      test('removes member, revokes access immediately, and prevents stale JWT abuse', () async {
+        // 1. Owner creates workspace
+        final ownerUserId = const Uuid().v4();
+        final ownerToken = app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(
+                userId: ownerUserId,
+                email: 'owner-sec03@udharbook.app',
+                workspaces: {},
+              ),
+            )
+            .accessToken;
+
+        final createWsRes = await client.post(
+          Uri.parse('$serverUrl/api/v1/workspaces'),
+          headers: {
+            'authorization': 'Bearer $ownerToken',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode({
+            'name': 'SEC03 Revocation Test WS',
+            'type': 'business',
+          }),
+        );
+        expect(createWsRes.statusCode, equals(200));
+        final wsData = jsonDecode(createWsRes.body) as Map<String, dynamic>;
+        final wsId = wsData['id'] as String;
+
+        // 2. Owner invites a member as editor
+        final inviteRes = await client.post(
+          Uri.parse('$serverUrl/api/v1/workspaces/$wsId/invitations'),
+          headers: {
+            'authorization': 'Bearer $ownerToken',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode({
+            'email': 'member-sec03@udharbook.app',
+            'role': 'editor',
+          }),
+        );
+        expect(inviteRes.statusCode, equals(200));
+        final inviteData = jsonDecode(inviteRes.body) as Map<String, dynamic>;
+        final inviteCode = inviteData['invite_code'] as String;
+
+        // 3. Member accepts invitation
+        final memberUserId = const Uuid().v4();
+        final memberToken = app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(
+                userId: memberUserId,
+                email: 'member-sec03@udharbook.app',
+                workspaces: {wsId: 'editor'},
+              ),
+            )
+            .accessToken;
+
+        final acceptRes = await client.post(
+          Uri.parse('$serverUrl/api/v1/invitations/accept'),
+          headers: {
+            'authorization': 'Bearer $memberToken',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode({'invite_code': inviteCode}),
+        );
+        expect(acceptRes.statusCode, equals(200));
+
+        // 4. Member can access workspace members list
+        final memberListRes1 = await client.get(
+          Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members'),
+          headers: {'authorization': 'Bearer $memberToken'},
+        );
+        expect(memberListRes1.statusCode, equals(200));
+        final memberList1 =
+            jsonDecode(memberListRes1.body)['members'] as List<dynamic>;
+        expect(memberList1.any((m) => m['id'] == memberUserId), isTrue);
+
+        // 5. Member tries to remove owner -> forbidden (403)
+        final unauthorizedRemoveRes = await client.delete(
+          Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members/$ownerUserId'),
+          headers: {'authorization': 'Bearer $memberToken'},
+        );
+        expect(unauthorizedRemoveRes.statusCode, equals(403));
+
+        // 6. Owner cannot remove self (workspace owner protection)
+        final ownerSelfRemoveRes = await client.delete(
+          Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members/$ownerUserId'),
+          headers: {'authorization': 'Bearer $ownerToken'},
+        );
+        expect(ownerSelfRemoveRes.statusCode, equals(403));
+
+        // 7. Owner removes member
+        final removeRes = await client.delete(
+          Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members/$memberUserId'),
+          headers: {'authorization': 'Bearer $ownerToken'},
+        );
+        expect(removeRes.statusCode, equals(200));
+        final removeBody = jsonDecode(removeRes.body) as Map<String, dynamic>;
+        expect(removeBody['status'], equals('removed'));
+        expect(removeBody['member_id'], equals(memberUserId));
+
+        // 8. Revoked member immediately attempts to view members with previously issued valid token
+        final memberListRes2 = await client.get(
+          Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members'),
+          headers: {'authorization': 'Bearer $memberToken'},
+        );
+        expect(
+          memberListRes2.statusCode,
+          equals(403),
+          reason: 'Revoked member must be immediately denied access',
+        );
+
+        // 9. Revoked member attempts to create transaction with valid token
+        final createTxnRes = await client.post(
+          Uri.parse('$serverUrl/api/v1/workspaces/$wsId/transactions'),
+          headers: {
+            'authorization': 'Bearer $memberToken',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode({
+            'id': const Uuid().v4(),
+            'type': 'expense',
+            'description': 'Disallowed transaction after revocation',
+            'amount_paisa': 5000,
+            'date': DateTime.now().toUtc().toIso8601String(),
+          }),
+        );
+        expect(createTxnRes.statusCode, equals(403));
+
+        // 10. Owner still has full access
+        final ownerListRes = await client.get(
+          Uri.parse('$serverUrl/api/v1/workspaces/$wsId/members'),
+          headers: {'authorization': 'Bearer $ownerToken'},
+        );
+        expect(ownerListRes.statusCode, equals(200));
+        final ownerList =
+            jsonDecode(ownerListRes.body)['members'] as List<dynamic>;
+        expect(ownerList.any((m) => m['id'] == ownerUserId), isTrue);
+        expect(ownerList.any((m) => m['id'] == memberUserId), isFalse);
+      });
+    },
+  );
 }
