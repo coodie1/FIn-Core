@@ -2,11 +2,11 @@ import 'package:server/db/migration_runner.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Database Migrations (001 - 006)', () {
+  group('Database Migrations (001 - 007)', () {
     final runner = MigrationRunner();
 
-    test('all 6 bundled migration files exist on disk', () {
-      expect(MigrationRunner.bundledMigrations.length, equals(6));
+    test('all 7 bundled migration files exist on disk', () {
+      expect(MigrationRunner.bundledMigrations.length, equals(7));
 
       for (final migration in MigrationRunner.bundledMigrations) {
         final path = migration['path']!;
@@ -121,7 +121,23 @@ void main() {
       expect(sql, contains('trg_budgets_version'));
     });
 
-    test('splitSqlStatements correctly splits all 6 migrations without breaking dollar-quotes', () {
+    test('Migration 007 defines cross-workspace person reference integrity triggers and functions', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/007_cross_workspace_person_integrity.sql',
+      );
+      expect(sql, contains('check_transaction_party_workspace()'));
+      expect(sql, contains('trg_check_txn_party_workspace'));
+      expect(sql, contains('check_expense_participant_workspace()'));
+      expect(sql, contains('trg_check_expense_participant_workspace'));
+      expect(sql, contains('check_recurring_bill_member_workspace()'));
+      expect(sql, contains('trg_check_recurring_bill_member_workspace'));
+      expect(sql, contains('check_settlement_persons_workspace()'));
+      expect(sql, contains('trg_check_settlement_persons_workspace'));
+      expect(sql, contains('check_person_workspace_immutable()'));
+      expect(sql, contains('trg_check_person_workspace_immutable'));
+    });
+
+    test('splitSqlStatements correctly splits all 7 migrations without breaking dollar-quotes', () {
       final sql1 = runner.readMigrationSql(
         'lib/db/migrations/001_core_identity.sql',
       );
@@ -185,6 +201,17 @@ void main() {
       );
       expect(setVer6Func, contains('NEW.server_version := next_ver;'));
       expect(setVer6Func, endsWith('\$\$ LANGUAGE plpgsql'));
+
+      final sql7 = runner.readMigrationSql(
+        'lib/db/migrations/007_cross_workspace_person_integrity.sql',
+      );
+      final stmts7 = MigrationRunner.splitSqlStatements(sql7);
+      expect(stmts7.length, equals(16));
+      final txnPartyFunc = stmts7.firstWhere(
+        (s) => s.contains('check_transaction_party_workspace()'),
+      );
+      expect(txnPartyFunc, contains('Cross-workspace reference rejected'));
+      expect(txnPartyFunc, contains('USING ERRCODE = \'check_violation\''));
     });
 
     test('Migration runner identifies pending migrations when already at version 4', () {
@@ -193,7 +220,7 @@ void main() {
           .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
           .map((m) => int.parse(m['version']!))
           .toList();
-      expect(pending, equals([5, 6]));
+      expect(pending, equals([5, 6, 7]));
     });
 
     test(
@@ -204,7 +231,7 @@ void main() {
             .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
             .map((m) => int.parse(m['version']!))
             .toList();
-        expect(pending, equals([1, 2, 3, 4, 5, 6]));
+        expect(pending, equals([1, 2, 3, 4, 5, 6, 7]));
       },
     );
 
