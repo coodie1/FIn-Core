@@ -1111,6 +1111,23 @@ class SyncService {
       }
 
       if (existing == null) {
+        final crossWsConflict = _validatePersonWorkspaceInMemory(
+          workspaceId: workspaceId,
+          change: change,
+          stagedEntities: stagedEntities,
+        );
+        if (crossWsConflict != null) {
+          final rolledBack = changes
+              .where((c) => c.entityId != change.entityId)
+              .map((c) => c.entityId)
+              .toList();
+          return SyncPushResponse(
+            accepted: [],
+            conflicts: [crossWsConflict],
+            rolledBack: rolledBack,
+          );
+        }
+
         final valResult = _validate(change.entityType, change.data);
         if (!valResult.isValid) {
           final conflict = SyncConflict(
@@ -1198,6 +1215,23 @@ class SyncService {
 
         if (resolution.type == ResolutionType.accepted ||
             resolution.type == ResolutionType.merged) {
+          final crossWsConflict = _validatePersonWorkspaceInMemory(
+            workspaceId: workspaceId,
+            change: change,
+            stagedEntities: stagedEntities,
+          );
+          if (crossWsConflict != null) {
+            final rolledBack = changes
+                .where((c) => c.entityId != change.entityId)
+                .map((c) => c.entityId)
+                .toList();
+            return SyncPushResponse(
+              accepted: [],
+              conflicts: [crossWsConflict],
+              rolledBack: rolledBack,
+            );
+          }
+
           final valResult = _validate(change.entityType, resolution.finalData);
           if (!valResult.isValid) {
             final conflict = SyncConflict(
@@ -1996,6 +2030,117 @@ class SyncService {
       default:
         return ValidationResult();
     }
+  }
+
+  /// In-memory validation to reject cross-workspace person references
+  SyncConflict? _validatePersonWorkspaceInMemory({
+    required String workspaceId,
+    required SyncChange change,
+    required Map<String, Map<String, dynamic>> stagedEntities,
+  }) {
+    if (change.action == 'delete' || change.data['is_deleted'] == true) {
+      return null;
+    }
+
+    final data = change.data;
+    final entityType = change.entityType;
+
+    // Check if attempting to move an existing person across workspaces
+    if (entityType == 'person' || entityType == 'persons') {
+      final existingKey = 'person:${change.entityId}';
+      final existingKeyPlural = 'persons:${change.entityId}';
+      final existing =
+          stagedEntities[existingKey] ??
+          stagedEntities[existingKeyPlural] ??
+          _inMemoryEntities[existingKey] ??
+          _inMemoryEntities[existingKeyPlural];
+      if (existing != null) {
+        final existingWs = existing['workspace_id']?.toString();
+        if (existingWs != null &&
+            existingWs.isNotEmpty &&
+            existingWs != workspaceId) {
+          return SyncConflict(
+            entityId: change.entityId,
+            entityType: change.entityType,
+            resolution: 'rejected',
+            serverState: {
+              'error':
+                  'Cross-workspace person transfer rejected: person belongs to workspace $existingWs',
+            },
+            serverVersion: 0,
+          );
+        }
+      }
+      return null;
+    }
+
+    final personIdsToCheck = <String>[];
+
+    if (entityType == 'transaction' ||
+        entityType == 'transactions' ||
+        entityType == 'ledger_transactions') {
+      final parties = data['parties'];
+      if (parties is List) {
+        for (final p in parties) {
+          if (p is Map && p['person_id'] != null) {
+            personIdsToCheck.add(p['person_id'].toString());
+          }
+        }
+      }
+    } else if (entityType == 'shared_expense' ||
+        entityType == 'shared_expenses') {
+      final participants = data['participants'];
+      if (participants is List) {
+        for (final p in participants) {
+          if (p is Map && p['person_id'] != null) {
+            personIdsToCheck.add(p['person_id'].toString());
+          }
+        }
+      }
+    } else if (entityType == 'recurring_bill' ||
+        entityType == 'recurring_bills') {
+      final members = data['members'];
+      if (members is List) {
+        for (final m in members) {
+          if (m is Map && m['person_id'] != null) {
+            personIdsToCheck.add(m['person_id'].toString());
+          }
+        }
+      }
+    } else if (entityType == 'settlement' || entityType == 'settlements') {
+      if (data['from_person_id'] != null) {
+        personIdsToCheck.add(data['from_person_id'].toString());
+      }
+      if (data['to_person_id'] != null) {
+        personIdsToCheck.add(data['to_person_id'].toString());
+      }
+    }
+
+    for (final personId in personIdsToCheck) {
+      final person =
+          stagedEntities['person:$personId'] ??
+          stagedEntities['persons:$personId'] ??
+          _inMemoryEntities['person:$personId'] ??
+          _inMemoryEntities['persons:$personId'];
+
+      if (person != null) {
+        final pWs = person['workspace_id']?.toString();
+        if (pWs != null && pWs.isNotEmpty && pWs != workspaceId) {
+          return SyncConflict(
+            entityId: change.entityId,
+            entityType: change.entityType,
+            resolution: 'rejected',
+            serverState: {
+              'error':
+                  'Cross-workspace person reference rejected: person $personId (workspace $pWs) does not belong to workspace $workspaceId',
+            },
+            serverVersion: 0,
+          );
+        }
+      }
+    }
+
+    return null;
   }
 
   void dispose() {

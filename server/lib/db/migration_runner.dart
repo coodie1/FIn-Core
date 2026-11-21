@@ -74,6 +74,11 @@ class MigrationRunner {
       'name': '006_commit_safe_sync_cursor.sql',
       'path': 'lib/db/migrations/006_commit_safe_sync_cursor.sql',
     },
+    {
+      'version': '007',
+      'name': '007_cross_workspace_person_integrity.sql',
+      'path': 'lib/db/migrations/007_cross_workspace_person_integrity.sql',
+    },
   ];
 
   /// Initialize migration tracking table

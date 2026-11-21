@@ -1269,5 +1269,394 @@ void main() {
         expect(ownerMembers.any((m) => m['id'] == secUser), isFalse);
       });
     });
+
+    group('SEC-VULN-04: Cross-Workspace Person Reference Integrity Live Integration Tests', () {
+      late String wsA;
+      late String wsB;
+      late String userA;
+      late String userB;
+      late String personA1;
+      late String personA2;
+      late String personB1;
+
+      setUp(() async {
+        if (!isDbReachable) return;
+
+        wsA = uuid.v4();
+        wsB = uuid.v4();
+        userA = uuid.v4();
+        userB = uuid.v4();
+        personA1 = uuid.v4();
+        personA2 = uuid.v4();
+        personB1 = uuid.v4();
+
+        await adminDbService.pool!.withConnection((conn) async {
+          // Create users
+          await conn.execute('''
+          INSERT INTO users (id, auth_provider_id, display_name)
+          VALUES ('$userA', 'auth-sec4-user-a-$userA', 'User A'),
+                 ('$userB', 'auth-sec4-user-b-$userB', 'User B')
+          ON CONFLICT (id) DO NOTHING;
+          ''');
+
+          // Create workspaces
+          await conn.execute('''
+          INSERT INTO workspaces (id, name, owner_id)
+          VALUES ('$wsA', 'Workspace A', '$userA'),
+                 ('$wsB', 'Workspace B', '$userB')
+          ON CONFLICT (id) DO NOTHING;
+          ''');
+
+          // Memberships
+          await conn.execute('''
+          INSERT INTO workspace_memberships (workspace_id, user_id, role)
+          VALUES ('$wsA', '$userA', 'owner'),
+                 ('$wsB', '$userB', 'owner')
+          ON CONFLICT (workspace_id, user_id) DO NOTHING;
+          ''');
+
+          // Seed persons
+          await conn.execute('''
+          INSERT INTO persons (id, workspace_id, name, created_by)
+          VALUES ('$personA1', '$wsA', 'Person A1', '$userA'),
+                 ('$personA2', '$wsA', 'Person A2', '$userA'),
+                 ('$personB1', '$wsB', 'Person B1', '$userB')
+          ON CONFLICT (id) DO NOTHING;
+          ''');
+        });
+      });
+
+      test('Transaction parties: accepts same-workspace person, rejects cross-workspace person on INSERT & UPDATE with atomic rollback', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final txnIdValid = uuid.v4();
+        final txnIdInvalid = uuid.v4();
+
+        // 1. Same-workspace person reference succeeds on INSERT
+        await appDbService.withUserContext(userA, (session) async {
+          await session.execute('''
+          INSERT INTO ledger_transactions (id, workspace_id, type, description, amount_paisa, date, created_by)
+          VALUES ('$txnIdValid', '$wsA', 'expense', 'Valid party txn', 10000, now(), '$userA')
+          ''');
+          await session.execute('''
+          INSERT INTO transaction_parties (transaction_id, person_id, role, amount_paisa)
+          VALUES ('$txnIdValid', '$personA1', 'payer', 10000)
+          ''');
+        });
+
+        // Verify valid insertion
+        final checkRes = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT count(*) FROM transaction_parties WHERE transaction_id = '$txnIdValid'",
+          ),
+        );
+        expect(checkRes.first[0], equals(1));
+
+        // 2. Cross-workspace person reference rejected on INSERT with atomic rollback of parent
+        await expectLater(
+          appDbService.withUserContext(userA, (session) async {
+            await session.execute('''
+            INSERT INTO ledger_transactions (id, workspace_id, type, description, amount_paisa, date, created_by)
+            VALUES ('$txnIdInvalid', '$wsA', 'expense', 'Invalid cross-ws txn', 10000, now(), '$userA')
+            ''');
+            // Try inserting party referencing personB1 from wsB
+            await session.execute('''
+            INSERT INTO transaction_parties (transaction_id, person_id, role, amount_paisa)
+            VALUES ('$txnIdInvalid', '$personB1', 'payer', 10000)
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+        );
+
+        // Verify atomic rollback: parent transaction must NOT exist
+        final countTxnInvalid = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT count(*) FROM ledger_transactions WHERE id = '$txnIdInvalid'",
+          ),
+        );
+        expect(
+          countTxnInvalid.first[0],
+          equals(0),
+          reason: 'Failed party insert must roll back parent transaction!',
+        );
+
+        // 3. Cross-workspace person reference rejected on UPDATE
+        await expectLater(
+          adminDbService.pool!.withConnection((conn) async {
+            await conn.execute('''
+            UPDATE transaction_parties
+            SET person_id = '$personB1'
+            WHERE transaction_id = '$txnIdValid'
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+        );
+
+        // Verify person_id was not updated
+        final verifyParty = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT person_id FROM transaction_parties WHERE transaction_id = '$txnIdValid'",
+          ),
+        );
+        expect(verifyParty.first[0].toString(), equals(personA1));
+      });
+
+      test('Expense participants: accepts same-workspace person, rejects cross-workspace person on INSERT & UPDATE with atomic rollback', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final expenseValid = uuid.v4();
+        final expenseInvalid = uuid.v4();
+
+        // 1. Same-workspace participants succeed on INSERT
+        await appDbService.withUserContext(userA, (session) async {
+          await session.execute('''
+          INSERT INTO shared_expenses (id, workspace_id, description, total_paisa, split_method, date, created_by)
+          VALUES ('$expenseValid', '$wsA', 'Valid shared expense', 10000, 'equal', now(), '$userA')
+          ''');
+          await session.execute('''
+          INSERT INTO expense_participants (shared_expense_id, person_id, assigned_share_paisa)
+          VALUES ('$expenseValid', '$personA1', 5000),
+                 ('$expenseValid', '$personA2', 5000)
+          ''');
+        });
+
+        final checkExp = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT count(*) FROM expense_participants WHERE shared_expense_id = '$expenseValid'",
+          ),
+        );
+        expect(checkExp.first[0], equals(2));
+
+        // 2. Cross-workspace participant rejected on INSERT with atomic rollback of parent shared expense
+        await expectLater(
+          appDbService.withUserContext(userA, (session) async {
+            await session.execute('''
+            INSERT INTO shared_expenses (id, workspace_id, description, total_paisa, split_method, date, created_by)
+            VALUES ('$expenseInvalid', '$wsA', 'Cross-ws shared expense', 10000, 'equal', now(), '$userA')
+            ''');
+            // Try inserting participant referencing personB1
+            await session.execute('''
+            INSERT INTO expense_participants (shared_expense_id, person_id, assigned_share_paisa)
+            VALUES ('$expenseInvalid', '$personB1', 5000)
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+        );
+
+        // Verify parent shared expense was rolled back
+        final countExpInvalid = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT count(*) FROM shared_expenses WHERE id = '$expenseInvalid'",
+          ),
+        );
+        expect(
+          countExpInvalid.first[0],
+          equals(0),
+          reason:
+              'Failed participant insert must roll back parent shared expense!',
+        );
+
+        // 3. Cross-workspace participant rejected on UPDATE
+        await expectLater(
+          adminDbService.pool!.withConnection((conn) async {
+            await conn.execute('''
+            UPDATE expense_participants
+            SET person_id = '$personB1'
+            WHERE shared_expense_id = '$expenseValid' AND person_id = '$personA1'
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+        );
+
+        final verifyParticipant = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT count(*) FROM expense_participants WHERE shared_expense_id = '$expenseValid' AND person_id = '$personA1'",
+          ),
+        );
+        expect(verifyParticipant.first[0], equals(1));
+      });
+
+      test('Recurring bill members: accepts same-workspace person, rejects cross-workspace person on INSERT & UPDATE with atomic rollback', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final billValid = uuid.v4();
+        final billInvalid = uuid.v4();
+
+        // 1. Same-workspace members succeed on INSERT
+        await appDbService.withUserContext(userA, (session) async {
+          await session.execute('''
+          INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, frequency, due_day, next_due_date, created_by)
+          VALUES ('$billValid', '$wsA', 'Electricity Bill', 'electricity', 12000, 'monthly', 5, CURRENT_DATE, '$userA')
+          ''');
+          await session.execute('''
+          INSERT INTO recurring_bill_members (bill_id, person_id, share_paisa)
+          VALUES ('$billValid', '$personA1', 6000),
+                 ('$billValid', '$personA2', 6000)
+          ''');
+        });
+
+        final checkBill = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT count(*) FROM recurring_bill_members WHERE bill_id = '$billValid'",
+          ),
+        );
+        expect(checkBill.first[0], equals(2));
+
+        // 2. Cross-workspace member rejected on INSERT with atomic rollback
+        await expectLater(
+          appDbService.withUserContext(userA, (session) async {
+            await session.execute('''
+            INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, frequency, due_day, next_due_date, created_by)
+            VALUES ('$billInvalid', '$wsA', 'Cross-ws Bill', 'internet', 5000, 'monthly', 10, CURRENT_DATE, '$userA')
+            ''');
+            await session.execute('''
+            INSERT INTO recurring_bill_members (bill_id, person_id, share_paisa)
+            VALUES ('$billInvalid', '$personB1', 5000)
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+        );
+
+        final countBillInvalid = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT count(*) FROM recurring_bills WHERE id = '$billInvalid'",
+          ),
+        );
+        expect(
+          countBillInvalid.first[0],
+          equals(0),
+          reason: 'Failed member insert must roll back recurring bill!',
+        );
+
+        // 3. Cross-workspace member rejected on UPDATE
+        await expectLater(
+          adminDbService.pool!.withConnection((conn) async {
+            await conn.execute('''
+            UPDATE recurring_bill_members
+            SET person_id = '$personB1'
+            WHERE bill_id = '$billValid' AND person_id = '$personA1'
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+        );
+      });
+
+      test('Settlements: accepts same-workspace persons, rejects cross-workspace from/to person on INSERT & UPDATE with atomic rollback', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final settlementValid = uuid.v4();
+        final settlementInvalidFrom = uuid.v4();
+        final settlementInvalidTo = uuid.v4();
+
+        // 1. Same-workspace persons succeed on INSERT
+        await appDbService.withUserContext(userA, (session) async {
+          await session.execute('''
+          INSERT INTO settlements (id, workspace_id, from_person_id, to_person_id, amount_paisa, created_by)
+          VALUES ('$settlementValid', '$wsA', '$personA1', '$personA2', 2500, '$userA')
+          ''');
+        });
+
+        final checkSet = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT count(*) FROM settlements WHERE id = '$settlementValid'",
+          ),
+        );
+        expect(checkSet.first[0], equals(1));
+
+        // 2. Cross-workspace from_person rejected on INSERT
+        await expectLater(
+          appDbService.withUserContext(userA, (session) async {
+            await session.execute('''
+            INSERT INTO settlements (id, workspace_id, from_person_id, to_person_id, amount_paisa, created_by)
+            VALUES ('$settlementInvalidFrom', '$wsA', '$personB1', '$personA2', 2500, '$userA')
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+        );
+        final countFromInvalid = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT count(*) FROM settlements WHERE id = '$settlementInvalidFrom'",
+          ),
+        );
+        expect(countFromInvalid.first[0], equals(0));
+
+        // 3. Cross-workspace to_person rejected on INSERT
+        await expectLater(
+          appDbService.withUserContext(userA, (session) async {
+            await session.execute('''
+            INSERT INTO settlements (id, workspace_id, from_person_id, to_person_id, amount_paisa, created_by)
+            VALUES ('$settlementInvalidTo', '$wsA', '$personA1', '$personB1', 2500, '$userA')
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+        );
+        final countToInvalid = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT count(*) FROM settlements WHERE id = '$settlementInvalidTo'",
+          ),
+        );
+        expect(countToInvalid.first[0], equals(0));
+
+        // 4. Cross-workspace person rejected on UPDATE
+        await expectLater(
+          adminDbService.pool!.withConnection((conn) async {
+            await conn.execute('''
+            UPDATE settlements
+            SET to_person_id = '$personB1'
+            WHERE id = '$settlementValid'
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+        );
+      });
+
+      test('Persons: immutability trigger prevents transferring person to another workspace while referenced', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        // Seed a settlement referencing personA1 in wsA
+        final refSettlement = uuid.v4();
+        await appDbService.withUserContext(userA, (session) async {
+          await session.execute('''
+          INSERT INTO settlements (id, workspace_id, from_person_id, to_person_id, amount_paisa, created_by)
+          VALUES ('$refSettlement', '$wsA', '$personA1', '$personA2', 1000, '$userA')
+          ''');
+        });
+
+        // Attempting to move personA1 to wsB while referenced in wsA must be rejected
+        await expectLater(
+          adminDbService.pool!.withConnection((conn) async {
+            await conn.execute('''
+            UPDATE persons
+            SET workspace_id = '$wsB'
+            WHERE id = '$personA1'
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+        );
+
+        // Verify workspace_id was not modified
+        final checkWs = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            "SELECT workspace_id FROM persons WHERE id = '$personA1'",
+          ),
+        );
+        expect(checkWs.first[0].toString(), equals(wsA));
+      });
+    });
   });
 }

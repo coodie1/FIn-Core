@@ -883,7 +883,9 @@ void main() {
         final initialPush = await handler(
           Request(
             'POST',
-            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            Uri.parse(
+              'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
+            ),
             body: jsonEncode({
               'changes': [
                 {
@@ -920,7 +922,9 @@ void main() {
         final updatePush = await handler(
           Request(
             'POST',
-            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            Uri.parse(
+              'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
+            ),
             body: jsonEncode({
               'changes': [
                 {
@@ -956,7 +960,8 @@ void main() {
         expect(errors.any((e) => e['field'] == 'participants'), isTrue);
 
         // 3. Verify in-memory state was NOT mutated
-        final stored = app.syncService.inMemoryEntities['shared_expense:$expenseId'];
+        final stored =
+            app.syncService.inMemoryEntities['shared_expense:$expenseId'];
         expect(stored, isNotNull);
         expect(stored!['description'], equals('Initial dinner expense'));
         expect(
@@ -974,7 +979,9 @@ void main() {
         await handler(
           Request(
             'POST',
-            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            Uri.parse(
+              'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
+            ),
             body: jsonEncode({
               'changes': [
                 {
@@ -1008,7 +1015,9 @@ void main() {
         final updatePush = await handler(
           Request(
             'POST',
-            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            Uri.parse(
+              'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
+            ),
             body: jsonEncode({
               'changes': [
                 {
@@ -1041,87 +1050,100 @@ void main() {
         expect(conflict['entity_id'], equals(expenseId));
         expect(conflict['resolution'], equals('rejected'));
         final errors = (conflict['server_state']['validation_errors'] as List);
-        expect(errors.any((e) => e['field'].toString().contains('assigned_share_paisa')), isTrue);
+        expect(
+          errors.any(
+            (e) => e['field'].toString().contains('assigned_share_paisa'),
+          ),
+          isTrue,
+        );
       });
 
-      test('Accepts valid shared expense UPDATE and persists reconciled state', () async {
-        final expenseId = uuid.v4();
-        final person1Id = uuid.v4();
-        final person2Id = uuid.v4();
+      test(
+        'Accepts valid shared expense UPDATE and persists reconciled state',
+        () async {
+          final expenseId = uuid.v4();
+          final person1Id = uuid.v4();
+          final person2Id = uuid.v4();
 
-        // 1. Initial creation: 10000 paisa, 5000 + 5000
-        await handler(
-          Request(
-            'POST',
-            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
-            body: jsonEncode({
-              'changes': [
-                {
-                  'entity_type': 'shared_expense',
-                  'entity_id': expenseId,
-                  'action': 'upsert',
-                  'client_version': 1,
-                  'data': {
-                    'id': expenseId,
-                    'workspace_id': workspaceId,
-                    'description': 'Initial expense',
-                    'total_paisa': 10000,
-                    'split_method': 'equal',
-                    'date': '2026-10-20T12:00:00Z',
-                    'participants': [
-                      {'person_id': person1Id, 'assigned_share_paisa': 5000},
-                      {'person_id': person2Id, 'assigned_share_paisa': 5000},
-                    ],
+          // 1. Initial creation: 10000 paisa, 5000 + 5000
+          await handler(
+            Request(
+              'POST',
+              Uri.parse(
+                'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
+              ),
+              body: jsonEncode({
+                'changes': [
+                  {
+                    'entity_type': 'shared_expense',
+                    'entity_id': expenseId,
+                    'action': 'upsert',
+                    'client_version': 1,
+                    'data': {
+                      'id': expenseId,
+                      'workspace_id': workspaceId,
+                      'description': 'Initial expense',
+                      'total_paisa': 10000,
+                      'split_method': 'equal',
+                      'date': '2026-10-20T12:00:00Z',
+                      'participants': [
+                        {'person_id': person1Id, 'assigned_share_paisa': 5000},
+                        {'person_id': person2Id, 'assigned_share_paisa': 5000},
+                      ],
+                    },
                   },
-                },
-              ],
-            }),
-            headers: {
-              'Authorization': 'Bearer $accessToken',
-              'content-type': 'application/json',
-            },
-          ),
-        );
+                ],
+              }),
+              headers: {
+                'Authorization': 'Bearer $accessToken',
+                'content-type': 'application/json',
+              },
+            ),
+          );
 
-        // 2. Valid UPDATE: update total to 15000, new valid split 9000 + 6000
-        final updatePush = await handler(
-          Request(
-            'POST',
-            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
-            body: jsonEncode({
-              'changes': [
-                {
-                  'entity_type': 'shared_expense',
-                  'entity_id': expenseId,
-                  'action': 'upsert',
-                  'client_version': 1,
-                  'data': {
-                    'description': 'Updated legitimate expense',
-                    'total_paisa': 15000,
-                    'participants': [
-                      {'person_id': person1Id, 'assigned_share_paisa': 9000},
-                      {'person_id': person2Id, 'assigned_share_paisa': 6000},
-                    ],
+          // 2. Valid UPDATE: update total to 15000, new valid split 9000 + 6000
+          final updatePush = await handler(
+            Request(
+              'POST',
+              Uri.parse(
+                'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
+              ),
+              body: jsonEncode({
+                'changes': [
+                  {
+                    'entity_type': 'shared_expense',
+                    'entity_id': expenseId,
+                    'action': 'upsert',
+                    'client_version': 1,
+                    'data': {
+                      'description': 'Updated legitimate expense',
+                      'total_paisa': 15000,
+                      'participants': [
+                        {'person_id': person1Id, 'assigned_share_paisa': 9000},
+                        {'person_id': person2Id, 'assigned_share_paisa': 6000},
+                      ],
+                    },
                   },
-                },
-              ],
-            }),
-            headers: {
-              'Authorization': 'Bearer $accessToken',
-              'content-type': 'application/json',
-            },
-          ),
-        );
-        expect(updatePush.statusCode, equals(200));
-        final updateData = jsonDecode(await updatePush.readAsString());
-        expect(updateData['conflicts'], isEmpty);
-        expect(updateData['accepted'].length, equals(1));
-        expect(updateData['accepted'].first['entity_id'], equals(expenseId));
+                ],
+              }),
+              headers: {
+                'Authorization': 'Bearer $accessToken',
+                'content-type': 'application/json',
+              },
+            ),
+          );
+          expect(updatePush.statusCode, equals(200));
+          final updateData = jsonDecode(await updatePush.readAsString());
+          expect(updateData['conflicts'], isEmpty);
+          expect(updateData['accepted'].length, equals(1));
+          expect(updateData['accepted'].first['entity_id'], equals(expenseId));
 
-        final stored = app.syncService.inMemoryEntities['shared_expense:$expenseId'];
-        expect(stored!['description'], equals('Updated legitimate expense'));
-        expect(stored['total_paisa'], equals(15000));
-      });
+          final stored =
+              app.syncService.inMemoryEntities['shared_expense:$expenseId'];
+          expect(stored!['description'], equals('Updated legitimate expense'));
+          expect(stored['total_paisa'], equals(15000));
+        },
+      );
 
       test('Rejects invalid UPDATE to ledger transaction (zero amount_paisa) and prevents persistence', () async {
         final txnId = uuid.v4();
@@ -1130,7 +1152,9 @@ void main() {
         await handler(
           Request(
             'POST',
-            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            Uri.parse(
+              'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
+            ),
             body: jsonEncode({
               'changes': [
                 {
@@ -1160,7 +1184,9 @@ void main() {
         final updatePush = await handler(
           Request(
             'POST',
-            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            Uri.parse(
+              'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
+            ),
             body: jsonEncode({
               'changes': [
                 {
@@ -1206,7 +1232,9 @@ void main() {
         await handler(
           Request(
             'POST',
-            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            Uri.parse(
+              'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
+            ),
             body: jsonEncode({
               'changes': [
                 {
@@ -1254,7 +1282,9 @@ void main() {
         final batchPush = await handler(
           Request(
             'POST',
-            Uri.parse('http://localhost/api/v1/workspaces/$workspaceId/sync/push'),
+            Uri.parse(
+              'http://localhost/api/v1/workspaces/$workspaceId/sync/push',
+            ),
             body: jsonEncode({
               'changes': [
                 {
@@ -1297,9 +1327,489 @@ void main() {
         expect(batchData['rolled_back'], equals([txnId]));
 
         // Transaction must NOT have been updated in storage
-        final storedTxn = app.syncService.inMemoryEntities['transaction:$txnId'];
+        final storedTxn =
+            app.syncService.inMemoryEntities['transaction:$txnId'];
         expect(storedTxn!['amount_paisa'], equals(5000));
         expect(storedTxn['description'], equals('Base txn'));
+      });
+    });
+
+    group('SEC-VULN-04: Cross-Workspace Person Reference Integrity (In-Memory)', () {
+      late String wsA;
+      late String wsB;
+      late String personA;
+      late String personB;
+      late String tokenBoth;
+
+      setUp(() async {
+        wsA = uuid.v4();
+        wsB = uuid.v4();
+        personA = uuid.v4();
+        personB = uuid.v4();
+
+        final tokenPair = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: 'sec4-tester-uuid',
+            email: 'sec4@udharbook.app',
+            workspaces: {wsA: 'owner', wsB: 'owner'},
+          ),
+        );
+        tokenBoth = tokenPair.accessToken;
+
+        // Seed Person A in Workspace A
+        final seedResA = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsA/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'person',
+                  'entity_id': personA,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': personA,
+                    'workspace_id': wsA,
+                    'name': 'Alice in WS-A',
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenBoth',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(seedResA.statusCode, equals(200));
+
+        // Seed Person B in Workspace B
+        final seedResB = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsB/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'person',
+                  'entity_id': personB,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': personB,
+                    'workspace_id': wsB,
+                    'name': 'Bob in WS-B',
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenBoth',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(seedResB.statusCode, equals(200));
+      });
+
+      test('Rejects shared expense participant from another workspace and rolls back batch', () async {
+        final expenseId = uuid.v4();
+        final dummyTxnId = uuid.v4();
+
+        final pushRes = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsA/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'transaction',
+                  'entity_id': dummyTxnId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': dummyTxnId,
+                    'workspace_id': wsA,
+                    'description': 'Valid Txn before invalid expense',
+                    'amount_paisa': 10000,
+                    'type': 'expense',
+                    'date': '2026-10-20T12:00:00Z',
+                  },
+                },
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': expenseId,
+                    'workspace_id': wsA,
+                    'description': 'Cross-workspace shared expense',
+                    'total_paisa': 10000,
+                    'split_method': 'equal',
+                    'date': '2026-10-20T12:00:00Z',
+                    'participants': [
+                      {'person_id': personA, 'assigned_share_paisa': 5000},
+                      {
+                        'person_id': personB,
+                        'assigned_share_paisa': 5000,
+                      }, // personB belongs to wsB!
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenBoth',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+
+        expect(pushRes.statusCode, equals(200));
+        final data = jsonDecode(await pushRes.readAsString());
+        expect(data['accepted'], isEmpty);
+        expect(data['conflicts'].length, equals(1));
+        expect(data['conflicts'].first['resolution'], equals('rejected'));
+        expect(
+          data['conflicts'].first['server_state']['error'],
+          contains('Cross-workspace person reference rejected'),
+        );
+        expect(data['rolled_back'], equals([dummyTxnId]));
+
+        // Verify neither entity persisted in wsA
+        expect(
+          app.syncService.inMemoryEntities['shared_expense:$expenseId'],
+          isNull,
+        );
+        expect(
+          app.syncService.inMemoryEntities['transaction:$dummyTxnId'],
+          isNull,
+        );
+      });
+
+      test(
+        'Rejects transaction party from another workspace and rolls back batch',
+        () async {
+          final txnId = uuid.v4();
+
+          final pushRes = await handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/workspaces/$wsA/sync/push'),
+              body: jsonEncode({
+                'changes': [
+                  {
+                    'entity_type': 'transaction',
+                    'entity_id': txnId,
+                    'action': 'upsert',
+                    'client_version': 1,
+                    'data': {
+                      'id': txnId,
+                      'workspace_id': wsA,
+                      'description': 'Cross-workspace party txn',
+                      'amount_paisa': 10000,
+                      'type': 'expense',
+                      'date': '2026-10-20T12:00:00Z',
+                      'parties': [
+                        {
+                          'person_id': personB,
+                          'role': 'participant',
+                          'amount_paisa': 10000,
+                        },
+                      ],
+                    },
+                  },
+                ],
+              }),
+              headers: {
+                'Authorization': 'Bearer $tokenBoth',
+                'content-type': 'application/json',
+              },
+            ),
+          );
+
+          expect(pushRes.statusCode, equals(200));
+          final data = jsonDecode(await pushRes.readAsString());
+          expect(data['accepted'], isEmpty);
+          expect(data['conflicts'].length, equals(1));
+          expect(data['conflicts'].first['resolution'], equals('rejected'));
+          expect(
+            data['conflicts'].first['server_state']['error'],
+            contains('Cross-workspace person reference rejected'),
+          );
+          expect(
+            app.syncService.inMemoryEntities['transaction:$txnId'],
+            isNull,
+          );
+        },
+      );
+
+      test('Rejects recurring bill member from another workspace and rolls back batch', () async {
+        final billId = uuid.v4();
+
+        final pushRes = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsA/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'recurring_bill',
+                  'entity_id': billId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': billId,
+                    'workspace_id': wsA,
+                    'title': 'Internet Bill',
+                    'category': 'internet',
+                    'total_paisa': 5000,
+                    'frequency': 'monthly',
+                    'due_day': 5,
+                    'members': [
+                      {'person_id': personB, 'share_paisa': 5000},
+                    ],
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenBoth',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+
+        expect(pushRes.statusCode, equals(200));
+        final data = jsonDecode(await pushRes.readAsString());
+        expect(data['accepted'], isEmpty);
+        expect(data['conflicts'].length, equals(1));
+        expect(data['conflicts'].first['resolution'], equals('rejected'));
+        expect(
+          data['conflicts'].first['server_state']['error'],
+          contains('Cross-workspace person reference rejected'),
+        );
+        expect(
+          app.syncService.inMemoryEntities['recurring_bill:$billId'],
+          isNull,
+        );
+      });
+
+      test(
+        'Rejects settlement referencing person from another workspace',
+        () async {
+          final settlementId = uuid.v4();
+
+          final pushRes = await handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/workspaces/$wsA/sync/push'),
+              body: jsonEncode({
+                'changes': [
+                  {
+                    'entity_type': 'settlement',
+                    'entity_id': settlementId,
+                    'action': 'upsert',
+                    'client_version': 1,
+                    'data': {
+                      'id': settlementId,
+                      'workspace_id': wsA,
+                      'from_person_id': personA,
+                      'to_person_id': personB, // personB is in wsB!
+                      'amount_paisa': 3000,
+                    },
+                  },
+                ],
+              }),
+              headers: {
+                'Authorization': 'Bearer $tokenBoth',
+                'content-type': 'application/json',
+              },
+            ),
+          );
+
+          expect(pushRes.statusCode, equals(200));
+          final data = jsonDecode(await pushRes.readAsString());
+          expect(data['accepted'], isEmpty);
+          expect(data['conflicts'].length, equals(1));
+          expect(data['conflicts'].first['resolution'], equals('rejected'));
+          expect(
+            data['conflicts'].first['server_state']['error'],
+            contains('Cross-workspace person reference rejected'),
+          );
+          expect(
+            app.syncService.inMemoryEntities['settlement:$settlementId'],
+            isNull,
+          );
+        },
+      );
+
+      test('Rejects transfer of person across workspaces on update', () async {
+        final pushRes = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsB/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'person',
+                  'entity_id': personA, // personA belongs to wsA!
+                  'action': 'upsert',
+                  'client_version': 2,
+                  'data': {
+                    'id': personA,
+                    'workspace_id': wsB,
+                    'name': 'Attempted transfer to wsB',
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenBoth',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+
+        expect(pushRes.statusCode, equals(200));
+        final data = jsonDecode(await pushRes.readAsString());
+        expect(data['accepted'], isEmpty);
+        expect(data['conflicts'].length, equals(1));
+        expect(data['conflicts'].first['resolution'], equals('rejected'));
+        expect(
+          data['conflicts'].first['server_state']['error'],
+          contains('Cross-workspace person transfer rejected'),
+        );
+      });
+
+      test('Accepts legitimate same-workspace person references across all child entities', () async {
+        final personA2 = uuid.v4();
+        // Create second person in wsA
+        final seedA2 = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsA/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'person',
+                  'entity_id': personA2,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': personA2,
+                    'workspace_id': wsA,
+                    'name': 'Alice Two in WS-A',
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenBoth',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(seedA2.statusCode, equals(200));
+
+        final expenseId = uuid.v4();
+        final txnId = uuid.v4();
+        final billId = uuid.v4();
+        final settlementId = uuid.v4();
+
+        final batchRes = await handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsA/sync/push'),
+            body: jsonEncode({
+              'changes': [
+                {
+                  'entity_type': 'transaction',
+                  'entity_id': txnId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': txnId,
+                    'workspace_id': wsA,
+                    'description': 'Legit party txn',
+                    'amount_paisa': 10000,
+                    'type': 'expense',
+                    'date': '2026-10-20T12:00:00Z',
+                    'parties': [
+                      {
+                        'person_id': personA,
+                        'role': 'payer',
+                        'amount_paisa': 10000,
+                      },
+                    ],
+                  },
+                },
+                {
+                  'entity_type': 'shared_expense',
+                  'entity_id': expenseId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': expenseId,
+                    'workspace_id': wsA,
+                    'description': 'Legit shared expense',
+                    'total_paisa': 10000,
+                    'split_method': 'equal',
+                    'date': '2026-10-20T12:00:00Z',
+                    'participants': [
+                      {'person_id': personA, 'assigned_share_paisa': 5000},
+                      {'person_id': personA2, 'assigned_share_paisa': 5000},
+                    ],
+                  },
+                },
+                {
+                  'entity_type': 'recurring_bill',
+                  'entity_id': billId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': billId,
+                    'workspace_id': wsA,
+                    'title': 'Legit Recurring Bill',
+                    'category': 'rent',
+                    'total_paisa': 20000,
+                    'frequency': 'monthly',
+                    'due_day': 1,
+                    'members': [
+                      {'person_id': personA, 'share_paisa': 10000},
+                      {'person_id': personA2, 'share_paisa': 10000},
+                    ],
+                  },
+                },
+                {
+                  'entity_type': 'settlement',
+                  'entity_id': settlementId,
+                  'action': 'upsert',
+                  'client_version': 1,
+                  'data': {
+                    'id': settlementId,
+                    'workspace_id': wsA,
+                    'from_person_id': personA,
+                    'to_person_id': personA2,
+                    'amount_paisa': 5000,
+                  },
+                },
+              ],
+            }),
+            headers: {
+              'Authorization': 'Bearer $tokenBoth',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+
+        expect(batchRes.statusCode, equals(200));
+        final data = jsonDecode(await batchRes.readAsString());
+        expect(data['accepted'].length, equals(4));
+        expect(data['conflicts'], isEmpty);
+        expect(data['rolled_back'], isEmpty);
       });
     });
   });
