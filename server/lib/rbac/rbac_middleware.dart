@@ -1,62 +1,104 @@
 import 'package:shelf/shelf.dart';
+
 import '../auth/jwt_service.dart';
 import '../db/db_service.dart';
 import '../models/api_error.dart';
+import '../validation/validator.dart';
 import 'roles.dart';
 
-typedef RoleResolver = Future<WorkspaceRole?> Function(String userId, String workspaceId);
+typedef RoleResolver = Future<WorkspaceRole?> Function(
+  String userId,
+  String workspaceId,
+);
 
 class RbacGuard {
   final DbService? dbService;
   final RoleResolver? customResolver;
   final Map<String, Map<String, WorkspaceRole>> _inMemoryMemberships = {};
+  final Set<String> _revokedMemberships = {};
 
   RbacGuard({this.dbService, this.customResolver});
 
   void addMembership(String workspaceId, String userId, WorkspaceRole role) {
+    _revokedMemberships.remove('$workspaceId:$userId');
     _inMemoryMemberships.putIfAbsent(workspaceId, () => {})[userId] = role;
   }
 
   void removeMembership(String workspaceId, String userId) {
     _inMemoryMemberships[workspaceId]?.remove(userId);
+    _revokedMemberships.add('$workspaceId:$userId');
+  }
+
+  void revokeMembership(String workspaceId, String userId) {
+    removeMembership(workspaceId, userId);
+  }
+
+  bool isRevoked(String workspaceId, String userId) {
+    return _revokedMemberships.contains('$workspaceId:$userId');
   }
 
   WorkspaceRole? getMembership(String workspaceId, String userId) {
+    if (isRevoked(workspaceId, userId)) {
+      return null;
+    }
     return _inMemoryMemberships[workspaceId]?[userId];
   }
 
   /// Resolve user's role in a workspace
-  Future<WorkspaceRole?> resolveRole(JwtUserClaims auth, String workspaceId) async {
+  Future<WorkspaceRole?> resolveRole(
+    JwtUserClaims auth,
+    String workspaceId,
+  ) async {
     // 1. Check custom resolver if provided (e.g. for testing)
     if (customResolver != null) {
       return await customResolver!(auth.userId, workspaceId);
     }
 
-    // 2. Check in-memory memberships
-    final memRole = _inMemoryMemberships[workspaceId]?[auth.userId];
-    if (memRole != null) return memRole;
+    // 2. Authoritative database verification (when DB is available)
+    if (dbService != null &&
+        dbService!.isAvailable &&
+        dbService!.pool != null) {
+      if (!Validator.isValidUuid(workspaceId) ||
+          !Validator.isValidUuid(auth.userId)) {
+        return null;
+      }
 
-    // 3. Check JWT claims fast-path
-    final roleStr = auth.workspaces[workspaceId];
-    if (roleStr != null) {
-      final role = WorkspaceRole.fromString(roleStr);
-      if (role != null) return role;
-    }
-
-    // 4. Fallback to database check if available
-    if (dbService != null && dbService!.isAvailable && dbService!.pool != null) {
       try {
-        final result = await dbService!.pool!.execute(
-          'SELECT role FROM workspace_memberships WHERE workspace_id = \$1 AND user_id = \$2 AND is_active = TRUE',
-          parameters: [workspaceId, auth.userId],
-        );
+        final result = await dbService!.withUserContext(auth.userId, (
+          session,
+        ) async {
+          return await session.execute(
+            r'SELECT role::text FROM workspace_memberships WHERE workspace_id = $1::uuid AND user_id = $2::uuid AND is_active = TRUE',
+            parameters: [workspaceId, auth.userId],
+          );
+        });
         if (result.isNotEmpty) {
           final dbRole = result.first[0]?.toString();
           return WorkspaceRole.fromString(dbRole);
         }
+        // Authoritative: not found or is_active is false in database -> fail closed.
+        // Never fall back to stale JWT claims when database is available.
+        return null;
       } catch (_) {
-        // Fallback to null
+        // Fail closed on database query error
+        return null;
       }
+    }
+
+    // 3. In-memory / fallback mode (when database is not available)
+    if (isRevoked(workspaceId, auth.userId)) {
+      return null;
+    }
+
+    if (_inMemoryMemberships.containsKey(workspaceId)) {
+      return _inMemoryMemberships[workspaceId]?[auth.userId];
+    }
+
+    // 4. Fallback to JWT claims only for untracked mock workspaces
+    final roleStr = auth.workspaces[workspaceId];
+    if (roleStr != null) {
+      final role = WorkspaceRole.fromString(roleStr);
+      if (role != null) return role;
     }
 
     return null;
@@ -88,10 +130,9 @@ class RbacGuard {
       }
 
       // Pass role down in context
-      final updatedRequest = request.change(context: {
-        'workspaceRole': role,
-        'workspaceId': workspaceId,
-      });
+      final updatedRequest = request.change(
+        context: {'workspaceRole': role, 'workspaceId': workspaceId},
+      );
 
       return await innerHandler(updatedRequest);
     };
@@ -122,10 +163,9 @@ class RbacGuard {
         );
       }
 
-      final updatedRequest = request.change(context: {
-        'workspaceRole': role,
-        'workspaceId': workspaceId,
-      });
+      final updatedRequest = request.change(
+        context: {'workspaceRole': role, 'workspaceId': workspaceId},
+      );
 
       return await innerHandler(updatedRequest);
     };

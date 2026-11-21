@@ -1101,6 +1101,173 @@ void main() {
         final u2Entries = u2Body['entries'] as List<dynamic>;
         expect(u2Entries.any((e) => e['entity_id'] == auditEntityId), isFalse);
       });
+
+      test('verifies authoritative workspace membership revocation and RLS isolation on live PostgreSQL (SEC-VULN-03)', () async {
+        if (!isDbReachable) {
+          reportBlocked('workspace membership revocation SEC-VULN-03');
+          return;
+        }
+
+        final secUser = uuid.v4();
+        final secWs = uuid.v4();
+
+        // 1. Seed user and workspace in PostgreSQL
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email)
+            VALUES (\$1, \$2, 'SEC03 Owner', 'sec03_owner@udharbook.app'),
+                   (\$3, \$4, 'SEC03 Member', 'sec03_member@udharbook.app')
+            ON CONFLICT (id) DO NOTHING;
+            ''',
+            parameters: [user1, 'auth-user-1-sec', secUser, 'auth-sec-member'],
+          );
+
+          await conn.execute(
+            '''
+            INSERT INTO workspaces (id, name, owner_id)
+            VALUES (\$1, 'SEC03 Workspace', \$2)
+            ON CONFLICT (id) DO NOTHING;
+            ''',
+            parameters: [secWs, user1],
+          );
+
+          await conn.execute(
+            '''
+            INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
+            VALUES (\$1, \$2, 'owner', TRUE)
+            ON CONFLICT (workspace_id, user_id) DO UPDATE SET is_active = TRUE, role = 'owner';
+            ''',
+            parameters: [secWs, user1],
+          );
+          await conn.execute(
+            '''
+            INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
+            VALUES (\$1, \$2, 'editor', TRUE)
+            ON CONFLICT (workspace_id, user_id) DO UPDATE SET is_active = TRUE, role = 'editor';
+            ''',
+            parameters: [secWs, secUser],
+          );
+        });
+
+        // 2. Generate tokens for User 1 (owner) and secUser (editor)
+        final tPairOwner = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'user1@udharbook.app',
+            workspaces: {secWs: 'owner'},
+          ),
+        );
+        final secOwnerToken = tPairOwner.accessToken;
+
+        final tPairMember = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: secUser,
+            email: 'sec03_member@udharbook.app',
+            workspaces: {secWs: 'editor'},
+          ),
+        );
+        final secMemberToken = tPairMember.accessToken;
+
+        // 3. Member can read members list under RLS
+        final membersReq1 = Request(
+          'GET',
+          Uri.parse('http://localhost/api/v1/workspaces/$secWs/members'),
+          headers: {'authorization': 'Bearer $secMemberToken'},
+        );
+        final membersRes1 = await app.handler(membersReq1);
+        expect(membersRes1.statusCode, equals(200));
+        final membersBody1 = jsonDecode(
+          await membersRes1.readAsString(),
+        ) as Map<String, dynamic>;
+        final membersList1 = membersBody1['members'] as List<dynamic>;
+        expect(membersList1.any((m) => m['id'] == secUser), isTrue);
+
+        // 4. Owner revokes member access via DELETE /api/v1/workspaces/<id>/members/<memberId>
+        final removeReq = Request(
+          'DELETE',
+          Uri.parse(
+            'http://localhost/api/v1/workspaces/$secWs/members/$secUser',
+          ),
+          headers: {'authorization': 'Bearer $secOwnerToken'},
+        );
+        final removeRes = await app.handler(removeReq);
+        expect(removeRes.statusCode, equals(200));
+
+        // 5. Verify database state directly: is_active is now FALSE
+        await adminDbService.pool!.withConnection((conn) async {
+          final checkDb = await conn.execute(
+            'SELECT is_active FROM workspace_memberships WHERE workspace_id = \$1::uuid AND user_id = \$2::uuid',
+            parameters: [secWs, secUser],
+          );
+          expect(checkDb.isNotEmpty, isTrue);
+          expect(checkDb.first[0], isFalse);
+        });
+
+        // 6. Member immediately attempts to access workspace members using their valid, non-expired JWT
+        // Must be rejected with 403 Forbidden because database is authoritative
+        final membersReq2 = Request(
+          'GET',
+          Uri.parse('http://localhost/api/v1/workspaces/$secWs/members'),
+          headers: {'authorization': 'Bearer $secMemberToken'},
+        );
+        final membersRes2 = await app.handler(membersReq2);
+        expect(membersRes2.statusCode, equals(403));
+
+        // 7. Member attempts to create transaction using their valid JWT -> 403 Forbidden
+        final txnReq = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/workspaces/$secWs/transactions'),
+          headers: {
+            'authorization': 'Bearer $secMemberToken',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode({
+            'id': uuid.v4(),
+            'description': 'Disallowed post-revocation transaction',
+            'amount_paisa': 5000,
+            'type': 'expense',
+            'date': DateTime.now().toIso8601String(),
+          }),
+        );
+        final txnRes = await app.handler(txnReq);
+        expect(txnRes.statusCode, equals(403));
+
+        // 8. RLS Context Isolation verification:
+        // When executing under appDbService.withUserContext(secUser), zero active member rows are returned
+        await appDbService.withUserContext(secUser, (session) async {
+          final rlsMemberCheck = await session.execute(
+            '''
+            SELECT u.id, wm.role::text, wm.is_active
+            FROM workspace_memberships wm
+            JOIN users u ON wm.user_id = u.id
+            WHERE wm.workspace_id = \$1::uuid AND wm.is_active = TRUE
+            ''',
+            parameters: [secWs],
+          );
+          expect(
+            rlsMemberCheck,
+            isEmpty,
+            reason:
+                'RLS must block revoked user from seeing any active members',
+          );
+        });
+
+        // 9. Owner retains legitimate access
+        final ownerCheckReq = Request(
+          'GET',
+          Uri.parse('http://localhost/api/v1/workspaces/$secWs/members'),
+          headers: {'authorization': 'Bearer $secOwnerToken'},
+        );
+        final ownerCheckRes = await app.handler(ownerCheckReq);
+        expect(ownerCheckRes.statusCode, equals(200));
+        final ownerCheckBody = jsonDecode(
+          await ownerCheckRes.readAsString(),
+        ) as Map<String, dynamic>;
+        final ownerMembers = ownerCheckBody['members'] as List<dynamic>;
+        expect(ownerMembers.any((m) => m['id'] == user1), isTrue);
+        expect(ownerMembers.any((m) => m['id'] == secUser), isFalse);
+      });
     });
   });
 }
