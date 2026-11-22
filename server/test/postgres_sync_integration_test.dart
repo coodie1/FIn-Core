@@ -2167,8 +2167,7 @@ void main() {
         });
       },
     );
-
-    test('SEC-VULN-05: Live PostgreSQL WebSocket continuous authorization drops revoked member subscriptions', () async {
+      test('SEC-VULN-05: Live PostgreSQL WebSocket continuous authorization drops revoked member subscriptions', () async {
       if (!isDbReachable) {
         markTestSkipped('PostgreSQL daemon is not reachable.');
         return;
@@ -2200,7 +2199,8 @@ void main() {
           ''');
         await conn.execute('''
           INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
-          VALUES ('$liveWsId', '$liveUserId', 'editor', TRUE)
+          VALUES ('$liveWsId', '$user1Id', 'owner', TRUE),
+                 ('$liveWsId', '$liveUserId', 'editor', TRUE)
           ON CONFLICT (workspace_id, user_id) DO UPDATE SET is_active = TRUE;
           ''');
       });
@@ -2216,7 +2216,9 @@ void main() {
 
         // Authenticate and subscribe
         ws.add(jsonEncode({'type': 'auth', 'token': liveToken}));
-        await stream.firstWhere((m) => m['type'] == 'auth_success');
+        await stream
+            .firstWhere((m) => m['type'] == 'auth_success')
+            .timeout(const Duration(seconds: 5));
 
         ws.add(
           jsonEncode({
@@ -2224,7 +2226,9 @@ void main() {
             'workspace_ids': [liveWsId],
           }),
         );
-        await stream.firstWhere((m) => m['type'] == 'subscribed');
+        await stream
+            .firstWhere((m) => m['type'] == 'subscribed')
+            .timeout(const Duration(seconds: 5));
 
         // 1. Legitimate event while active
         final txnId1 = uuid.v4();
@@ -2240,6 +2244,7 @@ void main() {
               clientTimestamp: DateTime.now(),
               data: {
                 'id': txnId1,
+                'workspace_id': liveWsId,
                 'type': 'expense',
                 'description': 'Active Member Transaction',
                 'amount_paisa': 1000,
@@ -2250,9 +2255,11 @@ void main() {
           ],
         );
 
-        final event1 = await stream.firstWhere(
-          (m) => m['type'] == 'change' && m['entity_id'] == txnId1,
-        );
+        final event1 = await stream
+            .firstWhere(
+              (m) => m['type'] == 'change' && m['entity_id'] == txnId1,
+            )
+            .timeout(const Duration(seconds: 5));
         expect(event1['entity_id'], equals(txnId1));
 
         // 2. Revoke membership in PostgreSQL
@@ -2281,6 +2288,7 @@ void main() {
               clientTimestamp: DateTime.now(),
               data: {
                 'id': txnId2,
+                'workspace_id': liveWsId,
                 'type': 'expense',
                 'description': 'Post-Revocation Confidential Transaction',
                 'amount_paisa': 999999,
