@@ -79,6 +79,11 @@ class MigrationRunner {
       'name': '007_cross_workspace_person_integrity.sql',
       'path': 'lib/db/migrations/007_cross_workspace_person_integrity.sql',
     },
+    {
+      'version': '008',
+      'name': '008_invitation_governance.sql',
+      'path': 'lib/db/migrations/008_invitation_governance.sql',
+    },
   ];
 
   /// Initialize migration tracking table

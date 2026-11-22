@@ -75,8 +75,10 @@ CREATE TABLE IF NOT EXISTS workspace_invitations (
     expires_at      TIMESTAMPTZ NOT NULL DEFAULT (now() + INTERVAL '7 days'),
     accepted_by     UUID REFERENCES users(id),
     accepted_at     TIMESTAMPTZ,
+    revoked_at      TIMESTAMPTZ,
     created_at      TIMESTAMPTZ DEFAULT now(),
-    CHECK (invited_email IS NOT NULL OR invited_phone IS NOT NULL)
+    CHECK (invited_email IS NOT NULL OR invited_phone IS NOT NULL),
+    CHECK (role IN ('editor', 'viewer'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_invitations_code ON workspace_invitations(invite_code);

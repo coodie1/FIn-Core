@@ -248,7 +248,6 @@ class _InviteSheetState extends State<_InviteSheet> {
                       items: const [
                         DropdownMenuItem(value: 'editor', child: Text('Editor (Can add/edit transactions)')),
                         DropdownMenuItem(value: 'viewer', child: Text('Viewer (Read-only access)')),
-                        DropdownMenuItem(value: 'admin', child: Text('Admin (Can invite members)')),
                       ],
                       onChanged: (val) {
                         if (val != null) setState(() => _selectedRole = val);
