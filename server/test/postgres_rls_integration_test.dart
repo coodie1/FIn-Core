@@ -1737,17 +1737,21 @@ void main() {
         });
 
         // 1. Alien user (user1 has different email in DB) attempts acceptance -> rejected by API
+        final alienToken = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'user1-wrong@udharbook.app',
+            workspaces: {},
+          ),
+        ).accessToken;
+
         final alienAcceptReq = Request(
           'POST',
           Uri.parse('http://localhost/api/v1/invitations/accept'),
           body: jsonEncode({'invite_code': testCode}),
-          headers: {'content-type': 'application/json'},
-          context: {
-            'auth': JwtUserClaims(
-              userId: user1,
-              email: 'user1-wrong@udharbook.app',
-              workspaces: {},
-            ),
+          headers: {
+            'authorization': 'Bearer $alienToken',
+            'content-type': 'application/json',
           },
         );
         final alienRes = await app.handler(alienAcceptReq);
@@ -1768,17 +1772,21 @@ void main() {
         });
 
         // 2. Legitimate recipient accepts
+        final legitToken = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user2,
+            email: 'target-recipient@udharbook.app',
+            workspaces: {},
+          ),
+        ).accessToken;
+
         final legitAcceptReq = Request(
           'POST',
           Uri.parse('http://localhost/api/v1/invitations/accept'),
           body: jsonEncode({'invite_code': testCode}),
-          headers: {'content-type': 'application/json'},
-          context: {
-            'auth': JwtUserClaims(
-              userId: user2,
-              email: 'target-recipient@udharbook.app',
-              workspaces: {},
-            ),
+          headers: {
+            'authorization': 'Bearer $legitToken',
+            'content-type': 'application/json',
           },
         );
         final legitRes = await app.handler(legitAcceptReq);
@@ -1827,15 +1835,19 @@ void main() {
         });
 
         // Owner revokes invitation
+        final ownerToken = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'owner@udharbook.app',
+            workspaces: {testWs: 'owner'},
+          ),
+        ).accessToken;
+
         final revokeReq = Request(
           'DELETE',
           Uri.parse('http://localhost/api/v1/workspaces/$testWs/invitations/$invId'),
-          context: {
-            'auth': JwtUserClaims(
-              userId: user1,
-              email: 'owner@udharbook.app',
-              workspaces: {testWs: 'owner'},
-            ),
+          headers: {
+            'authorization': 'Bearer $ownerToken',
           },
         );
         final revokeRes = await app.handler(revokeReq);
@@ -1850,17 +1862,21 @@ void main() {
         });
 
         // Recipient attempts acceptance -> rejected with 400
+        final recipientToken = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user2,
+            email: 'recipient@udharbook.app',
+            workspaces: {},
+          ),
+        ).accessToken;
+
         final acceptReq = Request(
           'POST',
           Uri.parse('http://localhost/api/v1/invitations/accept'),
           body: jsonEncode({'invite_code': testCode}),
-          headers: {'content-type': 'application/json'},
-          context: {
-            'auth': JwtUserClaims(
-              userId: user2,
-              email: 'recipient@udharbook.app',
-              workspaces: {},
-            ),
+          headers: {
+            'authorization': 'Bearer $recipientToken',
+            'content-type': 'application/json',
           },
         );
         final acceptRes = await app.handler(acceptReq);
