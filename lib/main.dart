@@ -30,27 +30,46 @@ Future<void> main() async {
     return;
   }
 
-  final peopleBox =
-      await Hive.openBox<String>('people_v1', encryptionCipher: cipher);
-  final transactionsBox =
-      await Hive.openBox<String>('transactions_v1', encryptionCipher: cipher);
-  final workspacesBox =
-      await Hive.openBox<String>('workspaces_v1', encryptionCipher: cipher);
-  final expensesBox = await Hive.openBox<String>('shared_expenses_v1',
-      encryptionCipher: cipher);
-  final settlementBox =
-      await Hive.openBox<String>('settlements_v1', encryptionCipher: cipher);
-  final remindersBox =
-      await Hive.openBox<String>('reminders_v1', encryptionCipher: cipher);
-  final recurringBillsBox = await Hive.openBox<String>('recurring_bills_v1',
-      encryptionCipher: cipher);
-  final budgetsBox =
-      await Hive.openBox<String>('budgets_v1', encryptionCipher: cipher);
-  final syncQueueBox =
-      await Hive.openBox<String>('sync_queue_v1', encryptionCipher: cipher);
-  final syncQueueQuarantineBox = await Hive.openBox<String>(
-      HiveSyncQueue.defaultQuarantineBoxName,
-      encryptionCipher: cipher);
+  final Box<String> peopleBox;
+  final Box<String> transactionsBox;
+  final Box<String> workspacesBox;
+  final Box<String> expensesBox;
+  final Box<String> settlementBox;
+  final Box<String> remindersBox;
+  final Box<String> recurringBillsBox;
+  final Box<String> budgetsBox;
+  final Box<String> syncQueueBox;
+  final Box<String> syncQueueQuarantineBox;
+
+  try {
+    peopleBox =
+        await Hive.openBox<String>('people_v1', encryptionCipher: cipher);
+    transactionsBox =
+        await Hive.openBox<String>('transactions_v1', encryptionCipher: cipher);
+    workspacesBox =
+        await Hive.openBox<String>('workspaces_v1', encryptionCipher: cipher);
+    expensesBox = await Hive.openBox<String>('shared_expenses_v1',
+        encryptionCipher: cipher);
+    settlementBox =
+        await Hive.openBox<String>('settlements_v1', encryptionCipher: cipher);
+    remindersBox =
+        await Hive.openBox<String>('reminders_v1', encryptionCipher: cipher);
+    recurringBillsBox = await Hive.openBox<String>('recurring_bills_v1',
+        encryptionCipher: cipher);
+    budgetsBox =
+        await Hive.openBox<String>('budgets_v1', encryptionCipher: cipher);
+    syncQueueBox =
+        await Hive.openBox<String>('sync_queue_v1', encryptionCipher: cipher);
+    syncQueueQuarantineBox = await Hive.openBox<String>(
+        HiveSyncQueue.defaultQuarantineBoxName,
+        encryptionCipher: cipher);
+  } catch (e) {
+    runApp(StorageErrorApp(
+      errorMessage:
+          'Encrypted storage could not be opened safely ($e). Halting startup to prevent data corruption.',
+    ));
+    return;
+  }
 
   final hivePeople = HivePersonRepository(peopleBox);
   final hiveTransactions = HiveTransactionRepository(transactionsBox);
@@ -217,15 +236,22 @@ Future<void> main() async {
     getUserId: () => authService.currentUser?.id,
   );
 
-  await SeedData.load(
-    people: people,
-    transactions: transactions,
-    workspaces: workspaces,
-    expenses: expenses,
-    reminders: hybridReminders,
-    recurringBills: hybridBills,
-    budgets: hybridBudgets,
-  );
+  // Load demo seed data safely into local repositories only when unauthenticated
+  if (!authService.isAuthenticated) {
+    try {
+      await SeedData.load(
+        people: hivePeople,
+        transactions: hiveTransactions,
+        workspaces: hiveWorkspaces,
+        expenses: hiveExpenses,
+        reminders: reminders,
+        recurringBills: recurringBills,
+        budgets: budgets,
+      );
+    } catch (_) {
+      // In non-fatal seed failure, allow app to proceed to UI
+    }
+  }
 
   runApp(
     MultiProvider(

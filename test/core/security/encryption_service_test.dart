@@ -366,6 +366,123 @@ void main() {
       );
     });
   });
+
+  group('SEC-P2-02 Regression: Fail-Closed Key Persistence & Storage Integrity', () {
+    test('1. Successful encryption key creation and persistence', () async {
+      final keyStore = InMemorySecureKeyStore();
+      final service = HiveEncryptionService(keyStore: keyStore);
+
+      final key = await service.getOrCreateEncryptionKey();
+      expect(key, isNotNull);
+      expect(key.length, equals(32));
+      expect(service.cachedKey, equals(key));
+
+      // Key must be persisted in key store as valid base64
+      final storedBase64 =
+          await keyStore.read(HiveEncryptionService.defaultKeyAlias);
+      expect(storedBase64, isNotNull);
+      expect(base64Decode(storedBase64!), equals(key));
+    });
+
+    test('2. Existing key retrieval', () async {
+      final knownKey = Hive.generateSecureKey();
+      final keyStore = InMemorySecureKeyStore({
+        HiveEncryptionService.defaultKeyAlias: base64Encode(knownKey),
+      });
+      final service = HiveEncryptionService(keyStore: keyStore);
+
+      // Must retrieve existing key without generating a replacement
+      final retrievedKey = await service.getOrCreateEncryptionKey();
+      expect(retrievedKey, equals(knownKey));
+      expect(service.cachedKey, equals(knownKey));
+      expect(
+        await keyStore.read(HiveEncryptionService.defaultKeyAlias),
+        equals(base64Encode(knownKey)),
+      );
+    });
+
+    test('3. Secure-storage write failure', () async {
+      final failingStore = _WriteFailingSecureKeyStore();
+      final service = HiveEncryptionService(keyStore: failingStore);
+
+      // Must throw typed SecureStorageException on write failure
+      await expectLater(
+        () => service.getOrCreateEncryptionKey(),
+        throwsA(isA<SecureStorageException>().having(
+          (e) => e.message,
+          'message',
+          contains('Failed to persist newly generated encryption key'),
+        )),
+      );
+    });
+
+    test('4. Ensure write failure does not return or use an unpersisted key', () async {
+      final failingStore = _WriteFailingSecureKeyStore();
+      final service = HiveEncryptionService(keyStore: failingStore);
+
+      // Attempt key retrieval/generation which fails at write
+      try {
+        await service.getOrCreateEncryptionKey();
+      } catch (_) {}
+
+      // Invariant: cachedKey must be null; no ephemeral in-memory key is ever cached or returned
+      expect(service.cachedKey, isNull);
+
+      // getCipher must also fail closed
+      await expectLater(
+        () => service.getCipher(),
+        throwsA(isA<SecureStorageException>()),
+      );
+    });
+
+    test('5. Existing encrypted data is not destructively reset when key retrieval or persistence fails', () async {
+      final backingStore = InMemorySecureKeyStore();
+      const boxName = 'sec_p2_02_preservation_box';
+      const secretRecord = 'SensitiveFinancialAuditRecord_Rs_1000000';
+
+      // Phase 1: Initialize box with valid cipher and write sensitive data
+      {
+        final service1 = HiveEncryptionService(keyStore: backingStore);
+        final cipher1 = await service1.getCipher();
+        final box =
+            await Hive.openBox<String>(boxName, encryptionCipher: cipher1);
+        await box.put('audit_record', secretRecord);
+        await box.flush();
+        await box.close();
+      }
+
+      final boxFile = File('${tempDir.path}/$boxName.hive');
+      expect(boxFile.existsSync(), isTrue);
+      final initialFileSize = boxFile.lengthSync();
+      expect(initialFileSize, greaterThan(0));
+
+      // Phase 2: KeyStore read failure occurs (e.g. locked hardware keystore)
+      {
+        final failingStore = _FailingReadStoreWithBacking(backingStore);
+        final service2 = HiveEncryptionService(keyStore: failingStore);
+
+        // Attempting to obtain cipher fails closed
+        await expectLater(
+          () => service2.getCipher(),
+          throwsA(isA<SecureStorageException>()),
+        );
+
+        // Invariant: Encrypted box file on disk was NOT deleted, cleared, or truncated
+        expect(boxFile.existsSync(), isTrue);
+        expect(boxFile.lengthSync(), equals(initialFileSize));
+      }
+
+      // Phase 3: Hardware keystore recovers: box can be opened and original data is intact
+      {
+        final service3 = HiveEncryptionService(keyStore: backingStore);
+        final cipher3 = await service3.getCipher();
+        final reopenedBox =
+            await Hive.openBox<String>(boxName, encryptionCipher: cipher3);
+        expect(reopenedBox.get('audit_record'), equals(secretRecord));
+        await reopenedBox.close();
+      }
+    });
+  });
 }
 
 // ---------------------------------------------------------------------------
