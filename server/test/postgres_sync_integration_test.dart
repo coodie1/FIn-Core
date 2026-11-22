@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:shelf/shelf.dart';
+import 'package:shelf/shelf_io.dart' as shelf_io;
 import 'package:test/test.dart';
 import 'package:uuid/uuid.dart';
 import 'package:server/auth/jwt_service.dart';
@@ -13,6 +14,7 @@ import 'package:server/config/env_config.dart';
 import 'package:server/db/db_service.dart';
 import 'package:server/db/migration_runner.dart';
 import 'package:server/server_app.dart';
+import 'package:server/sync/sync_models.dart';
 
 void main() {
   group('Live PostgreSQL Sync Persistence Integration Suite (Phase 9.1 Step 2 & 3)', () {
@@ -2165,5 +2167,154 @@ void main() {
         });
       },
     );
+
+    test('SEC-VULN-05: Live PostgreSQL WebSocket continuous authorization drops revoked member subscriptions', () async {
+      if (!isDbReachable) {
+        markTestSkipped('PostgreSQL daemon is not reachable.');
+        return;
+      }
+
+      final liveWsId = uuid.v4();
+      final liveUserId = uuid.v4();
+      final liveToken = app.jwtService
+          .generateTokenPair(
+            JwtUserClaims(
+              userId: liveUserId,
+              email: 'live-ws-user@udharbook.test',
+              workspaces: {liveWsId: 'editor'},
+            ),
+          )
+          .accessToken;
+
+      // Seed user, workspace and active membership in PostgreSQL
+      await adminDbService.pool!.withConnection((conn) async {
+        await conn.execute('''
+          INSERT INTO users (id, auth_provider_id, display_name)
+          VALUES ('$liveUserId', 'auth-live-ws-$liveUserId', 'Live WS User')
+          ON CONFLICT (id) DO NOTHING;
+          ''');
+        await conn.execute('''
+          INSERT INTO workspaces (id, name, owner_id)
+          VALUES ('$liveWsId', 'Live WS Workspace', '$user1Id')
+          ON CONFLICT (id) DO NOTHING;
+          ''');
+        await conn.execute('''
+          INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
+          VALUES ('$liveWsId', '$liveUserId', 'editor', TRUE)
+          ON CONFLICT (workspace_id, user_id) DO UPDATE SET is_active = TRUE;
+          ''');
+      });
+
+      final server = await shelf_io.serve(app.handler, 'localhost', 0);
+      final wsUrl = 'ws://localhost:${server.port}/api/v1/sync/ws';
+
+      try {
+        final ws = await WebSocket.connect(wsUrl);
+        final stream = ws
+            .map((data) => jsonDecode(data.toString()) as Map<String, dynamic>)
+            .asBroadcastStream();
+
+        // Authenticate and subscribe
+        ws.add(jsonEncode({'type': 'auth', 'token': liveToken}));
+        await stream.firstWhere((m) => m['type'] == 'auth_success');
+
+        ws.add(
+          jsonEncode({
+            'type': 'subscribe',
+            'workspace_ids': [liveWsId],
+          }),
+        );
+        await stream.firstWhere((m) => m['type'] == 'subscribed');
+
+        // 1. Legitimate event while active
+        final txnId1 = uuid.v4();
+        await app.syncService.push(
+          workspaceId: liveWsId,
+          actorId: user1Id,
+          changes: [
+            SyncChange(
+              entityType: 'ledger_transactions',
+              entityId: txnId1,
+              action: 'upsert',
+              clientVersion: 1,
+              clientTimestamp: DateTime.now(),
+              data: {
+                'id': txnId1,
+                'type': 'expense',
+                'description': 'Active Member Transaction',
+                'amount_paisa': 1000,
+                'date': DateTime.now().toIso8601String(),
+                'created_by': user1Id,
+              },
+            ),
+          ],
+        );
+
+        final event1 = await stream.firstWhere(
+          (m) => m['type'] == 'change' && m['entity_id'] == txnId1,
+        );
+        expect(event1['entity_id'], equals(txnId1));
+
+        // 2. Revoke membership in PostgreSQL
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute('''
+            UPDATE workspace_memberships
+            SET is_active = FALSE
+            WHERE workspace_id = '$liveWsId' AND user_id = '$liveUserId';
+            ''');
+        });
+
+        // 3. Emit change 2 after revocation in database
+        final txnId2 = uuid.v4();
+        final receivedAfterRevoke = <Map<String, dynamic>>[];
+        final sub = stream.listen((m) => receivedAfterRevoke.add(m));
+
+        await app.syncService.push(
+          workspaceId: liveWsId,
+          actorId: user1Id,
+          changes: [
+            SyncChange(
+              entityType: 'ledger_transactions',
+              entityId: txnId2,
+              action: 'upsert',
+              clientVersion: 1,
+              clientTimestamp: DateTime.now(),
+              data: {
+                'id': txnId2,
+                'type': 'expense',
+                'description': 'Post-Revocation Confidential Transaction',
+                'amount_paisa': 999999,
+                'date': DateTime.now().toIso8601String(),
+                'created_by': user1Id,
+              },
+            ),
+          ],
+        );
+
+        await Future<void>.delayed(const Duration(milliseconds: 200));
+        await sub.cancel();
+
+        // Must receive FORBIDDEN error frame
+        expect(
+          receivedAfterRevoke.any(
+            (m) =>
+                m['type'] == 'error' &&
+                m['code'] == 'FORBIDDEN' &&
+                m['workspace_id'] == liveWsId,
+          ),
+          isTrue,
+        );
+
+        // Must NEVER receive txnId2
+        expect(
+          receivedAfterRevoke.where((m) => m['entity_id'] == txnId2),
+          isEmpty,
+        );
+
+        await ws.close();
+      } finally {
+        await server.close(force: true);
+      }
+    });
   });
 }

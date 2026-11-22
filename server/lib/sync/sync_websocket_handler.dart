@@ -10,6 +10,13 @@ import '../config/env_config.dart';
 import '../rbac/rbac_middleware.dart';
 import 'sync_service.dart';
 
+/// Handles WebSocket connections for real-time synchronization events.
+///
+/// Implements continuous authorization enforcement (SEC-VULN-05):
+/// - Re-validates workspace membership before delivering every change event.
+/// - Immediately drops subscriptions and sends a FORBIDDEN error if access has
+///   been revoked, preventing data leakage to former workspace members.
+/// - Enforces workspace authorization on subscription and re-authentication.
 class SyncWebSocketHandler {
   final SyncService syncService;
   final JwtService? jwtService;
@@ -30,7 +37,7 @@ class SyncWebSocketHandler {
   }
 
   void _listenToSyncChanges() {
-    _changeSubscription = syncService.changeStream.listen((event) {
+    _changeSubscription = syncService.changeStream.listen((event) async {
       final targetWorkspaceId = event['workspace_id'] as String?;
       if (targetWorkspaceId == null) return;
 
@@ -39,16 +46,112 @@ class SyncWebSocketHandler {
           '${event['entity_id']}_${event['server_version']}';
       final message = jsonEncode(eventWithId);
 
-      for (final client in List<_ClientConnection>.from(_clients)) {
-        if (client.subscribedWorkspaces.contains(targetWorkspaceId)) {
+      // Snapshot candidate clients currently subscribed to targetWorkspaceId
+      final candidateClients = List<_ClientConnection>.from(_clients)
+          .where((c) => c.subscribedWorkspaces.contains(targetWorkspaceId))
+          .toList();
+
+      await Future.wait(
+        candidateClients.map((client) async {
+          // Re-verify client is still connected and subscribed
+          if (!client.subscribedWorkspaces.contains(targetWorkspaceId)) {
+            return;
+          }
+
+          // Continuous authorization verification: verify that the subscriber is
+          // still an active, authorized member of targetWorkspaceId
+          if (jwtService != null) {
+            if (!client.isAuthenticated || client.claims == null) {
+              client.subscribedWorkspaces.remove(targetWorkspaceId);
+              _sendError(
+                client,
+                code: 'UNAUTHORIZED',
+                message:
+                    'Authentication required for workspace $targetWorkspaceId',
+                workspaceId: targetWorkspaceId,
+              );
+              return;
+            }
+
+            if (rbacGuard != null) {
+              final role = await rbacGuard!.resolveRole(
+                client.claims!,
+                targetWorkspaceId,
+              );
+              if (role == null) {
+                // Membership was revoked: drop subscription and notify client
+                client.subscribedWorkspaces.remove(targetWorkspaceId);
+                _sendError(
+                  client,
+                  code: 'FORBIDDEN',
+                  message:
+                      'Subscription revoked: access denied to workspace $targetWorkspaceId',
+                  workspaceId: targetWorkspaceId,
+                );
+                return;
+              }
+            }
+          }
+
           try {
             client.channel.sink.add(message);
           } catch (_) {
+            client.subscribedWorkspaces.clear();
             _clients.remove(client);
           }
-        }
-      }
+        }),
+      );
     });
+  }
+
+  void _sendError(
+    _ClientConnection client, {
+    required String code,
+    required String message,
+    String? workspaceId,
+  }) {
+    try {
+      final payload = <String, dynamic>{
+        'type': 'error',
+        'code': code,
+        'message': message,
+      };
+      if (workspaceId != null) {
+        payload['workspace_id'] = workspaceId;
+      }
+      client.channel.sink.add(jsonEncode(payload));
+    } catch (_) {
+      client.subscribedWorkspaces.clear();
+      _clients.remove(client);
+    }
+  }
+
+  /// Proactively evicts established subscriptions for a revoked workspace and/or user.
+  void revokeWorkspaceSubscriptions(String workspaceId, {String? userId}) {
+    for (final client in List<_ClientConnection>.from(_clients)) {
+      if (userId != null && client.claims?.userId != userId) {
+        continue;
+      }
+      if (client.subscribedWorkspaces.remove(workspaceId)) {
+        _sendError(
+          client,
+          code: 'FORBIDDEN',
+          message:
+              'Subscription revoked: access denied to workspace $workspaceId',
+          workspaceId: workspaceId,
+        );
+      }
+    }
+  }
+
+  /// Returns the number of active WebSocket client connections.
+  int get activeClientsCount => _clients.length;
+
+  /// Returns the number of clients currently subscribed to [workspaceId].
+  int activeSubscribersFor(String workspaceId) {
+    return _clients
+        .where((c) => c.subscribedWorkspaces.contains(workspaceId))
+        .length;
   }
 
   Handler get handler {
@@ -117,8 +220,15 @@ class SyncWebSocketHandler {
                   }
                   try {
                     final claims = jwtService!.verifyAccessToken(token);
+                    final oldUserId = connection.claims?.userId;
                     connection.isAuthenticated = true;
                     connection.claims = claims;
+
+                    // Prevent cross-user subscription leakage if a connection re-authenticates
+                    if (oldUserId != null && oldUserId != claims.userId) {
+                      connection.subscribedWorkspaces.clear();
+                    }
+
                     channel.sink.add(
                       jsonEncode({
                         'type': 'auth_success',
@@ -196,13 +306,43 @@ class SyncWebSocketHandler {
                     }),
                   );
                 }
+              } else if (type == 'unsubscribe') {
+                final wsIds = (data['workspace_ids'] as List<dynamic>?)
+                    ?.map((e) => e.toString())
+                    .toSet();
+
+                if (wsIds != null && wsIds.isNotEmpty) {
+                  connection.subscribedWorkspaces.removeAll(wsIds);
+                } else {
+                  connection.subscribedWorkspaces.clear();
+                }
+
+                channel.sink.add(
+                  jsonEncode({
+                    'type': 'unsubscribed',
+                    'workspace_ids': connection.subscribedWorkspaces.toList(),
+                  }),
+                );
+              } else if (type == 'subscriptions') {
+                channel.sink.add(
+                  jsonEncode({
+                    'type': 'subscriptions',
+                    'workspace_ids': connection.subscribedWorkspaces.toList(),
+                  }),
+                );
               }
             } catch (_) {
               // Ignore malformed client frames
             }
           },
-          onDone: () => _clients.remove(connection),
-          onError: (_) => _clients.remove(connection),
+          onDone: () {
+            connection.subscribedWorkspaces.clear();
+            _clients.remove(connection);
+          },
+          onError: (_) {
+            connection.subscribedWorkspaces.clear();
+            _clients.remove(connection);
+          },
         );
       })(request);
     };
@@ -211,6 +351,7 @@ class SyncWebSocketHandler {
   void dispose() {
     _changeSubscription?.cancel();
     for (final c in _clients) {
+      c.subscribedWorkspaces.clear();
       c.channel.sink.close();
     }
     _clients.clear();
