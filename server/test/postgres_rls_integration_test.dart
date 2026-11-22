@@ -1727,10 +1727,12 @@ void main() {
         await adminDbService.pool!.withConnection((conn) async {
           await conn.execute('''
           INSERT INTO workspaces (id, name, owner_id)
-          VALUES ('$testWs', 'Binding WS', '$user1');
+          VALUES ('$testWs', 'Binding WS', '$user1')
+          ''');
+          await conn.execute('''
           INSERT INTO workspace_invitations 
           (workspace_id, invited_email, invite_code, role, invited_by)
-          VALUES ('$testWs', 'target-recipient@udharbook.app', '$testCode', 'editor'::workspace_role, '$user1');
+          VALUES ('$testWs', 'target-recipient@udharbook.app', '$testCode', 'editor'::workspace_role, '$user1')
           ''');
         });
 
@@ -1815,10 +1817,12 @@ void main() {
         await adminDbService.pool!.withConnection((conn) async {
           await conn.execute('''
           INSERT INTO workspaces (id, name, owner_id)
-          VALUES ('$testWs', 'Revoke Live WS', '$user1');
+          VALUES ('$testWs', 'Revoke Live WS', '$user1')
+          ''');
+          await conn.execute('''
           INSERT INTO workspace_invitations 
           (id, workspace_id, invited_email, invite_code, role, invited_by)
-          VALUES ('$invId', '$testWs', 'recipient@udharbook.app', '$testCode', 'viewer'::workspace_role, '$user1');
+          VALUES ('$invId', '$testWs', 'recipient@udharbook.app', '$testCode', 'viewer'::workspace_role, '$user1')
           ''');
         });
 
