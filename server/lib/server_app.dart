@@ -2,6 +2,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_cors_headers/shelf_cors_headers.dart';
 import 'package:shelf_router/shelf_router.dart';
 
+import 'audit/audit_service.dart';
 import 'auth/auth_middleware.dart';
 import 'auth/firebase_verifier.dart';
 import 'auth/google_key_store.dart';
@@ -29,6 +30,7 @@ class ServerApp {
   final SyncWebSocketHandler webSocketHandler;
   final WorkspaceRoutes workspaceRoutes;
   final AuthRoutes authRoutes;
+  final AuditService auditService;
 
   ServerApp({
     required this.config,
@@ -40,7 +42,9 @@ class ServerApp {
     required this.webSocketHandler,
     required this.workspaceRoutes,
     required this.authRoutes,
-  });
+    AuditService? auditService,
+  }) : auditService = auditService ??
+            AuditService(dbService: dbService, syncService: syncService);
 
   factory ServerApp.create([
     EnvConfig? config,
@@ -55,6 +59,10 @@ class ServerApp {
       db,
       isProduction: cfg.environment.toLowerCase() == 'production',
     );
+    final audit = AuditService(
+      dbService: db,
+      syncService: sync,
+    );
     final wsHandler = SyncWebSocketHandler(
       sync,
       jwtService: jwt,
@@ -65,11 +73,13 @@ class ServerApp {
       dbService: db,
       rbacGuard: rbac,
       syncService: sync,
+      auditService: audit,
     );
     final aRoutes = AuthRoutes(
       firebaseVerifier: firebase,
       jwtService: jwt,
       dbService: db,
+      auditService: audit,
     );
 
     return ServerApp(
@@ -82,6 +92,7 @@ class ServerApp {
       webSocketHandler: wsHandler,
       workspaceRoutes: wsRoutes,
       authRoutes: aRoutes,
+      auditService: audit,
     );
   }
 
@@ -92,6 +103,8 @@ class ServerApp {
     final entityRoutes = EntityRoutes(
       dbService: dbService,
       rbacGuard: rbacGuard,
+      syncService: syncService,
+      auditService: auditService,
     );
     final syncRoutes = SyncRoutes(
       syncService: syncService,

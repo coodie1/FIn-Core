@@ -89,6 +89,11 @@ class MigrationRunner {
       'name': '009_refresh_tokens_and_sessions.sql',
       'path': 'lib/db/migrations/009_refresh_tokens_and_sessions.sql',
     },
+    {
+      'version': '010',
+      'name': '010_audit_log_hardening.sql',
+      'path': 'lib/db/migrations/010_audit_log_hardening.sql',
+    },
   ];
 
   /// Initialize migration tracking table

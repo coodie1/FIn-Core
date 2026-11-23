@@ -5,16 +5,19 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
 
+import '../audit/audit_service.dart';
 import '../auth/jwt_service.dart';
 import '../db/db_service.dart';
 import '../models/api_error.dart';
 import '../rbac/rbac_middleware.dart';
 import '../rbac/roles.dart';
+import '../sync/sync_service.dart';
 
 class WorkspaceRoutes {
   final DbService dbService;
   final RbacGuard rbacGuard;
   final dynamic syncService; // SyncService?
+  final AuditService auditService;
 
   final Map<String, Map<String, dynamic>> _inMemoryWorkspaces = {};
   final Map<String, Map<String, dynamic>> _inMemoryInvitations = {};
@@ -28,7 +31,12 @@ class WorkspaceRoutes {
     required this.dbService,
     required this.rbacGuard,
     this.syncService,
-  });
+    AuditService? auditService,
+  }) : auditService = auditService ??
+            AuditService(
+              dbService: dbService,
+              syncService: syncService is SyncService ? syncService : null,
+            );
 
   Router get router {
     final router = Router();
@@ -163,7 +171,44 @@ class WorkspaceRoutes {
             ''',
             parameters: [workspaceId, auth.userId],
           );
+
+          await auditService.record(
+            workspaceId: workspaceId,
+            entityType: 'workspace',
+            entityId: workspaceId,
+            action: 'CREATE',
+            actorId: auth.userId,
+            actorIp: AuditService.extractClientIp(request),
+            actorUserAgent: AuditService.extractUserAgent(request),
+            snapshot: {
+              'id': workspaceId,
+              'name': name,
+              'type': type,
+              'color': color,
+              'description': description,
+              'owner_id': auth.userId,
+            },
+            session: session,
+          );
         });
+      } else {
+        await auditService.record(
+          workspaceId: workspaceId,
+          entityType: 'workspace',
+          entityId: workspaceId,
+          action: 'CREATE',
+          actorId: auth.userId,
+          actorIp: AuditService.extractClientIp(request),
+          actorUserAgent: AuditService.extractUserAgent(request),
+          snapshot: {
+            'id': workspaceId,
+            'name': name,
+            'type': type,
+            'color': color,
+            'description': description,
+            'owner_id': auth.userId,
+          },
+        );
       }
 
       // Record in-memory for active session resolution
@@ -297,11 +342,48 @@ class WorkspaceRoutes {
                 expiresAt,
               ],
             );
+
+            await auditService.record(
+              workspaceId: id,
+              entityType: 'workspace_invitation',
+              entityId: invitationId,
+              action: 'CREATE',
+              actorId: auth.userId,
+              actorIp: AuditService.extractClientIp(request),
+              actorUserAgent: AuditService.extractUserAgent(request),
+              snapshot: {
+                'id': invitationId,
+                'workspace_id': id,
+                'role': targetRole.name,
+                'invited_email': email,
+                'invited_phone': phone,
+                'expires_at': expiresAt.toIso8601String(),
+              },
+              session: session,
+            );
           });
         } catch (e) {
           stderr.writeln('[WorkspaceRoutes] Error creating invitation in DB: $e');
           return ApiError.internal('Failed to create invitation record.');
         }
+      } else {
+        await auditService.record(
+          workspaceId: id,
+          entityType: 'workspace_invitation',
+          entityId: invitationId,
+          action: 'CREATE',
+          actorId: auth.userId,
+          actorIp: AuditService.extractClientIp(request),
+          actorUserAgent: AuditService.extractUserAgent(request),
+          snapshot: {
+            'id': invitationId,
+            'workspace_id': id,
+            'role': targetRole.name,
+            'invited_email': email,
+            'invited_phone': phone,
+            'expires_at': expiresAt.toIso8601String(),
+          },
+        );
       }
 
       _inMemoryInvitations[inviteCode] = {
@@ -483,6 +565,41 @@ class WorkspaceRoutes {
               parameters: [workspaceId, auth.userId, role.name],
             );
 
+            // Record audit for invitation acceptance (UPDATE)
+            await auditService.record(
+              workspaceId: workspaceId,
+              entityType: 'workspace_invitation',
+              entityId: invitationId,
+              action: 'UPDATE',
+              actorId: auth.userId,
+              actorIp: AuditService.extractClientIp(request),
+              actorUserAgent: AuditService.extractUserAgent(request),
+              changes: {'status': 'pending'},
+              snapshot: {
+                'id': invitationId,
+                'status': 'accepted',
+                'accepted_by': auth.userId,
+              },
+              session: session,
+            );
+
+            // Record audit for membership creation/activation (CREATE)
+            await auditService.record(
+              workspaceId: workspaceId,
+              entityType: 'workspace_membership',
+              entityId: auth.userId,
+              action: 'CREATE',
+              actorId: auth.userId,
+              actorIp: AuditService.extractClientIp(request),
+              actorUserAgent: AuditService.extractUserAgent(request),
+              snapshot: {
+                'workspace_id': workspaceId,
+                'user_id': auth.userId,
+                'role': role.name,
+              },
+              session: session,
+            );
+
             return {
               'workspace_id': workspaceId,
               'role': role.name,
@@ -573,6 +690,37 @@ class WorkspaceRoutes {
           'is_active': true,
           'accepted_at': DateTime.now().toIso8601String(),
         });
+
+        await auditService.record(
+          workspaceId: wsId,
+          entityType: 'workspace_invitation',
+          entityId: inv['id'],
+          action: 'UPDATE',
+          actorId: auth.userId,
+          actorIp: AuditService.extractClientIp(request),
+          actorUserAgent: AuditService.extractUserAgent(request),
+          changes: {'status': 'pending'},
+          snapshot: {
+            'id': inv['id'],
+            'status': 'accepted',
+            'accepted_by': auth.userId,
+          },
+        );
+
+        await auditService.record(
+          workspaceId: wsId,
+          entityType: 'workspace_membership',
+          entityId: auth.userId,
+          action: 'CREATE',
+          actorId: auth.userId,
+          actorIp: AuditService.extractClientIp(request),
+          actorUserAgent: AuditService.extractUserAgent(request),
+          snapshot: {
+            'workspace_id': wsId,
+            'user_id': auth.userId,
+            'role': role.name,
+          },
+        );
 
         return Response.ok(
           jsonEncode({
@@ -834,6 +982,19 @@ class WorkspaceRoutes {
               parameters: [id, memberId],
             );
 
+            await auditService.record(
+              workspaceId: id,
+              entityType: 'workspace_membership',
+              entityId: memberId,
+              action: 'DELETE',
+              actorId: auth.userId,
+              actorIp: AuditService.extractClientIp(request),
+              actorUserAgent: AuditService.extractUserAgent(request),
+              changes: {'is_active': true, 'role': targetRoleStr},
+              snapshot: {'is_active': false, 'user_id': memberId},
+              session: session,
+            );
+
             return 'removed';
           });
 
@@ -886,11 +1047,212 @@ class WorkspaceRoutes {
         _inMemoryMembers[id]?.removeWhere((m) => m['id'] == memberId);
         rbacGuard.removeMembership(id, memberId);
 
+        await auditService.record(
+          workspaceId: id,
+          entityType: 'workspace_membership',
+          entityId: memberId,
+          action: 'DELETE',
+          actorId: auth.userId,
+          actorIp: AuditService.extractClientIp(request),
+          actorUserAgent: AuditService.extractUserAgent(request),
+          changes: {
+            'is_active': true,
+            'role': targetRole?.name ?? targetMember?['role'],
+          },
+          snapshot: {'is_active': false, 'user_id': memberId},
+        );
+
         return Response.ok(
           jsonEncode({
             'status': 'removed',
             'workspace_id': id,
             'member_id': memberId,
+          }),
+          headers: {'content-type': 'application/json'},
+        );
+      }
+    });
+
+    // PUT /api/v1/workspaces/<id>/members/<memberId>/role
+    router.put('/api/v1/workspaces/<id>/members/<memberId>/role', (
+      Request request,
+      String id,
+      String memberId,
+    ) async {
+      final auth = request.context['auth'] as JwtUserClaims?;
+      if (auth == null) {
+        return ApiError.unauthorized('Authentication required.');
+      }
+
+      final role = await rbacGuard.resolveRole(auth, id);
+      if (role == null) {
+        return ApiError.forbidden('You are not a member of this workspace.');
+      }
+      if (!role.canPerform(Permission.removeMembers)) {
+        return ApiError.forbidden(
+          'Insufficient permissions to change member roles (admin+ required).',
+        );
+      }
+
+      final String bodyStr;
+      try {
+        bodyStr = await request.readAsString();
+      } catch (_) {
+        return ApiError.badRequest('Failed to read request body.');
+      }
+
+      final Map<String, dynamic> body;
+      try {
+        final decoded = jsonDecode(bodyStr);
+        if (decoded is! Map<String, dynamic>) {
+          return ApiError.badRequest('Expected JSON object.');
+        }
+        body = decoded;
+      } catch (_) {
+        return ApiError.badRequest('Malformed JSON body.');
+      }
+
+      final rawRole = body['role'] as String?;
+      if (rawRole == null || rawRole.trim().isEmpty) {
+        return ApiError.badRequest('Role is required.');
+      }
+
+      final newRole = WorkspaceRole.fromString(rawRole.trim());
+      if (newRole == null) {
+        return ApiError.badRequest('Invalid workspace role: $rawRole.');
+      }
+
+      if (newRole == WorkspaceRole.owner) {
+        return ApiError.forbidden('Cannot assign owner role via role update.');
+      }
+
+      if (role == WorkspaceRole.admin && newRole == WorkspaceRole.admin) {
+        return ApiError.forbidden('Admins cannot promote members to admin.');
+      }
+
+      if (dbService.isAvailable && dbService.pool != null) {
+        try {
+          final updateResult = await dbService.withUserContext(auth.userId, (
+            session,
+          ) async {
+            final targetQuery = await session.execute(
+              '''
+              SELECT role::text, is_active FROM workspace_memberships
+              WHERE workspace_id = \$1::uuid AND user_id = \$2::uuid
+              ''',
+              parameters: [id, memberId],
+            );
+
+            if (targetQuery.isEmpty || targetQuery.first[1] == false) {
+              return 'not_found';
+            }
+
+            final oldRoleStr = targetQuery.first[0]?.toString();
+            if (oldRoleStr == 'owner') {
+              return 'cannot_change_owner';
+            }
+
+            if (role == WorkspaceRole.admin &&
+                oldRoleStr == 'admin' &&
+                memberId != auth.userId) {
+              return 'admin_cannot_modify_admin';
+            }
+
+            await session.execute(
+              '''
+              UPDATE workspace_memberships
+              SET role = \$3::workspace_role, updated_at = now()
+              WHERE workspace_id = \$1::uuid AND user_id = \$2::uuid
+              ''',
+              parameters: [id, memberId, newRole.name],
+            );
+
+            await auditService.record(
+              workspaceId: id,
+              entityType: 'workspace_membership',
+              entityId: memberId,
+              action: 'UPDATE',
+              actorId: auth.userId,
+              actorIp: AuditService.extractClientIp(request),
+              actorUserAgent: AuditService.extractUserAgent(request),
+              changes: {'role': oldRoleStr},
+              snapshot: {'role': newRole.name, 'user_id': memberId},
+              session: session,
+            );
+
+            return 'updated';
+          });
+
+          if (updateResult == 'not_found') {
+            return ApiError.notFound('Member not found or inactive.');
+          }
+          if (updateResult == 'cannot_change_owner') {
+            return ApiError.forbidden('Cannot modify the workspace owner.');
+          }
+          if (updateResult == 'admin_cannot_modify_admin') {
+            return ApiError.forbidden('Admins cannot modify other admins.');
+          }
+
+          rbacGuard.addMembership(id, memberId, newRole);
+
+          return Response.ok(
+            jsonEncode({
+              'status': 'updated',
+              'workspace_id': id,
+              'member_id': memberId,
+              'role': newRole.name,
+            }),
+            headers: {'content-type': 'application/json'},
+          );
+        } catch (_) {
+          return ApiError.internal('Failed to update member role.');
+        }
+      } else {
+        final members = _inMemoryMembers[id];
+        final targetMember = members?.cast<Map<String, dynamic>?>().firstWhere(
+          (m) => m?['id'] == memberId,
+          orElse: () => null,
+        );
+        final currentRole = rbacGuard.getMembership(id, memberId);
+
+        if (currentRole == null && targetMember == null) {
+          return ApiError.notFound('Member not found.');
+        }
+        if (currentRole == WorkspaceRole.owner ||
+            targetMember?['role'] == 'owner') {
+          return ApiError.forbidden('Cannot modify the workspace owner.');
+        }
+        if (role == WorkspaceRole.admin &&
+            (currentRole == WorkspaceRole.admin ||
+                targetMember?['role'] == 'admin') &&
+            memberId != auth.userId) {
+          return ApiError.forbidden('Admins cannot modify other admins.');
+        }
+
+        final oldRole = currentRole?.name ?? targetMember?['role'];
+        if (targetMember != null) {
+          targetMember['role'] = newRole.name;
+        }
+        rbacGuard.addMembership(id, memberId, newRole);
+
+        await auditService.record(
+          workspaceId: id,
+          entityType: 'workspace_membership',
+          entityId: memberId,
+          action: 'UPDATE',
+          actorId: auth.userId,
+          actorIp: AuditService.extractClientIp(request),
+          actorUserAgent: AuditService.extractUserAgent(request),
+          changes: {'role': oldRole},
+          snapshot: {'role': newRole.name, 'user_id': memberId},
+        );
+
+        return Response.ok(
+          jsonEncode({
+            'status': 'updated',
+            'workspace_id': id,
+            'member_id': memberId,
+            'role': newRole.name,
           }),
           headers: {'content-type': 'application/json'},
         );
@@ -1111,6 +1473,17 @@ class WorkspaceRoutes {
       case 'category_budgets':
       case 'budgets':
         return 'budget';
+      case 'workspaces':
+        return 'workspace';
+      case 'workspace_invitations':
+      case 'invitations':
+        return 'workspace_invitation';
+      case 'workspace_memberships':
+      case 'memberships':
+      case 'members':
+        return 'workspace_membership';
+      case 'sessions':
+        return 'session';
       default:
         return null;
     }
@@ -1141,7 +1514,7 @@ class WorkspaceRoutes {
         final updateResult = await dbService.withUserContext(auth.userId, (
           session,
         ) async {
-          return await session.execute(
+          final res = await session.execute(
             '''
             UPDATE workspace_invitations
             SET revoked_at = now()
@@ -1153,6 +1526,28 @@ class WorkspaceRoutes {
             ''',
             parameters: [wsId, targetIdOrCode],
           );
+
+          if (res.isNotEmpty) {
+            final invId = res.first[0].toString();
+            await auditService.record(
+              workspaceId: wsId,
+              entityType: 'workspace_invitation',
+              entityId: invId,
+              action: 'REVOKE',
+              actorId: auth.userId,
+              actorIp: AuditService.extractClientIp(request),
+              actorUserAgent: AuditService.extractUserAgent(request),
+              changes: {'status': 'active'},
+              snapshot: {
+                'id': invId,
+                'status': 'revoked',
+                'revoked_by': auth.userId,
+              },
+              session: session,
+            );
+          }
+
+          return res;
         });
 
         if (updateResult.isNotEmpty) {
@@ -1225,6 +1620,22 @@ class WorkspaceRoutes {
       }
 
       targetInv['revoked_at'] = DateTime.now().toIso8601String();
+
+      await auditService.record(
+        workspaceId: wsId,
+        entityType: 'workspace_invitation',
+        entityId: targetInv['id'],
+        action: 'REVOKE',
+        actorId: auth.userId,
+        actorIp: AuditService.extractClientIp(request),
+        actorUserAgent: AuditService.extractUserAgent(request),
+        changes: {'status': 'active'},
+        snapshot: {
+          'id': targetInv['id'],
+          'status': 'revoked',
+          'revoked_by': auth.userId,
+        },
+      );
 
       return Response.ok(
         jsonEncode({
