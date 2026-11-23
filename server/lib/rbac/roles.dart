@@ -4,6 +4,21 @@ enum WorkspaceRole {
   editor,
   viewer;
 
+  /// Allowed roles that can be assigned via workspace invitations (non-privileged)
+  static const Set<WorkspaceRole> assignableViaInvitation = {
+    WorkspaceRole.editor,
+    WorkspaceRole.viewer,
+  };
+
+  /// Privileged roles that must never be granted via invitation links
+  static const Set<WorkspaceRole> privilegedRoles = {
+    WorkspaceRole.owner,
+    WorkspaceRole.admin,
+  };
+
+  bool get isPrivileged => privilegedRoles.contains(this);
+  bool get canBeAssignedViaInvitation => assignableViaInvitation.contains(this);
+
   static WorkspaceRole? fromString(String? role) {
     if (role == null) return null;
     switch (role.toLowerCase()) {

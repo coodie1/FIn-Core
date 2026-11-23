@@ -1658,5 +1658,249 @@ void main() {
         expect(checkWs.first[0].toString(), equals(wsA));
       });
     });
+
+    group('SEC-P2-03: Workspace Invitation Role Governance & Recipient Binding Live Integration Tests', () {
+      test('rejects direct INSERT of privileged roles (owner, admin) via database constraint chk_invitation_role_allowlist', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final testWs = uuid.v4();
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute('''
+          INSERT INTO workspaces (id, name, owner_id)
+          VALUES ('$testWs', 'Role Gov WS', '$user1')
+          ''');
+        });
+
+        // 1. Attempt inserting role 'owner' directly into workspace_invitations
+        await expectLater(
+          adminDbService.pool!.withConnection((conn) async {
+            await conn.execute('''
+            INSERT INTO workspace_invitations 
+            (workspace_id, invited_email, invite_code, role, invited_by)
+            VALUES ('$testWs', 'victim@udharbook.app', 'code-priv-1', 'owner'::workspace_role, '$user1')
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+          reason: 'Database check constraint must reject invitation with role owner!',
+        );
+
+        // 2. Attempt inserting role 'admin' directly into workspace_invitations
+        await expectLater(
+          adminDbService.pool!.withConnection((conn) async {
+            await conn.execute('''
+            INSERT INTO workspace_invitations 
+            (workspace_id, invited_email, invite_code, role, invited_by)
+            VALUES ('$testWs', 'victim@udharbook.app', 'code-priv-2', 'admin'::workspace_role, '$user1')
+            ''');
+          }),
+          throwsA(isA<ServerException>()),
+          reason: 'Database check constraint must reject invitation with role admin!',
+        );
+
+        // 3. Verify allowed roles 'editor' and 'viewer' are accepted
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute('''
+          INSERT INTO workspace_invitations 
+          (workspace_id, invited_email, invite_code, role, invited_by)
+          VALUES ('$testWs', 'editor@udharbook.app', 'code-ok-edit', 'editor'::workspace_role, '$user1'),
+                 ('$testWs', 'viewer@udharbook.app', 'code-ok-view', 'viewer'::workspace_role, '$user1')
+          ''');
+
+          final count = await conn.execute(
+            "SELECT count(*) FROM workspace_invitations WHERE workspace_id = '$testWs'",
+          );
+          expect(count.first[0], equals(2));
+        });
+      });
+
+      test('verifies live recipient identity binding, atomic update, and transactional rollback in PostgreSQL', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final testWs = uuid.v4();
+        final testCode = 'code-${uuid.v4().substring(0, 8)}';
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute('''
+          INSERT INTO workspaces (id, name, owner_id)
+          VALUES ('$testWs', 'Binding WS', '$user1')
+          ''');
+          await conn.execute('''
+          INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
+          VALUES ('$testWs', '$user1', 'owner'::workspace_role, true)
+          ''');
+          await conn.execute('''
+          INSERT INTO workspace_invitations 
+          (workspace_id, invited_email, invite_code, role, invited_by)
+          VALUES ('$testWs', 'target-recipient@udharbook.app', '$testCode', 'editor'::workspace_role, '$user1')
+          ''');
+        });
+
+        // 1. Alien user (user1 has different email in DB) attempts acceptance -> rejected by API
+        final alienToken = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'user1-wrong@udharbook.app',
+            workspaces: {},
+          ),
+        ).accessToken;
+
+        final alienAcceptReq = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/invitations/accept'),
+          body: jsonEncode({'invite_code': testCode}),
+          headers: {
+            'authorization': 'Bearer $alienToken',
+            'content-type': 'application/json',
+          },
+        );
+        final alienRes = await app.handler(alienAcceptReq);
+        expect(alienRes.statusCode, equals(403));
+
+        // Verify transaction rolled back: invitation is not accepted, no membership for alien
+        await adminDbService.pool!.withConnection((conn) async {
+          final invRow = await conn.execute(
+            "SELECT accepted_at, accepted_by FROM workspace_invitations WHERE invite_code = '$testCode'",
+          );
+          expect(invRow.first[0], isNull);
+          expect(invRow.first[1], isNull);
+
+          final memberRow = await conn.execute(
+            "SELECT count(*) FROM workspace_memberships WHERE workspace_id = '$testWs' AND user_id = '$user1' AND role != 'owner'",
+          );
+          expect(memberRow.first[0], equals(0));
+        });
+
+        // 2. Legitimate recipient accepts
+        final legitToken = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user2,
+            email: 'target-recipient@udharbook.app',
+            workspaces: {},
+          ),
+        ).accessToken;
+
+        final legitAcceptReq = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/invitations/accept'),
+          body: jsonEncode({'invite_code': testCode}),
+          headers: {
+            'authorization': 'Bearer $legitToken',
+            'content-type': 'application/json',
+          },
+        );
+        final legitRes = await app.handler(legitAcceptReq);
+        expect(legitRes.statusCode, equals(200));
+
+        // Verify membership created and accepted_at populated
+        await adminDbService.pool!.withConnection((conn) async {
+          final invRow = await conn.execute(
+            "SELECT accepted_at, accepted_by FROM workspace_invitations WHERE invite_code = '$testCode'",
+          );
+          expect(invRow.first[0], isNotNull);
+          expect(invRow.first[1].toString(), equals(user2));
+
+          final memberRow = await conn.execute(
+            "SELECT role::text, is_active FROM workspace_memberships WHERE workspace_id = '$testWs' AND user_id = '$user2'",
+          );
+          expect(memberRow.isNotEmpty, isTrue);
+          expect(memberRow.first[0], equals('editor'));
+          expect(memberRow.first[1], isTrue);
+        });
+
+        // 3. Replay acceptance attempt -> rejected with 409
+        final replayReq = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/invitations/accept'),
+          body: jsonEncode({'invite_code': testCode}),
+          headers: {
+            'authorization': 'Bearer $legitToken',
+            'content-type': 'application/json',
+          },
+        );
+        final replayRes = await app.handler(replayReq);
+        expect(replayRes.statusCode, equals(409));
+      });
+
+      test('verifies live invitation revocation sets revoked_at and blocks acceptance in PostgreSQL', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final testWs = uuid.v4();
+        final testCode = 'code-rev-${uuid.v4().substring(0, 8)}';
+        final invId = uuid.v4();
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute('''
+          INSERT INTO workspaces (id, name, owner_id)
+          VALUES ('$testWs', 'Revoke Live WS', '$user1')
+          ''');
+          await conn.execute('''
+          INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
+          VALUES ('$testWs', '$user1', 'owner'::workspace_role, true)
+          ''');
+          await conn.execute('''
+          INSERT INTO workspace_invitations 
+          (id, workspace_id, invited_email, invite_code, role, invited_by)
+          VALUES ('$invId', '$testWs', 'recipient@udharbook.app', '$testCode', 'viewer'::workspace_role, '$user1')
+          ''');
+        });
+
+        // Owner revokes invitation
+        final ownerToken = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'owner@udharbook.app',
+            workspaces: {testWs: 'owner'},
+          ),
+        ).accessToken;
+
+        final revokeReq = Request(
+          'DELETE',
+          Uri.parse('http://localhost/api/v1/workspaces/$testWs/invitations/$invId'),
+          headers: {
+            'authorization': 'Bearer $ownerToken',
+          },
+        );
+        final revokeRes = await app.handler(revokeReq);
+        expect(revokeRes.statusCode, equals(200));
+
+        // Verify revoked_at is set in database
+        await adminDbService.pool!.withConnection((conn) async {
+          final row = await conn.execute(
+            "SELECT revoked_at FROM workspace_invitations WHERE id = '$invId'",
+          );
+          expect(row.first[0], isNotNull);
+        });
+
+        // Recipient attempts acceptance -> rejected with 400
+        final recipientToken = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user2,
+            email: 'recipient@udharbook.app',
+            workspaces: {},
+          ),
+        ).accessToken;
+
+        final acceptReq = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/invitations/accept'),
+          body: jsonEncode({'invite_code': testCode}),
+          headers: {
+            'authorization': 'Bearer $recipientToken',
+            'content-type': 'application/json',
+          },
+        );
+        final acceptRes = await app.handler(acceptReq);
+        expect(acceptRes.statusCode, equals(400));
+        final body = jsonDecode(await acceptRes.readAsString()) as Map<String, dynamic>;
+        expect(body['error']['message'], contains('revoked'));
+      });
+    });
   });
 }

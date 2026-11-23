@@ -27,6 +27,7 @@ class ServerApp {
   final RbacGuard rbacGuard;
   final SyncService syncService;
   final SyncWebSocketHandler webSocketHandler;
+  final WorkspaceRoutes workspaceRoutes;
 
   ServerApp({
     required this.config,
@@ -36,6 +37,7 @@ class ServerApp {
     required this.rbacGuard,
     required this.syncService,
     required this.webSocketHandler,
+    required this.workspaceRoutes,
   });
 
   factory ServerApp.create([
@@ -57,6 +59,11 @@ class ServerApp {
       rbacGuard: rbac,
       config: cfg,
     );
+    final wsRoutes = WorkspaceRoutes(
+      dbService: db,
+      rbacGuard: rbac,
+      syncService: sync,
+    );
 
     return ServerApp(
       config: cfg,
@@ -66,6 +73,7 @@ class ServerApp {
       rbacGuard: rbac,
       syncService: sync,
       webSocketHandler: wsHandler,
+      workspaceRoutes: wsRoutes,
     );
   }
 
@@ -77,11 +85,6 @@ class ServerApp {
       firebaseVerifier: firebaseVerifier,
       jwtService: jwtService,
       dbService: dbService,
-    );
-    final workspaceRoutes = WorkspaceRoutes(
-      dbService: dbService,
-      rbacGuard: rbacGuard,
-      syncService: syncService,
     );
     final entityRoutes = EntityRoutes(
       dbService: dbService,

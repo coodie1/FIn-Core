@@ -2,11 +2,11 @@ import 'package:server/db/migration_runner.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Database Migrations (001 - 007)', () {
+  group('Database Migrations (001 - 008)', () {
     final runner = MigrationRunner();
 
-    test('all 7 bundled migration files exist on disk', () {
-      expect(MigrationRunner.bundledMigrations.length, equals(7));
+    test('all 8 bundled migration files exist on disk', () {
+      expect(MigrationRunner.bundledMigrations.length, equals(8));
 
       for (final migration in MigrationRunner.bundledMigrations) {
         final path = migration['path']!;
@@ -137,7 +137,7 @@ void main() {
       expect(sql, contains('trg_check_person_workspace_immutable'));
     });
 
-    test('splitSqlStatements correctly splits all 7 migrations without breaking dollar-quotes', () {
+    test('splitSqlStatements correctly splits all 8 migrations without breaking dollar-quotes', () {
       final sql1 = runner.readMigrationSql(
         'lib/db/migrations/001_core_identity.sql',
       );
@@ -212,6 +212,28 @@ void main() {
       );
       expect(txnPartyFunc, contains('Cross-workspace reference rejected'));
       expect(txnPartyFunc, contains('USING ERRCODE = \'check_violation\''));
+
+      final sql8 = runner.readMigrationSql(
+        'lib/db/migrations/008_invitation_governance.sql',
+      );
+      final stmts8 = MigrationRunner.splitSqlStatements(sql8);
+      expect(stmts8.length, equals(11));
+      final constraintBlock = stmts8.firstWhere(
+        (s) => s.contains('chk_invitation_role_allowlist'),
+      );
+      expect(constraintBlock, contains('DO \$\$ BEGIN'));
+      expect(constraintBlock, endsWith('END \$\$'));
+    });
+
+    test('Migration 008 defines invitation role governance and revocation', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/008_invitation_governance.sql',
+      );
+      expect(sql, contains('ALTER TABLE workspace_invitations ADD COLUMN IF NOT EXISTS revoked_at'));
+      expect(sql, contains('chk_invitation_role_allowlist'));
+      expect(sql, contains("CHECK (role IN ('editor', 'viewer'))"));
+      expect(sql, contains('workspace_invitations_lookup_policy'));
+      expect(sql, contains('workspace_memberships_write_rls'));
     });
 
     test('Migration runner identifies pending migrations when already at version 4', () {
@@ -220,7 +242,7 @@ void main() {
           .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
           .map((m) => int.parse(m['version']!))
           .toList();
-      expect(pending, equals([5, 6, 7]));
+      expect(pending, equals([5, 6, 7, 8]));
     });
 
     test(
@@ -231,7 +253,7 @@ void main() {
             .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
             .map((m) => int.parse(m['version']!))
             .toList();
-        expect(pending, equals([1, 2, 3, 4, 5, 6, 7]));
+        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8]));
       },
     );
 

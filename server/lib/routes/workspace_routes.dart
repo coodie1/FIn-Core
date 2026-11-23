@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
@@ -18,6 +19,10 @@ class WorkspaceRoutes {
   final Map<String, Map<String, dynamic>> _inMemoryWorkspaces = {};
   final Map<String, Map<String, dynamic>> _inMemoryInvitations = {};
   final Map<String, List<Map<String, dynamic>>> _inMemoryMembers = {};
+
+  Map<String, Map<String, dynamic>> get inMemoryInvitations => _inMemoryInvitations;
+  Map<String, Map<String, dynamic>> get inMemoryWorkspaces => _inMemoryWorkspaces;
+  Map<String, List<Map<String, dynamic>>> get inMemoryMembers => _inMemoryMembers;
 
   WorkspaceRoutes({
     required this.dbService,
@@ -216,47 +221,96 @@ class WorkspaceRoutes {
         );
       }
 
-      final bodyStr = await request.readAsString();
-      final body = jsonDecode(bodyStr) as Map<String, dynamic>;
-      final email = body['email'] as String?;
-      final phone = body['phone'] as String?;
-      final targetRole = body['role'] as String? ?? 'editor';
+      final String bodyStr;
+      try {
+        bodyStr = await request.readAsString();
+      } catch (_) {
+        return ApiError.badRequest('Failed to read request body.');
+      }
 
-      if ((email == null || email.isEmpty) &&
-          (phone == null || phone.isEmpty)) {
+      final Map<String, dynamic> body;
+      try {
+        final decoded = jsonDecode(bodyStr);
+        if (decoded is! Map<String, dynamic>) {
+          return ApiError.badRequest('Expected JSON object body.');
+        }
+        body = decoded;
+      } catch (_) {
+        return ApiError.badRequest('Malformed JSON body.');
+      }
+
+      final rawEmail = body['email'] as String?;
+      final rawPhone = body['phone'] as String?;
+      final email = (rawEmail != null && rawEmail.trim().isNotEmpty)
+          ? rawEmail.trim().toLowerCase()
+          : null;
+      final phone = (rawPhone != null && rawPhone.trim().isNotEmpty)
+          ? rawPhone.trim()
+          : null;
+      final rawRole = body['role'] as String? ?? 'editor';
+      final targetRole = WorkspaceRole.fromString(rawRole);
+
+      if (targetRole == null) {
+        return ApiError.badRequest('Invalid workspace role: $rawRole.');
+      }
+
+      // Prohibit privileged roles (owner, admin)
+      if (targetRole.isPrivileged) {
+        return ApiError.forbidden(
+          'Privileged roles (owner, admin) cannot be granted via invitations.',
+        );
+      }
+
+      if (!targetRole.canBeAssignedViaInvitation) {
+        return ApiError.badRequest(
+          'Role not allowed for invitations. Only editor and viewer can be assigned.',
+        );
+      }
+
+      if (email == null && phone == null) {
         return ApiError.badRequest(
           'Either email or phone is required for invitation.',
         );
       }
 
+      final invitationId = const Uuid().v4();
       final inviteCode = const Uuid().v4().replaceAll('-', '').substring(0, 12);
       final expiresAt = DateTime.now().add(const Duration(days: 7));
 
       if (dbService.isAvailable && dbService.pool != null) {
-        await dbService.pool!.execute(
-          '''
-          INSERT INTO workspace_invitations 
-          (workspace_id, invited_email, invited_phone, invite_code, role, invited_by, expires_at)
-          VALUES (\$1, \$2, \$3, \$4, \$5::workspace_role, \$6, \$7)
-          ''',
-          parameters: [
-            id,
-            email,
-            phone,
-            inviteCode,
-            targetRole,
-            auth.userId,
-            expiresAt,
-          ],
-        );
+        try {
+          await dbService.withUserContext(auth.userId, (session) async {
+            await session.execute(
+              '''
+              INSERT INTO workspace_invitations 
+              (id, workspace_id, invited_email, invited_phone, invite_code, role, invited_by, expires_at)
+              VALUES (\$1::uuid, \$2::uuid, \$3, \$4, \$5, \$6::workspace_role, \$7::uuid, \$8)
+              ''',
+              parameters: [
+                invitationId,
+                id,
+                email,
+                phone,
+                inviteCode,
+                targetRole.name,
+                auth.userId,
+                expiresAt,
+              ],
+            );
+          });
+        } catch (e) {
+          stderr.writeln('[WorkspaceRoutes] Error creating invitation in DB: $e');
+          return ApiError.internal('Failed to create invitation record.');
+        }
       }
 
       _inMemoryInvitations[inviteCode] = {
-        'id': const Uuid().v4(),
+        'id': invitationId,
         'workspace_id': id,
-        'role': targetRole,
+        'role': targetRole.name,
         'expires_at': expiresAt,
         'accepted_at': null,
+        'revoked_at': null,
         'invited_email': email,
         'invited_phone': phone,
         'invited_by': auth.userId,
@@ -264,11 +318,13 @@ class WorkspaceRoutes {
 
       return Response.ok(
         jsonEncode({
+          'id': invitationId,
           'invite_code': inviteCode,
           'workspace_id': id,
-          'role': targetRole,
+          'role': targetRole.name,
           'expires_at': expiresAt.toIso8601String(),
           'invited_email': email,
+          'invited_phone': phone,
         }),
         headers: {'content-type': 'application/json'},
       );
@@ -281,78 +337,191 @@ class WorkspaceRoutes {
         return ApiError.unauthorized('Authentication required.');
       }
 
-      final bodyStr = await request.readAsString();
-      final body = jsonDecode(bodyStr) as Map<String, dynamic>;
-      final inviteCode = (body['invite_code'] as String?)?.trim();
+      final String bodyStr;
+      try {
+        bodyStr = await request.readAsString();
+      } catch (_) {
+        return ApiError.badRequest('Failed to read request body.');
+      }
 
+      final Map<String, dynamic> body;
+      try {
+        final decoded = jsonDecode(bodyStr);
+        if (decoded is! Map<String, dynamic>) {
+          return ApiError.badRequest('Expected JSON object.');
+        }
+        body = decoded;
+      } catch (_) {
+        return ApiError.badRequest('Malformed JSON body.');
+      }
+
+      final inviteCode = (body['invite_code'] as String?)?.trim();
       if (inviteCode == null || inviteCode.isEmpty) {
         return ApiError.badRequest('Missing invite_code');
       }
 
       if (dbService.isAvailable && dbService.pool != null) {
-        final inviteResult = await dbService.pool!.execute(
-          '''
-          SELECT id, workspace_id, role, expires_at, accepted_at
-          FROM workspace_invitations
-          WHERE invite_code = \$1
-          ''',
-          parameters: [inviteCode],
-        );
+        try {
+          final result = await dbService.withUserContext(auth.userId, (
+            session,
+          ) async {
+            // 1. Lock and fetch invitation row atomically
+            final inviteResult = await session.execute(
+              '''
+              SELECT id, workspace_id, role::text, expires_at, accepted_at, revoked_at, invited_email, invited_phone
+              FROM workspace_invitations
+              WHERE invite_code = \$1
+              FOR UPDATE
+              ''',
+              parameters: [inviteCode],
+            );
 
-        if (inviteResult.isEmpty) {
-          return ApiError.notFound('Invalid invitation code.');
-        }
+            if (inviteResult.isEmpty) {
+              throw _InvitationException(404, 'Invalid invitation code.');
+            }
 
-        final row = inviteResult.first;
-        final invitationId = row[0].toString();
-        final workspaceId = row[1].toString();
-        final role = row[2].toString();
-        final expiresAt = row[3] as DateTime;
-        final acceptedAt = row[4];
+            final row = inviteResult.first;
+            final invitationId = row[0].toString();
+            final workspaceId = row[1].toString();
+            final roleStr = row[2].toString();
+            final expiresAt = row[3] as DateTime;
+            final acceptedAt = row[4];
+            final revokedAt = row[5];
+            final invitedEmail = (row[6] as String?)?.trim().toLowerCase();
+            final invitedPhone = (row[7] as String?)?.trim();
 
-        if (acceptedAt != null) {
-          return ApiError.conflict('Invitation has already been accepted.');
-        }
+            if (revokedAt != null) {
+              throw _InvitationException(400, 'Invitation has been revoked.');
+            }
 
-        if (DateTime.now().isAfter(expiresAt)) {
-          return ApiError.badRequest('Invitation has expired.');
-        }
+            if (acceptedAt != null) {
+              throw _InvitationException(409, 'Invitation has already been accepted.');
+            }
 
-        await dbService.pool!.runTx((session) async {
-          // Add membership
-          await session.execute(
-            '''
-            INSERT INTO workspace_memberships (workspace_id, user_id, role, accepted_at)
-            VALUES (\$1, \$2, \$3::workspace_role, now())
-            ON CONFLICT (workspace_id, user_id) 
-            DO UPDATE SET role = EXCLUDED.role, is_active = TRUE
-            ''',
-            parameters: [workspaceId, auth.userId, role],
+            if (DateTime.now().isAfter(expiresAt)) {
+              throw _InvitationException(400, 'Invitation has expired.');
+            }
+
+            // Role governance check: ensure role is allowed and not privileged
+            final role = WorkspaceRole.fromString(roleStr);
+            if (role == null || role.isPrivileged || !role.canBeAssignedViaInvitation) {
+              throw _InvitationException(
+                403,
+                'Privileged or invalid roles cannot be accepted via invitations.',
+              );
+            }
+
+            // 2. Fetch authenticated user's verified identity from users table
+            final userResult = await session.execute(
+              'SELECT email, phone FROM users WHERE id = \$1',
+              parameters: [auth.userId],
+            );
+
+            String? dbEmail;
+            String? dbPhone;
+            if (userResult.isNotEmpty) {
+              dbEmail = (userResult.first[0] as String?)?.trim().toLowerCase();
+              dbPhone = (userResult.first[1] as String?)?.trim();
+            }
+            final userEmail = dbEmail ?? auth.email?.trim().toLowerCase();
+            final userPhone = dbPhone;
+
+            // 3. Recipient identity verification
+            if ((invitedEmail == null || invitedEmail.isEmpty) &&
+                (invitedPhone == null || invitedPhone.isEmpty)) {
+              throw _InvitationException(
+                403,
+                'Invitation lacks verified recipient binding.',
+              );
+            }
+
+            bool matched = false;
+            if (invitedEmail != null && invitedEmail.isNotEmpty) {
+              if (userEmail != null && userEmail == invitedEmail) {
+                matched = true;
+              }
+            }
+            if (!matched && invitedPhone != null && invitedPhone.isNotEmpty) {
+              if (userPhone != null && userPhone == invitedPhone) {
+                matched = true;
+              }
+            }
+
+            if (!matched) {
+              throw _InvitationException(
+                403,
+                'Invitation recipient mismatch: authenticated user does not match the invited recipient.',
+              );
+            }
+
+            // 4. Atomic conditional update of workspace_invitations
+            final updateResult = await session.execute(
+              '''
+              UPDATE workspace_invitations
+              SET accepted_by = \$1, accepted_at = now()
+              WHERE id = \$2 AND accepted_at IS NULL AND revoked_at IS NULL
+              RETURNING id
+              ''',
+              parameters: [auth.userId, invitationId],
+            );
+
+            if (updateResult.isEmpty) {
+              throw _InvitationException(
+                409,
+                'Invitation was concurrently accepted or revoked.',
+              );
+            }
+
+            // 5. Add or activate membership
+            await session.execute(
+              '''
+              INSERT INTO workspace_memberships (workspace_id, user_id, role, accepted_at)
+              VALUES (\$1, \$2, \$3::workspace_role, now())
+              ON CONFLICT (workspace_id, user_id) 
+              DO UPDATE SET role = EXCLUDED.role, is_active = TRUE, accepted_at = now()
+              ''',
+              parameters: [workspaceId, auth.userId, role.name],
+            );
+
+            return {
+              'workspace_id': workspaceId,
+              'role': role.name,
+            };
+          });
+
+          return Response.ok(
+            jsonEncode({
+              'status': 'accepted',
+              'workspace_id': result['workspace_id'],
+              'role': result['role'],
+            }),
+            headers: {'content-type': 'application/json'},
           );
-
-          // Mark invitation accepted
-          await session.execute(
-            '''
-            UPDATE workspace_invitations
-            SET accepted_by = \$1, accepted_at = now()
-            WHERE id = \$2
-            ''',
-            parameters: [auth.userId, invitationId],
-          );
-        });
-
-        return Response.ok(
-          jsonEncode({
-            'status': 'accepted',
-            'workspace_id': workspaceId,
-            'role': role,
-          }),
-          headers: {'content-type': 'application/json'},
-        );
+        } on _InvitationException catch (e) {
+          switch (e.statusCode) {
+            case 400:
+              return ApiError.badRequest(e.message);
+            case 403:
+              return ApiError.forbidden(e.message);
+            case 404:
+              return ApiError.notFound(e.message);
+            case 409:
+              return ApiError.conflict(e.message);
+            default:
+              return ApiError.badRequest(e.message);
+          }
+        } catch (e, st) {
+          stderr.writeln('[WorkspaceRoutes] Error accepting invitation: $e\n$st');
+          return ApiError.internal('Failed to process invitation acceptance.');
+        }
       } else {
+        // In-memory fallback
         final inv = _inMemoryInvitations[inviteCode];
         if (inv == null) {
           return ApiError.notFound('Invalid invitation code.');
+        }
+        if (inv['revoked_at'] != null) {
+          return ApiError.badRequest('Invitation has been revoked.');
         }
         if (inv['accepted_at'] != null) {
           return ApiError.conflict('Invitation has already been accepted.');
@@ -364,7 +533,33 @@ class WorkspaceRoutes {
 
         final wsId = inv['workspace_id'] as String;
         final roleStr = inv['role'] as String;
-        final role = WorkspaceRole.fromString(roleStr) ?? WorkspaceRole.editor;
+        final role = WorkspaceRole.fromString(roleStr);
+        if (role == null || role.isPrivileged || !role.canBeAssignedViaInvitation) {
+          return ApiError.forbidden(
+            'Privileged or invalid roles cannot be accepted via invitations.',
+          );
+        }
+
+        final userEmail = auth.email?.trim().toLowerCase();
+        final invitedEmail = (inv['invited_email'] as String?)?.trim().toLowerCase();
+        final invitedPhone = (inv['invited_phone'] as String?)?.trim();
+
+        if ((invitedEmail == null || invitedEmail.isEmpty) &&
+            (invitedPhone == null || invitedPhone.isEmpty)) {
+          return ApiError.forbidden('Invitation lacks verified recipient binding.');
+        }
+
+        bool matched = false;
+        if (invitedEmail != null && invitedEmail.isNotEmpty) {
+          if (userEmail != null && userEmail == invitedEmail) {
+            matched = true;
+          }
+        }
+        if (!matched) {
+          return ApiError.forbidden(
+            'Invitation recipient mismatch: authenticated user does not match the invited recipient.',
+          );
+        }
 
         inv['accepted_at'] = DateTime.now().toIso8601String();
         inv['accepted_by'] = auth.userId;
@@ -374,7 +569,7 @@ class WorkspaceRoutes {
           'id': auth.userId,
           'display_name': auth.email?.split('@').first ?? 'User',
           'email': auth.email ?? 'user@udharbook.app',
-          'role': roleStr,
+          'role': role.name,
           'is_active': true,
           'accepted_at': DateTime.now().toIso8601String(),
         });
@@ -383,8 +578,106 @@ class WorkspaceRoutes {
           jsonEncode({
             'status': 'accepted',
             'workspace_id': wsId,
-            'role': roleStr,
+            'role': role.name,
           }),
+          headers: {'content-type': 'application/json'},
+        );
+      }
+    });
+
+    // DELETE /api/v1/workspaces/<id>/invitations/<invitationId>
+    router.delete('/api/v1/workspaces/<id>/invitations/<invitationId>', (
+      Request request,
+      String id,
+      String invitationId,
+    ) async {
+      return _revokeInvitation(request, id, invitationId);
+    });
+
+    // POST /api/v1/workspaces/<id>/invitations/<invitationId>/revoke
+    router.post('/api/v1/workspaces/<id>/invitations/<invitationId>/revoke', (
+      Request request,
+      String id,
+      String invitationId,
+    ) async {
+      return _revokeInvitation(request, id, invitationId);
+    });
+
+    // GET /api/v1/workspaces/<id>/invitations
+    router.get('/api/v1/workspaces/<id>/invitations', (
+      Request request,
+      String id,
+    ) async {
+      final auth = request.context['auth'] as JwtUserClaims?;
+      if (auth == null) {
+        return ApiError.unauthorized('Authentication required.');
+      }
+
+      final role = await rbacGuard.resolveRole(auth, id);
+      if (role == null) {
+        return ApiError.forbidden('You are not a member of this workspace.');
+      }
+      if (!role.canPerform(Permission.inviteMembers)) {
+        return ApiError.forbidden(
+          'Insufficient permissions to view invitations (admin+ required).',
+        );
+      }
+
+      if (dbService.isAvailable && dbService.pool != null) {
+        try {
+          final results = await dbService.withUserContext(auth.userId, (session) async {
+            return await session.execute(
+              '''
+              SELECT id, invite_code, role::text, invited_email, invited_phone, expires_at, accepted_at, revoked_at, created_at
+              FROM workspace_invitations
+              WHERE workspace_id = \$1::uuid
+              ORDER BY created_at DESC
+              ''',
+              parameters: [id],
+            );
+          });
+
+          final list = results.map((row) => {
+            'id': row[0].toString(),
+            'invite_code': row[1].toString(),
+            'role': row[2].toString(),
+            'invited_email': row[3],
+            'invited_phone': row[4],
+            'expires_at': (row[5] as DateTime).toIso8601String(),
+            'accepted_at': (row[6] as DateTime?)?.toIso8601String(),
+            'revoked_at': (row[7] as DateTime?)?.toIso8601String(),
+            'created_at': (row[8] as DateTime?)?.toIso8601String(),
+          }).toList();
+
+          return Response.ok(
+            jsonEncode({'invitations': list}),
+            headers: {'content-type': 'application/json'},
+          );
+        } catch (e) {
+          stderr.writeln('[WorkspaceRoutes] Error fetching invitations: $e');
+          return ApiError.internal('Failed to fetch invitations.');
+        }
+      } else {
+        final list = _inMemoryInvitations.values
+            .where((inv) => inv['workspace_id'] == id)
+            .map((inv) => {
+                  'id': inv['id'],
+                  'invite_code': _inMemoryInvitations.entries
+                      .firstWhere((e) => e.value == inv)
+                      .key,
+                  'role': inv['role'],
+                  'invited_email': inv['invited_email'],
+                  'invited_phone': inv['invited_phone'],
+                  'expires_at': (inv['expires_at'] is DateTime)
+                      ? (inv['expires_at'] as DateTime).toIso8601String()
+                      : inv['expires_at'],
+                  'accepted_at': inv['accepted_at'],
+                  'revoked_at': inv['revoked_at'],
+                })
+            .toList();
+
+        return Response.ok(
+          jsonEncode({'invitations': list}),
           headers: {'content-type': 'application/json'},
         );
       }
@@ -822,4 +1115,131 @@ class WorkspaceRoutes {
         return null;
     }
   }
+
+  Future<Response> _revokeInvitation(
+    Request request,
+    String wsId,
+    String targetIdOrCode,
+  ) async {
+    final auth = request.context['auth'] as JwtUserClaims?;
+    if (auth == null) {
+      return ApiError.unauthorized('Authentication required.');
+    }
+
+    final role = await rbacGuard.resolveRole(auth, wsId);
+    if (role == null) {
+      return ApiError.forbidden('You are not a member of this workspace.');
+    }
+    if (!role.canPerform(Permission.inviteMembers)) {
+      return ApiError.forbidden(
+        'Insufficient permissions to revoke invitations (admin+ required).',
+      );
+    }
+
+    if (dbService.isAvailable && dbService.pool != null) {
+      try {
+        final updateResult = await dbService.withUserContext(auth.userId, (
+          session,
+        ) async {
+          return await session.execute(
+            '''
+            UPDATE workspace_invitations
+            SET revoked_at = now()
+            WHERE workspace_id = \$1::uuid
+              AND (id::text = \$2 OR invite_code = \$2)
+              AND accepted_at IS NULL
+              AND revoked_at IS NULL
+            RETURNING id, invite_code
+            ''',
+            parameters: [wsId, targetIdOrCode],
+          );
+        });
+
+        if (updateResult.isNotEmpty) {
+          return Response.ok(
+            jsonEncode({
+              'status': 'revoked',
+              'invitation_id': updateResult.first[0].toString(),
+              'invite_code': updateResult.first[1].toString(),
+            }),
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        final check = await dbService.withUserContext(auth.userId, (
+          session,
+        ) async {
+          return await session.execute(
+            '''
+            SELECT accepted_at, revoked_at FROM workspace_invitations
+            WHERE workspace_id = \$1::uuid AND (id::text = \$2 OR invite_code = \$2)
+            ''',
+            parameters: [wsId, targetIdOrCode],
+          );
+        });
+
+        if (check.isEmpty) {
+          return ApiError.notFound('Invitation not found in this workspace.');
+        }
+
+        final acceptedAt = check.first[0];
+        final revokedAt = check.first[1];
+
+        if (acceptedAt != null) {
+          return ApiError.conflict('Cannot revoke an already accepted invitation.');
+        }
+
+        if (revokedAt != null) {
+          return Response.ok(
+            jsonEncode({
+              'status': 'already_revoked',
+              'message': 'Invitation has already been revoked.',
+            }),
+            headers: {'content-type': 'application/json'},
+          );
+        }
+
+        return ApiError.badRequest('Could not revoke invitation.');
+      } catch (e) {
+        stderr.writeln('[WorkspaceRoutes] Error revoking invitation: $e');
+        return ApiError.internal('Failed to revoke invitation.');
+      }
+    } else {
+      Map<String, dynamic>? targetInv;
+      String? matchedCode;
+      for (final entry in _inMemoryInvitations.entries) {
+        if (entry.value['workspace_id'] == wsId &&
+            (entry.value['id'] == targetIdOrCode || entry.key == targetIdOrCode)) {
+          targetInv = entry.value;
+          matchedCode = entry.key;
+          break;
+        }
+      }
+
+      if (targetInv == null) {
+        return ApiError.notFound('Invitation not found in this workspace.');
+      }
+
+      if (targetInv['accepted_at'] != null) {
+        return ApiError.conflict('Cannot revoke an already accepted invitation.');
+      }
+
+      targetInv['revoked_at'] = DateTime.now().toIso8601String();
+
+      return Response.ok(
+        jsonEncode({
+          'status': 'revoked',
+          'invitation_id': targetInv['id'],
+          'invite_code': matchedCode,
+        }),
+        headers: {'content-type': 'application/json'},
+      );
+    }
+  }
+}
+
+class _InvitationException implements Exception {
+  final int statusCode;
+  final String message;
+  _InvitationException(this.statusCode, this.message);
 }
