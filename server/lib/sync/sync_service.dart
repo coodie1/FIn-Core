@@ -516,16 +516,58 @@ class SyncService {
     }
   }
 
+  void recordAuditLog({
+    required String entityType,
+    required String entityId,
+    String? workspaceId,
+    required String action,
+    required String actorId,
+    String? actorIp,
+    String? actorUserAgent,
+    Map<String, dynamic>? changes,
+    required Map<String, dynamic> snapshot,
+    int? serverVersion,
+  }) {
+    final sv = serverVersion ?? (_inMemoryAuditLog.length + 1);
+    final entry = {
+      'id': 'audit-${_inMemoryAuditLog.length + 1}',
+      'entity_type': entityType,
+      'table_name': _tableNameFor(entityType),
+      'entity_id': entityId,
+      'record_id': entityId,
+      'workspace_id': (workspaceId != null && workspaceId.isNotEmpty)
+          ? workspaceId
+          : null,
+      'action': action,
+      'actor_id': actorId,
+      'changed_by': actorId,
+      'actor_ip': actorIp,
+      'client_ip': actorIp,
+      'actor_user_agent': actorUserAgent,
+      'changes': changes,
+      'old_data': changes,
+      'snapshot': snapshot,
+      'new_data': snapshot,
+      'server_version': sv,
+      'created_at': DateTime.now().toUtc().toIso8601String(),
+      'timestamp': DateTime.now().toUtc().toIso8601String(),
+    };
+    _inMemoryAuditLog.add(entry);
+  }
+
   List<Map<String, dynamic>> getAuditLog({
-    required String workspaceId,
+    String? workspaceId,
     String? tableName,
     String? action,
     int limit = 50,
     int offset = 0,
   }) {
-    var filtered = _inMemoryAuditLog
-        .where((e) => e['workspace_id'] == workspaceId)
-        .toList();
+    var filtered = _inMemoryAuditLog.where((e) {
+      if (workspaceId != null && workspaceId.isNotEmpty) {
+        return e['workspace_id'] == workspaceId;
+      }
+      return true;
+    }).toList();
     if (tableName != null && tableName.isNotEmpty) {
       filtered = filtered
           .where(
@@ -2006,6 +2048,24 @@ class SyncService {
       case 'category_budget':
       case 'category_budgets':
         return 'category_budgets';
+      case 'workspace':
+      case 'workspaces':
+        return 'workspaces';
+      case 'invitation':
+      case 'invitations':
+      case 'workspace_invitation':
+      case 'workspace_invitations':
+        return 'workspace_invitations';
+      case 'membership':
+      case 'memberships':
+      case 'workspace_membership':
+      case 'workspace_memberships':
+      case 'member':
+      case 'members':
+        return 'workspace_memberships';
+      case 'session':
+      case 'sessions':
+        return 'sessions';
       default:
         return 'ledger_transactions';
     }

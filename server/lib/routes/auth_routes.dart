@@ -6,6 +6,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
 
+import '../audit/audit_service.dart';
 import '../auth/firebase_verifier.dart';
 import '../auth/jwt_service.dart';
 import '../db/db_service.dart';
@@ -35,6 +36,7 @@ class AuthRoutes {
   final FirebaseVerifier firebaseVerifier;
   final JwtService jwtService;
   final DbService dbService;
+  final AuditService auditService;
 
   // In-memory session / refresh token store (tokenHash -> SessionRecord)
   final Map<String, Map<String, dynamic>> _inMemoryRefreshTokens = {};
@@ -47,7 +49,11 @@ class AuthRoutes {
     required this.firebaseVerifier,
     required this.jwtService,
     required this.dbService,
-  });
+    AuditService? auditService,
+  }) : auditService = auditService ??
+            AuditService(
+              dbService: dbService,
+            );
 
   static String hashRefreshToken(String token) {
     return sha256.convert(utf8.encode(token)).toString();
@@ -698,6 +704,22 @@ class AuthRoutes {
           }
         }
 
+        // Audit log logout / token revocation
+        await auditService.record(
+          workspaceId: null,
+          entityType: 'session',
+          entityId: userId,
+          action: 'REVOKE',
+          actorId: userId,
+          actorIp: AuditService.extractClientIp(request),
+          actorUserAgent: AuditService.extractUserAgent(request),
+          snapshot: {
+            'user_id': userId,
+            'all_devices': allDevices,
+            'device_id': auth?.deviceId,
+          },
+        );
+
         return Response.ok(
           jsonEncode({
             'status': 'logged_out',
@@ -807,7 +829,7 @@ class AuthRoutes {
           final res = await dbService.withUserContext(
             auth.userId,
             (session) async {
-              return await session.execute(
+              final updateRes = await session.execute(
                 '''
                 UPDATE refresh_tokens
                 SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
@@ -818,6 +840,25 @@ class AuthRoutes {
                 ''',
                 parameters: [sessionId, auth.userId],
               );
+
+              if (updateRes.isNotEmpty) {
+                await auditService.record(
+                  workspaceId: null,
+                  entityType: 'session',
+                  entityId: sessionId,
+                  action: 'REVOKE',
+                  actorId: auth.userId,
+                  actorIp: AuditService.extractClientIp(request),
+                  actorUserAgent: AuditService.extractUserAgent(request),
+                  snapshot: {
+                    'session_id': sessionId,
+                    'user_id': auth.userId,
+                  },
+                  session: session,
+                );
+              }
+
+              return updateRes;
             },
           );
           revoked = res.isNotEmpty;
@@ -830,6 +871,22 @@ class AuthRoutes {
               item['revoked_at'] = DateTime.now();
               revoked = true;
             }
+          }
+
+          if (revoked) {
+            await auditService.record(
+              workspaceId: null,
+              entityType: 'session',
+              entityId: sessionId,
+              action: 'REVOKE',
+              actorId: auth.userId,
+              actorIp: AuditService.extractClientIp(request),
+              actorUserAgent: AuditService.extractUserAgent(request),
+              snapshot: {
+                'session_id': sessionId,
+                'user_id': auth.userId,
+              },
+            );
           }
         }
 
@@ -870,14 +927,43 @@ class AuthRoutes {
               ''',
               parameters: [auth.userId],
             );
-          });
-        }
 
-        for (final item in _inMemoryRefreshTokens.values) {
-          if (item['user_id'] == auth.userId && item['is_revoked'] == false) {
-            item['is_revoked'] = true;
-            item['revoked_at'] = DateTime.now();
+            await auditService.record(
+              workspaceId: null,
+              entityType: 'session',
+              entityId: auth.userId,
+              action: 'REVOKE',
+              actorId: auth.userId,
+              actorIp: AuditService.extractClientIp(request),
+              actorUserAgent: AuditService.extractUserAgent(request),
+              snapshot: {
+                'user_id': auth.userId,
+                'scope': 'all_sessions',
+              },
+              session: session,
+            );
+          });
+        } else {
+          for (final item in _inMemoryRefreshTokens.values) {
+            if (item['user_id'] == auth.userId && item['is_revoked'] == false) {
+              item['is_revoked'] = true;
+              item['revoked_at'] = DateTime.now();
+            }
           }
+
+          await auditService.record(
+            workspaceId: null,
+            entityType: 'session',
+            entityId: auth.userId,
+            action: 'REVOKE',
+            actorId: auth.userId,
+            actorIp: AuditService.extractClientIp(request),
+            actorUserAgent: AuditService.extractUserAgent(request),
+            snapshot: {
+              'user_id': auth.userId,
+              'scope': 'all_sessions',
+            },
+          );
         }
 
         return Response.ok(

@@ -2118,5 +2118,219 @@ void main() {
         expect(deleteOwnRes.statusCode, equals(200));
       });
     });
+
+    group('SEC-P2-05: Sensitive REST Mutation Audit Logging Suite', () {
+      test('REST transaction mutation creates an immutable audit_log record in live PostgreSQL', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final personId = uuid.v4();
+        final txId = uuid.v4();
+
+        // 1. Create person via REST API
+        final personRes = await app.handler(Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/workspaces/$ws1/persons'),
+          body: jsonEncode({
+            'id': personId,
+            'name': 'Audit Person Live',
+            'phone': '+919123456789',
+          }),
+          headers: {
+            'content-type': 'application/json',
+            'authorization': 'Bearer $tokenUser1',
+          },
+        ));
+        expect(personRes.statusCode, anyOf([200, 201]));
+
+        // 2. Create financial transaction via REST API
+        final txRes = await app.handler(Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/workspaces/$ws1/transactions'),
+          body: jsonEncode({
+            'id': txId,
+            'description': 'Live DB payment audit test',
+            'amount_paisa': 750000,
+            'type': 'debtGiven',
+            'date': DateTime.now().toIso8601String(),
+            'payment_method': 'cash',
+            'category': 'Audit',
+            'parties': [
+              {'person_id': personId, 'role': 'recipient', 'amount_paisa': 750000}
+            ],
+          }),
+          headers: {
+            'content-type': 'application/json',
+            'authorization': 'Bearer $tokenUser1',
+          },
+        ));
+        expect(txRes.statusCode, anyOf([200, 201]));
+
+        // 3. Verify in PostgreSQL that audit_log row exists with matching details
+        await adminDbService.pool!.withConnection((conn) async {
+          final rows = await conn.execute(
+            '''
+            SELECT id, entity_type, entity_id, workspace_id, action, actor_id, snapshot
+            FROM audit_log
+            WHERE entity_id = '$txId'
+            ''',
+          );
+          expect(rows.isNotEmpty, isTrue, reason: 'Transaction creation must persist an audit_log entry');
+          final row = rows.first;
+          expect(row[1].toString(), equals('transaction'));
+          expect(row[2].toString(), equals(txId));
+          expect(row[3].toString(), equals(ws1));
+          expect(row[4].toString(), equals('CREATE'));
+          expect(row[5].toString(), equals(user1));
+
+          final snapshot = row[6] is Map
+              ? (row[6] as Map).cast<String, dynamic>()
+              : (jsonDecode(row[6].toString()) as Map<String, dynamic>);
+          expect(snapshot['amount_paisa'], equals(750000));
+          expect(snapshot['type'], equals('debtGiven'));
+        });
+
+        // 4. Soft-delete transaction via REST API
+        final delRes = await app.handler(Request(
+          'DELETE',
+          Uri.parse('http://localhost/api/v1/workspaces/$ws1/transactions/$txId'),
+          headers: {'authorization': 'Bearer $tokenUser1'},
+        ));
+        expect(delRes.statusCode, equals(200));
+
+        // 5. Verify DELETE audit log in PostgreSQL
+        await adminDbService.pool!.withConnection((conn) async {
+          final rows = await conn.execute(
+            '''
+            SELECT action, actor_id, snapshot
+            FROM audit_log
+            WHERE entity_id = '$txId' AND action = 'DELETE'
+            ''',
+          );
+          expect(rows.isNotEmpty, isTrue, reason: 'Transaction deletion must persist a DELETE audit_log entry');
+          final row = rows.first;
+          expect(row[0].toString(), equals('DELETE'));
+          expect(row[1].toString(), equals(user1));
+          final snapshot = row[2] is Map
+              ? (row[2] as Map).cast<String, dynamic>()
+              : (jsonDecode(row[2].toString()) as Map<String, dynamic>);
+          expect(snapshot['is_deleted'], equals(true));
+        });
+      });
+
+      test('database enforces audit_log immutability via trigger trg_audit_log_immutable', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final entityId = uuid.v4();
+        int auditEntryId = 0;
+
+        // Insert a test audit record via admin connection without explicit id (auto BIGSERIAL)
+        await adminDbService.pool!.withConnection((conn) async {
+          final res = await conn.execute(
+            '''
+            INSERT INTO audit_log (entity_type, entity_id, workspace_id, action, actor_id, snapshot, server_version)
+            VALUES ('transaction', '$entityId', '$ws1', 'CREATE', '$user1', '{"amount": 100}', 1)
+            RETURNING id
+            ''',
+          );
+          auditEntryId = res.first[0] as int;
+        });
+
+        // Attempting UPDATE on audit_log must throw an exception from trg_audit_log_immutable
+        await adminDbService.pool!.withConnection((conn) async {
+          expect(
+            () => conn.execute(
+              "UPDATE audit_log SET action = 'UPDATE' WHERE id = $auditEntryId",
+            ),
+            throwsA(isA<ServerException>().having(
+              (e) => e.message,
+              'message',
+              contains('audit_log is append-only and entries cannot be modified or deleted'),
+            )),
+          );
+        });
+
+        // Attempting DELETE on audit_log must throw an exception from trg_audit_log_immutable
+        await adminDbService.pool!.withConnection((conn) async {
+          expect(
+            () => conn.execute(
+              "DELETE FROM audit_log WHERE id = $auditEntryId",
+            ),
+            throwsA(isA<ServerException>().having(
+              (e) => e.message,
+              'message',
+              contains('audit_log is append-only and entries cannot be modified or deleted'),
+            )),
+          );
+        });
+      });
+
+      test('enforces PostgreSQL RLS tenant isolation on audit_log table', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        // Query audit_log under User1 context -> should see ws1 records
+        await appDbService.withUserContext(user1, (conn) async {
+          final rows = await conn.execute(
+            "SELECT id FROM audit_log WHERE workspace_id = '$ws1'",
+          );
+          expect(rows.isNotEmpty, isTrue, reason: 'User1 must have access to ws1 audit logs');
+        });
+
+        // Query audit_log under User2 context -> must NOT see ws1 records (RLS filters them out)
+        await appDbService.withUserContext(user2, (conn) async {
+          final rows = await conn.execute(
+            "SELECT id FROM audit_log WHERE workspace_id = '$ws1'",
+          );
+          expect(rows.isEmpty, isTrue, reason: 'User2 must not see ws1 audit logs via PostgreSQL RLS');
+        });
+      });
+
+      test('user security audit events (workspace_id IS NULL) are isolated to actor via RLS', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final sessionEntityId = uuid.v4();
+        int sessionAuditId = 0;
+
+        // Insert a user-level security audit entry for User1 (workspace_id is null)
+        await appDbService.withUserContext(user1, (conn) async {
+          final res = await conn.execute(
+            '''
+            INSERT INTO audit_log (entity_type, entity_id, workspace_id, action, actor_id, snapshot, server_version)
+            VALUES ('session', '$sessionEntityId', NULL, 'REVOKE', '$user1', '{"scope": "all"}', 1)
+            RETURNING id
+            ''',
+          );
+          sessionAuditId = res.first[0] as int;
+        });
+
+        // User1 can view their own security audit entry
+        await appDbService.withUserContext(user1, (conn) async {
+          final rows = await conn.execute(
+            "SELECT id FROM audit_log WHERE id = $sessionAuditId",
+          );
+          expect(rows.isNotEmpty, isTrue);
+          expect(rows.first[0], equals(sessionAuditId));
+        });
+
+        // User2 cannot view User1's security audit entry
+        await appDbService.withUserContext(user2, (conn) async {
+          final rows = await conn.execute(
+            "SELECT id FROM audit_log WHERE id = $sessionAuditId",
+          );
+          expect(rows.isEmpty, isTrue, reason: 'User2 must not view User1 session security audit entry');
+        });
+      });
+    });
   });
 }

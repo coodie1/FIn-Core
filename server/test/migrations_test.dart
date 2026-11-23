@@ -2,11 +2,11 @@ import 'package:server/db/migration_runner.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Database Migrations (001 - 009)', () {
+  group('Database Migrations (001 - 010)', () {
     final runner = MigrationRunner();
 
-    test('all 9 bundled migration files exist on disk', () {
-      expect(MigrationRunner.bundledMigrations.length, equals(9));
+    test('all 10 bundled migration files exist on disk', () {
+      expect(MigrationRunner.bundledMigrations.length, equals(10));
 
       for (final migration in MigrationRunner.bundledMigrations) {
         final path = migration['path']!;
@@ -230,6 +230,13 @@ void main() {
       final stmts9 = MigrationRunner.splitSqlStatements(sql9);
       expect(stmts9.length, equals(9));
       expect(stmts9.first, contains('CREATE TABLE IF NOT EXISTS refresh_tokens'));
+
+      final sql10 = runner.readMigrationSql(
+        'lib/db/migrations/010_audit_log_hardening.sql',
+      );
+      final stmts10 = MigrationRunner.splitSqlStatements(sql10);
+      expect(stmts10.length, equals(9));
+      expect(stmts10.first, contains('ALTER TABLE audit_log ALTER COLUMN workspace_id DROP NOT NULL'));
     });
 
     test('Migration 008 defines invitation role governance and revocation', () {
@@ -254,13 +261,26 @@ void main() {
       expect(sql, contains('refresh_tokens_user_policy'));
     });
 
+    test('Migration 010 defines audit log hardening, immutability trigger, and action check', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/010_audit_log_hardening.sql',
+      );
+      expect(sql, contains('ALTER TABLE audit_log ALTER COLUMN workspace_id DROP NOT NULL'));
+      expect(sql, contains('audit_log_action_check'));
+      expect(sql, contains("CHECK (action IN ('CREATE', 'INSERT', 'UPDATE', 'DELETE', 'RESTORE', 'REVOKE'))"));
+      expect(sql, contains('audit_log_rls'));
+      expect(sql, contains('enforce_audit_log_immutability()'));
+      expect(sql, contains('trg_audit_log_immutable'));
+      expect(sql, contains('REVOKE UPDATE, DELETE ON audit_log FROM udharbook_app'));
+    });
+
     test('Migration runner identifies pending migrations when already at version 4', () {
       final alreadyApplied = [1, 2, 3, 4];
       final pending = MigrationRunner.bundledMigrations
           .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
           .map((m) => int.parse(m['version']!))
           .toList();
-      expect(pending, equals([5, 6, 7, 8, 9]));
+      expect(pending, equals([5, 6, 7, 8, 9, 10]));
     });
 
     test(
@@ -271,7 +291,7 @@ void main() {
             .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
             .map((m) => int.parse(m['version']!))
             .toList();
-        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9]));
+        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
       },
     );
 
