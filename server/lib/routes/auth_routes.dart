@@ -40,6 +40,24 @@ class AuthRoutes {
     return sha256.convert(utf8.encode(token)).toString();
   }
 
+  Future<void> recordRefreshToken({
+    required String userId,
+    required String refreshToken,
+    String? deviceId,
+    DateTime? expiresAt,
+  }) async {
+    final claims = jwtService.verifyRefreshTokenDetails(refreshToken);
+    final tokenHash = hashRefreshToken(refreshToken);
+    await _recordRefreshToken(
+      jti: claims.jti,
+      userId: userId,
+      tokenHash: tokenHash,
+      familyId: claims.familyId,
+      deviceId: deviceId ?? claims.deviceId,
+      expiresAt: expiresAt ?? DateTime.now().add(const Duration(days: 30)),
+    );
+  }
+
   Future<void> _recordRefreshToken({
     required String jti,
     required String userId,

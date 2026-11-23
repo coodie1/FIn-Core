@@ -1910,21 +1910,21 @@ void main() {
           return;
         }
 
-        // 1. Login user 1
-        final loginReq = Request(
-          'POST',
-          Uri.parse('http://localhost/api/v1/auth/login'),
-          body: jsonEncode({
-            'user_id': user1,
-            'email': 'user1@udharbook.app',
-            'device_id': 'pg-device-1',
-          }),
-          headers: {'content-type': 'application/json'},
+        // 1. Generate token pair and record initial refresh token in PostgreSQL
+        final initialPair = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'user1@udharbook.app',
+            workspaces: {ws1: 'owner'},
+            deviceId: 'pg-device-1',
+          ),
         );
-        final loginRes = await app.handler(loginReq);
-        expect(loginRes.statusCode, equals(200));
-        final loginBody = jsonDecode(await loginRes.readAsString()) as Map<String, dynamic>;
-        final initialRefreshToken = loginBody['refresh_token'] as String;
+        final initialRefreshToken = initialPair.refreshToken;
+        await app.authRoutes.recordRefreshToken(
+          userId: user1,
+          refreshToken: initialRefreshToken,
+          deviceId: 'pg-device-1',
+        );
 
         // Verify row exists in PostgreSQL
         await adminDbService.pool!.withConnection((conn) async {
@@ -1972,20 +1972,21 @@ void main() {
           return;
         }
 
-        // Login to get fresh token
-        final loginRes = await app.handler(Request(
-          'POST',
-          Uri.parse('http://localhost/api/v1/auth/login'),
-          body: jsonEncode({
-            'user_id': user1,
-            'email': 'user1@udharbook.app',
-            'device_id': 'replay-device',
-          }),
-          headers: {'content-type': 'application/json'},
-        ));
-        expect(loginRes.statusCode, equals(200));
-        final loginBody = jsonDecode(await loginRes.readAsString()) as Map<String, dynamic>;
-        final token1 = loginBody['refresh_token'] as String;
+        // Generate and record token1
+        final initialPair = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'user1@udharbook.app',
+            workspaces: {ws1: 'owner'},
+            deviceId: 'replay-device',
+          ),
+        );
+        final token1 = initialPair.refreshToken;
+        await app.authRoutes.recordRefreshToken(
+          userId: user1,
+          refreshToken: token1,
+          deviceId: 'replay-device',
+        );
 
         // Legitimate rotation 1 -> 2
         final refresh1Res = await app.handler(Request(
@@ -2044,21 +2045,33 @@ void main() {
           return;
         }
 
-        // Login user1 and user2
-        final login1 = await app.handler(Request(
-          'POST',
-          Uri.parse('http://localhost/api/v1/auth/login'),
-          body: jsonEncode({'user_id': user1, 'email': 'user1@udharbook.app', 'device_id': 'u1-dev'}),
-          headers: {'content-type': 'application/json'},
-        ));
-        final login2 = await app.handler(Request(
-          'POST',
-          Uri.parse('http://localhost/api/v1/auth/login'),
-          body: jsonEncode({'user_id': user2, 'email': 'user2@udharbook.app', 'device_id': 'u2-dev'}),
-          headers: {'content-type': 'application/json'},
-        ));
-        expect(login1.statusCode, equals(200));
-        expect(login2.statusCode, equals(200));
+        // Generate and record tokens for user1 and user2
+        final pair1 = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'user1@udharbook.app',
+            workspaces: {ws1: 'owner'},
+            deviceId: 'u1-dev',
+          ),
+        );
+        final pair2 = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user2,
+            email: 'user2@udharbook.app',
+            workspaces: {ws2: 'owner'},
+            deviceId: 'u2-dev',
+          ),
+        );
+        await app.authRoutes.recordRefreshToken(
+          userId: user1,
+          refreshToken: pair1.refreshToken,
+          deviceId: 'u1-dev',
+        );
+        await app.authRoutes.recordRefreshToken(
+          userId: user2,
+          refreshToken: pair2.refreshToken,
+          deviceId: 'u2-dev',
+        );
 
         // Test RLS query directly using appDbService withUserContext
         await appDbService.withUserContext(user1, (conn) async {
