@@ -362,7 +362,9 @@ class WorkspaceRoutes {
 
       if (dbService.isAvailable && dbService.pool != null) {
         try {
-          final result = await dbService.pool!.runTx((session) async {
+          final result = await dbService.withUserContext(auth.userId, (
+            session,
+          ) async {
             // 1. Lock and fetch invitation row atomically
             final inviteResult = await session.execute(
               '''
@@ -1136,18 +1138,22 @@ class WorkspaceRoutes {
 
     if (dbService.isAvailable && dbService.pool != null) {
       try {
-        final updateResult = await dbService.pool!.execute(
-          '''
-          UPDATE workspace_invitations
-          SET revoked_at = now()
-          WHERE workspace_id = \$1::uuid
-            AND (id::text = \$2 OR invite_code = \$2)
-            AND accepted_at IS NULL
-            AND revoked_at IS NULL
-          RETURNING id, invite_code
-          ''',
-          parameters: [wsId, targetIdOrCode],
-        );
+        final updateResult = await dbService.withUserContext(auth.userId, (
+          session,
+        ) async {
+          return await session.execute(
+            '''
+            UPDATE workspace_invitations
+            SET revoked_at = now()
+            WHERE workspace_id = \$1::uuid
+              AND (id::text = \$2 OR invite_code = \$2)
+              AND accepted_at IS NULL
+              AND revoked_at IS NULL
+            RETURNING id, invite_code
+            ''',
+            parameters: [wsId, targetIdOrCode],
+          );
+        });
 
         if (updateResult.isNotEmpty) {
           return Response.ok(
@@ -1160,13 +1166,17 @@ class WorkspaceRoutes {
           );
         }
 
-        final check = await dbService.pool!.execute(
-          '''
-          SELECT accepted_at, revoked_at FROM workspace_invitations
-          WHERE workspace_id = \$1::uuid AND (id::text = \$2 OR invite_code = \$2)
-          ''',
-          parameters: [wsId, targetIdOrCode],
-        );
+        final check = await dbService.withUserContext(auth.userId, (
+          session,
+        ) async {
+          return await session.execute(
+            '''
+            SELECT accepted_at, revoked_at FROM workspace_invitations
+            WHERE workspace_id = \$1::uuid AND (id::text = \$2 OR invite_code = \$2)
+            ''',
+            parameters: [wsId, targetIdOrCode],
+          );
+        });
 
         if (check.isEmpty) {
           return ApiError.notFound('Invitation not found in this workspace.');

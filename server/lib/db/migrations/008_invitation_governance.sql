@@ -39,10 +39,12 @@ CREATE POLICY workspace_invitations_accept_policy ON workspace_invitations
 -- 4. Allow new member onboarding via invitations in workspace_memberships
 DROP POLICY IF EXISTS workspace_memberships_write_rls ON workspace_memberships;
 CREATE POLICY workspace_memberships_write_rls ON workspace_memberships FOR ALL
-    USING (user_has_workspace_access(workspace_id))
+    USING (
+        user_has_workspace_access(workspace_id)
+        OR user_id = current_app_user_id()
+    )
     WITH CHECK (
         user_has_workspace_access(workspace_id)
         OR user_id = current_app_user_id()
-        OR user_id IS NOT NULL
     );
 
