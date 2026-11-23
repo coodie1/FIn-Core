@@ -18,6 +18,19 @@ class _AuthException implements Exception {
   _AuthException(this.statusCode, this.message);
 }
 
+class _RefreshResult {
+  final TokenPair? tokenPair;
+  final int? statusCode;
+  final String? errorMessage;
+
+  _RefreshResult.success(this.tokenPair)
+      : statusCode = null,
+        errorMessage = null;
+
+  _RefreshResult.error(this.statusCode, this.errorMessage)
+      : tokenPair = null;
+}
+
 class AuthRoutes {
   final FirebaseVerifier firebaseVerifier;
   final JwtService jwtService;
@@ -324,7 +337,7 @@ class AuthRoutes {
 
       if (dbService.isAvailable && dbService.pool != null) {
         try {
-          final tokenPair = await dbService.withUserContext(
+          final refreshResult = await dbService.withUserContext<_RefreshResult>(
             refreshClaims.userId,
             (session) async {
               final existing = await session.execute(
@@ -338,7 +351,7 @@ class AuthRoutes {
               );
 
               if (existing.isEmpty) {
-                throw _AuthException(401, 'Invalid or expired refresh token.');
+                return _RefreshResult.error(401, 'Invalid or expired refresh token.');
               }
 
               final row = existing.first;
@@ -351,11 +364,11 @@ class AuthRoutes {
               final expiresAt = row[6] as DateTime;
 
               if (isRevoked) {
-                throw _AuthException(401, 'Invalid or expired refresh token.');
+                return _RefreshResult.error(401, 'Invalid or expired refresh token.');
               }
 
               if (DateTime.now().isAfter(expiresAt)) {
-                throw _AuthException(401, 'Invalid or expired refresh token.');
+                return _RefreshResult.error(401, 'Invalid or expired refresh token.');
               }
 
               if (isUsed) {
@@ -375,13 +388,13 @@ class AuthRoutes {
                     item['revoked_at'] = DateTime.now();
                   }
                 }
-                throw _AuthException(401, 'Invalid or expired refresh token.');
+                return _RefreshResult.error(401, 'Invalid or expired refresh token.');
               }
 
               if (deviceId != null &&
                   storedDeviceId != null &&
                   deviceId != storedDeviceId) {
-                throw _AuthException(401, 'Invalid or expired refresh token.');
+                return _RefreshResult.error(401, 'Invalid or expired refresh token.');
               }
 
               // Mark current token as used
@@ -469,12 +482,18 @@ class AuthRoutes {
                 'updated_at': DateTime.now(),
               };
 
-              return newTokenPair;
+              return _RefreshResult.success(newTokenPair);
             },
           );
 
+          if (refreshResult.statusCode != null) {
+            return ApiError.unauthorized(
+              refreshResult.errorMessage ?? 'Invalid or expired refresh token.',
+            );
+          }
+
           return Response.ok(
-            jsonEncode(tokenPair.toJson()),
+            jsonEncode(refreshResult.tokenPair!.toJson()),
             headers: {'content-type': 'application/json'},
           );
         } on _AuthException catch (e) {
