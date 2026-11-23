@@ -1813,7 +1813,16 @@ void main() {
         });
 
         // 3. Replay acceptance attempt -> rejected with 409
-        final replayRes = await app.handler(legitAcceptReq);
+        final replayReq = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/invitations/accept'),
+          body: jsonEncode({'invite_code': testCode}),
+          headers: {
+            'authorization': 'Bearer $legitToken',
+            'content-type': 'application/json',
+          },
+        );
+        final replayRes = await app.handler(replayReq);
         expect(replayRes.statusCode, equals(409));
       });
 
