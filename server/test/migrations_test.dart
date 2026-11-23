@@ -217,7 +217,7 @@ void main() {
         'lib/db/migrations/008_invitation_governance.sql',
       );
       final stmts8 = MigrationRunner.splitSqlStatements(sql8);
-      expect(stmts8.length, equals(2));
+      expect(stmts8.length, equals(11));
       final constraintBlock = stmts8.firstWhere(
         (s) => s.contains('chk_invitation_role_allowlist'),
       );
@@ -232,6 +232,8 @@ void main() {
       expect(sql, contains('ALTER TABLE workspace_invitations ADD COLUMN IF NOT EXISTS revoked_at'));
       expect(sql, contains('chk_invitation_role_allowlist'));
       expect(sql, contains("CHECK (role IN ('editor', 'viewer'))"));
+      expect(sql, contains('workspace_invitations_lookup_policy'));
+      expect(sql, contains('workspace_memberships_write_rls'));
     });
 
     test('Migration runner identifies pending migrations when already at version 4', () {

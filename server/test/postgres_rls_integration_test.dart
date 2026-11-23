@@ -1730,6 +1730,10 @@ void main() {
           VALUES ('$testWs', 'Binding WS', '$user1')
           ''');
           await conn.execute('''
+          INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
+          VALUES ('$testWs', '$user1', 'owner'::workspace_role, true)
+          ''');
+          await conn.execute('''
           INSERT INTO workspace_invitations 
           (workspace_id, invited_email, invite_code, role, invited_by)
           VALUES ('$testWs', 'target-recipient@udharbook.app', '$testCode', 'editor'::workspace_role, '$user1')
@@ -1826,6 +1830,10 @@ void main() {
           await conn.execute('''
           INSERT INTO workspaces (id, name, owner_id)
           VALUES ('$testWs', 'Revoke Live WS', '$user1')
+          ''');
+          await conn.execute('''
+          INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
+          VALUES ('$testWs', '$user1', 'owner'::workspace_role, true)
           ''');
           await conn.execute('''
           INSERT INTO workspace_invitations 
