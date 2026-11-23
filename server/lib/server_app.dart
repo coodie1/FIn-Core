@@ -28,6 +28,7 @@ class ServerApp {
   final SyncService syncService;
   final SyncWebSocketHandler webSocketHandler;
   final WorkspaceRoutes workspaceRoutes;
+  final AuthRoutes authRoutes;
 
   ServerApp({
     required this.config,
@@ -38,6 +39,7 @@ class ServerApp {
     required this.syncService,
     required this.webSocketHandler,
     required this.workspaceRoutes,
+    required this.authRoutes,
   });
 
   factory ServerApp.create([
@@ -64,6 +66,11 @@ class ServerApp {
       rbacGuard: rbac,
       syncService: sync,
     );
+    final aRoutes = AuthRoutes(
+      firebaseVerifier: firebase,
+      jwtService: jwt,
+      dbService: db,
+    );
 
     return ServerApp(
       config: cfg,
@@ -74,6 +81,7 @@ class ServerApp {
       syncService: sync,
       webSocketHandler: wsHandler,
       workspaceRoutes: wsRoutes,
+      authRoutes: aRoutes,
     );
   }
 
@@ -81,11 +89,6 @@ class ServerApp {
     final appRouter = Router();
 
     final healthRoutes = HealthRoutes(dbService);
-    final authRoutes = AuthRoutes(
-      firebaseVerifier: firebaseVerifier,
-      jwtService: jwtService,
-      dbService: dbService,
-    );
     final entityRoutes = EntityRoutes(
       dbService: dbService,
       rbacGuard: rbacGuard,
@@ -117,6 +120,7 @@ class ServerApp {
               '/health',
               '/api/v1/auth/login',
               '/api/v1/auth/refresh',
+              '/api/v1/auth/logout',
               '/api/v1/version',
               '/api/v1/sync/ws',
               '/docs',

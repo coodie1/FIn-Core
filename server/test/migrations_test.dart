@@ -2,11 +2,11 @@ import 'package:server/db/migration_runner.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Database Migrations (001 - 008)', () {
+  group('Database Migrations (001 - 009)', () {
     final runner = MigrationRunner();
 
-    test('all 8 bundled migration files exist on disk', () {
-      expect(MigrationRunner.bundledMigrations.length, equals(8));
+    test('all 9 bundled migration files exist on disk', () {
+      expect(MigrationRunner.bundledMigrations.length, equals(9));
 
       for (final migration in MigrationRunner.bundledMigrations) {
         final path = migration['path']!;
@@ -223,6 +223,13 @@ void main() {
       );
       expect(constraintBlock, contains('DO \$\$ BEGIN'));
       expect(constraintBlock, endsWith('END \$\$'));
+
+      final sql9 = runner.readMigrationSql(
+        'lib/db/migrations/009_refresh_tokens_and_sessions.sql',
+      );
+      final stmts9 = MigrationRunner.splitSqlStatements(sql9);
+      expect(stmts9.length, equals(9));
+      expect(stmts9.first, contains('CREATE TABLE IF NOT EXISTS refresh_tokens'));
     });
 
     test('Migration 008 defines invitation role governance and revocation', () {
@@ -236,13 +243,24 @@ void main() {
       expect(sql, contains('workspace_memberships_write_rls'));
     });
 
+    test('Migration 009 defines refresh tokens, session tracking, and RLS', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/009_refresh_tokens_and_sessions.sql',
+      );
+      expect(sql, contains('CREATE TABLE IF NOT EXISTS refresh_tokens'));
+      expect(sql, contains('idx_refresh_tokens_token_hash'));
+      expect(sql, contains('idx_refresh_tokens_family_id'));
+      expect(sql, contains('ENABLE ROW LEVEL SECURITY'));
+      expect(sql, contains('refresh_tokens_user_policy'));
+    });
+
     test('Migration runner identifies pending migrations when already at version 4', () {
       final alreadyApplied = [1, 2, 3, 4];
       final pending = MigrationRunner.bundledMigrations
           .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
           .map((m) => int.parse(m['version']!))
           .toList();
-      expect(pending, equals([5, 6, 7, 8]));
+      expect(pending, equals([5, 6, 7, 8, 9]));
     });
 
     test(
@@ -253,7 +271,7 @@ void main() {
             .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
             .map((m) => int.parse(m['version']!))
             .toList();
-        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8]));
+        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9]));
       },
     );
 

@@ -84,6 +84,11 @@ class MigrationRunner {
       'name': '008_invitation_governance.sql',
       'path': 'lib/db/migrations/008_invitation_governance.sql',
     },
+    {
+      'version': '009',
+      'name': '009_refresh_tokens_and_sessions.sql',
+      'path': 'lib/db/migrations/009_refresh_tokens_and_sessions.sql',
+    },
   ];
 
   /// Initialize migration tracking table

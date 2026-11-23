@@ -1902,5 +1902,221 @@ void main() {
         expect(body['error']['message'], contains('revoked'));
       });
     });
+
+    group('SEC-P2-04: Refresh Token Lifecycle & PostgreSQL RLS Integration Suite', () {
+      test('live PostgreSQL refresh token creation, rotation, and usage tracking', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        // 1. Generate token pair and record initial refresh token in PostgreSQL
+        final initialPair = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'user1@udharbook.app',
+            workspaces: {ws1: 'owner'},
+            deviceId: 'pg-device-1',
+          ),
+        );
+        final initialRefreshToken = initialPair.refreshToken;
+        await app.authRoutes.recordRefreshToken(
+          userId: user1,
+          refreshToken: initialRefreshToken,
+          deviceId: 'pg-device-1',
+        );
+
+        // Verify row exists in PostgreSQL
+        await adminDbService.pool!.withConnection((conn) async {
+          final rows = await conn.execute(
+            "SELECT id, family_id, is_used, is_revoked, device_id FROM refresh_tokens WHERE user_id = '$user1' AND device_id = 'pg-device-1' ORDER BY created_at DESC",
+          );
+          expect(rows.isNotEmpty, isTrue);
+          expect(rows.first[2], isFalse); // is_used == false
+          expect(rows.first[3], isFalse); // is_revoked == false
+          expect(rows.first[4], equals('pg-device-1'));
+        });
+
+        // 2. Rotate token via refresh
+        final refreshReq = Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/auth/refresh'),
+          body: jsonEncode({
+            'refresh_token': initialRefreshToken,
+            'device_id': 'pg-device-1',
+          }),
+          headers: {'content-type': 'application/json'},
+        );
+        final refreshRes = await app.handler(refreshReq);
+        expect(refreshRes.statusCode, equals(200));
+        final refreshBody = jsonDecode(await refreshRes.readAsString()) as Map<String, dynamic>;
+        final rotatedRefreshToken = refreshBody['refresh_token'] as String;
+        expect(rotatedRefreshToken, isNot(equals(initialRefreshToken)));
+
+        // Verify old row is marked is_used = true and new row is created
+        await adminDbService.pool!.withConnection((conn) async {
+          final rows = await conn.execute(
+            "SELECT id, is_used, is_revoked FROM refresh_tokens WHERE user_id = '$user1' AND device_id = 'pg-device-1' ORDER BY created_at ASC",
+          );
+          expect(rows.length, greaterThanOrEqualTo(2));
+          final usedRows = rows.where((r) => r[1] == true).toList();
+          final activeRows = rows.where((r) => r[1] == false && r[2] == false).toList();
+          expect(usedRows.isNotEmpty, isTrue);
+          expect(activeRows.isNotEmpty, isTrue);
+        });
+      });
+
+      test('live PostgreSQL replay detection triggers complete family revocation in database', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        // Generate and record token1
+        final initialPair = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'user1@udharbook.app',
+            workspaces: {ws1: 'owner'},
+            deviceId: 'replay-device',
+          ),
+        );
+        final token1 = initialPair.refreshToken;
+        await app.authRoutes.recordRefreshToken(
+          userId: user1,
+          refreshToken: token1,
+          deviceId: 'replay-device',
+        );
+
+        // Legitimate rotation 1 -> 2
+        final refresh1Res = await app.handler(Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/auth/refresh'),
+          body: jsonEncode({
+            'refresh_token': token1,
+            'device_id': 'replay-device',
+          }),
+          headers: {'content-type': 'application/json'},
+        ));
+        expect(refresh1Res.statusCode, equals(200));
+        final token2 = (jsonDecode(await refresh1Res.readAsString()) as Map<String, dynamic>)['refresh_token'] as String;
+
+        // Attacker replays token1
+        final replayRes = await app.handler(Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/auth/refresh'),
+          body: jsonEncode({
+            'refresh_token': token1,
+            'device_id': 'replay-device',
+          }),
+          headers: {'content-type': 'application/json'},
+        ));
+        expect(replayRes.statusCode, equals(401));
+
+        // Verify in PostgreSQL that all tokens in that family are now is_revoked = true with revoked_at set
+        await adminDbService.pool!.withConnection((conn) async {
+          final claims = app.jwtService.verifyRefreshTokenDetails(token1);
+          final rows = await conn.execute(
+            "SELECT id, is_revoked, revoked_at FROM refresh_tokens WHERE family_id = '${claims.familyId}'",
+          );
+          expect(rows.isNotEmpty, isTrue);
+          for (final row in rows) {
+            expect(row[1], isTrue, reason: 'Every token in the replayed family must be revoked');
+            expect(row[2], isNotNull, reason: 'revoked_at timestamp must be populated');
+          }
+        });
+
+        // Legitimate token2 is now also rejected due to family revocation
+        final refresh2Res = await app.handler(Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/auth/refresh'),
+          body: jsonEncode({
+            'refresh_token': token2,
+            'device_id': 'replay-device',
+          }),
+          headers: {'content-type': 'application/json'},
+        ));
+        expect(refresh2Res.statusCode, equals(401));
+      });
+
+      test('enforces PostgreSQL RLS tenant isolation on refresh_tokens table', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        // Generate and record tokens for user1 and user2
+        final pair1 = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user1,
+            email: 'user1@udharbook.app',
+            workspaces: {ws1: 'owner'},
+            deviceId: 'u1-dev',
+          ),
+        );
+        final pair2 = app.jwtService.generateTokenPair(
+          JwtUserClaims(
+            userId: user2,
+            email: 'user2@udharbook.app',
+            workspaces: {ws2: 'owner'},
+            deviceId: 'u2-dev',
+          ),
+        );
+        await app.authRoutes.recordRefreshToken(
+          userId: user1,
+          refreshToken: pair1.refreshToken,
+          deviceId: 'u1-dev',
+        );
+        await app.authRoutes.recordRefreshToken(
+          userId: user2,
+          refreshToken: pair2.refreshToken,
+          deviceId: 'u2-dev',
+        );
+
+        // Test RLS query directly using appDbService withUserContext
+        await appDbService.withUserContext(user1, (conn) async {
+          final rows = await conn.execute('SELECT user_id FROM refresh_tokens');
+          expect(rows.isNotEmpty, isTrue);
+          for (final row in rows) {
+            expect(row[0].toString(), equals(user1));
+          }
+        });
+
+        await appDbService.withUserContext(user2, (conn) async {
+          final rows = await conn.execute('SELECT user_id FROM refresh_tokens');
+          expect(rows.isNotEmpty, isTrue);
+          for (final row in rows) {
+            expect(row[0].toString(), equals(user2));
+          }
+        });
+
+        // Verify API session listing is strictly isolated
+        final sessionsU1Res = await app.handler(Request(
+          'GET',
+          Uri.parse('http://localhost/api/v1/auth/sessions'),
+          headers: {'authorization': 'Bearer $tokenUser1'},
+        ));
+        expect(sessionsU1Res.statusCode, equals(200));
+        final u1Sessions = (jsonDecode(await sessionsU1Res.readAsString()) as Map<String, dynamic>)['sessions'] as List;
+        expect(u1Sessions.isNotEmpty, isTrue);
+        final u1SessionId = u1Sessions.first['id'] as String;
+
+        // User2 attempts to delete User1's session -> must return 404
+        final deleteRes = await app.handler(Request(
+          'DELETE',
+          Uri.parse('http://localhost/api/v1/auth/sessions/$u1SessionId'),
+          headers: {'authorization': 'Bearer $tokenUser2'},
+        ));
+        expect(deleteRes.statusCode, equals(404));
+
+        // User1 can delete their own session -> returns 200
+        final deleteOwnRes = await app.handler(Request(
+          'DELETE',
+          Uri.parse('http://localhost/api/v1/auth/sessions/$u1SessionId'),
+          headers: {'authorization': 'Bearer $tokenUser1'},
+        ));
+        expect(deleteOwnRes.statusCode, equals(200));
+      });
+    });
   });
 }

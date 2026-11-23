@@ -724,4 +724,141 @@ void main() {
       expect(member.role, equals('admin'));
     });
   });
+
+  group('SEC-P2-04: Client AuthSessionService Server Logout and Refresh Rotation Suite', () {
+    test('logout on authenticated session calls /api/v1/auth/logout with tokens', () async {
+      String? recordedPath;
+      String? recordedAuthHeader;
+      Map<String, dynamic>? recordedBody;
+
+      final mockClient = MockClient((request) async {
+        recordedPath = request.url.path;
+        recordedAuthHeader = request.headers['authorization'];
+        recordedBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(jsonEncode({'status': 'ok'}), 200,
+            headers: {'content-type': 'application/json'});
+      });
+
+      // Log in with loginWithIdToken using a mock HTTP client
+      final loginClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'access_token': 'real-access-token',
+            'refresh_token': 'real-refresh-token',
+            'user': {
+              'id': 'user-123',
+              'display_name': 'Real User',
+              'email': 'real@udharbook.app',
+              'workspaces': {'ws-1': 'owner'},
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final auth = AuthSessionService();
+      final loginSuccess = await auth.loginWithIdToken('fb-token', client: loginClient);
+      expect(loginSuccess, isTrue);
+      expect(auth.isAuthenticated, isTrue);
+      expect(auth.accessToken, equals('real-access-token'));
+      expect(auth.refreshToken, equals('real-refresh-token'));
+      expect(auth.isMockSession, isFalse);
+
+      // Execute logout
+      await auth.logout(allDevices: true, client: mockClient);
+
+      expect(recordedPath, equals('/api/v1/auth/logout'));
+      expect(recordedAuthHeader, equals('Bearer real-access-token'));
+      expect(recordedBody?['refreshToken'], equals('real-refresh-token'));
+      expect(recordedBody?['allDevices'], isTrue);
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.currentUser, isNull);
+      expect(auth.accessToken, isNull);
+      expect(auth.refreshToken, isNull);
+    });
+
+    test('refreshSession successfully updates token pair on 200 response', () async {
+      final auth = AuthSessionService();
+      final loginClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'access_token': 'initial-access-token',
+            'refresh_token': 'initial-refresh-token',
+            'user': {
+              'id': 'user-123',
+              'display_name': 'Real User',
+              'email': 'real@udharbook.app',
+              'workspaces': {},
+            },
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      await auth.loginWithIdToken('fb-token', client: loginClient);
+
+      String? recordedPath;
+      Map<String, dynamic>? recordedBody;
+      final refreshClient = MockClient((request) async {
+        recordedPath = request.url.path;
+        recordedBody = jsonDecode(request.body) as Map<String, dynamic>;
+        return http.Response(
+          jsonEncode({
+            'access_token': 'rotated-access-token',
+            'refresh_token': 'rotated-refresh-token',
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      bool notified = false;
+      auth.addListener(() => notified = true);
+
+      final result = await auth.refreshSession(deviceId: 'dev-client-1', client: refreshClient);
+
+      expect(result, isTrue);
+      expect(recordedPath, equals('/api/v1/auth/refresh'));
+      expect(recordedBody?['refreshToken'], equals('initial-refresh-token'));
+      expect(recordedBody?['deviceId'], equals('dev-client-1'));
+      expect(auth.accessToken, equals('rotated-access-token'));
+      expect(auth.refreshToken, equals('rotated-refresh-token'));
+      expect(notified, isTrue);
+    });
+
+    test('refreshSession handles rejected or network failure gracefully', () async {
+      final auth = AuthSessionService();
+      // No refresh token: returns false immediately
+      expect(await auth.refreshSession(), isFalse);
+
+      final loginClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'access_token': 'tok-1',
+            'refresh_token': 'ref-1',
+            'user': {'id': 'u1', 'display_name': 'U1', 'email': 'u1@app.com'},
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      await auth.loginWithIdToken('fb-token', client: loginClient);
+
+      // Rejection (401)
+      final rejectClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({'error': {'message': 'Token revoked'}}),
+          401,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final rejectResult = await auth.refreshSession(client: rejectClient);
+      expect(rejectResult, isFalse);
+      // Existing tokens preserved
+      expect(auth.accessToken, equals('tok-1'));
+      expect(auth.refreshToken, equals('ref-1'));
+    });
+  });
 }

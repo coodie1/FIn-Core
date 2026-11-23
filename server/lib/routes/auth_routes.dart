@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
@@ -10,16 +11,101 @@ import '../auth/jwt_service.dart';
 import '../db/db_service.dart';
 import '../models/api_error.dart';
 
+class _AuthException implements Exception {
+  final int statusCode;
+  final String message;
+
+  _AuthException(this.statusCode, this.message);
+}
+
+class _RefreshResult {
+  final TokenPair? tokenPair;
+  final int? statusCode;
+  final String? errorMessage;
+
+  _RefreshResult.success(this.tokenPair)
+      : statusCode = null,
+        errorMessage = null;
+
+  _RefreshResult.error(this.statusCode, this.errorMessage)
+      : tokenPair = null;
+}
+
 class AuthRoutes {
   final FirebaseVerifier firebaseVerifier;
   final JwtService jwtService;
   final DbService dbService;
+
+  // In-memory session / refresh token store (tokenHash -> SessionRecord)
+  final Map<String, Map<String, dynamic>> _inMemoryRefreshTokens = {};
+
+  // Inspection getter for test suites
+  Map<String, Map<String, dynamic>> get inMemoryRefreshTokens =>
+      Map.unmodifiable(_inMemoryRefreshTokens);
 
   AuthRoutes({
     required this.firebaseVerifier,
     required this.jwtService,
     required this.dbService,
   });
+
+  static String hashRefreshToken(String token) {
+    return sha256.convert(utf8.encode(token)).toString();
+  }
+
+  Future<void> recordRefreshToken({
+    required String userId,
+    required String refreshToken,
+    String? deviceId,
+    DateTime? expiresAt,
+  }) async {
+    final claims = jwtService.verifyRefreshTokenDetails(refreshToken);
+    final tokenHash = hashRefreshToken(refreshToken);
+    await _recordRefreshToken(
+      jti: claims.jti,
+      userId: userId,
+      tokenHash: tokenHash,
+      familyId: claims.familyId,
+      deviceId: deviceId ?? claims.deviceId,
+      expiresAt: expiresAt ?? DateTime.now().add(const Duration(days: 30)),
+    );
+  }
+
+  Future<void> _recordRefreshToken({
+    required String jti,
+    required String userId,
+    required String tokenHash,
+    required String familyId,
+    String? deviceId,
+    required DateTime expiresAt,
+  }) async {
+    final record = {
+      'id': jti,
+      'user_id': userId,
+      'token_hash': tokenHash,
+      'family_id': familyId,
+      'device_id': deviceId,
+      'is_used': false,
+      'is_revoked': false,
+      'revoked_at': null,
+      'expires_at': expiresAt,
+      'created_at': DateTime.now(),
+      'updated_at': DateTime.now(),
+    };
+    _inMemoryRefreshTokens[tokenHash] = record;
+
+    if (dbService.isAvailable && dbService.pool != null) {
+      await dbService.withUserContext(userId, (session) async {
+        await session.execute(
+          '''
+          INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, device_id, expires_at)
+          VALUES (\$1, \$2, \$3, \$4, \$5, \$6)
+          ''',
+          parameters: [jti, userId, tokenHash, familyId, deviceId, expiresAt],
+        );
+      });
+    }
+  }
 
   Router get router {
     final router = Router();
@@ -140,7 +226,7 @@ class AuthRoutes {
           userWorkspaces['default-workspace'] = 'owner';
         }
 
-        // 3. Issue JWT Token Pair
+        // 3. Issue JWT Token Pair with Session & Token Tracking
         final claims = JwtUserClaims(
           userId: userId,
           email: firebaseUser.email,
@@ -148,7 +234,26 @@ class AuthRoutes {
           deviceId: deviceId,
         );
 
-        final tokenPair = jwtService.generateTokenPair(claims);
+        final jti = const Uuid().v4();
+        final familyId = const Uuid().v4();
+        final tokenPair = jwtService.generateTokenPair(
+          claims,
+          jti: jti,
+          familyId: familyId,
+        );
+        final tokenHash = hashRefreshToken(tokenPair.refreshToken);
+        final expiresAt = DateTime.now().add(
+          const Duration(seconds: JwtService.refreshTokenDurationSeconds),
+        );
+
+        await _recordRefreshToken(
+          jti: jti,
+          userId: userId,
+          tokenHash: tokenHash,
+          familyId: familyId,
+          deviceId: deviceId,
+          expiresAt: expiresAt,
+        );
 
         final responsePayload = {
           ...tokenPair.toJson(),
@@ -213,9 +318,9 @@ class AuthRoutes {
         return ApiError.badRequest('Missing required field: refreshToken');
       }
 
-      final String userId;
+      final RefreshTokenClaims refreshClaims;
       try {
-        userId = jwtService.verifyRefreshToken(
+        refreshClaims = jwtService.verifyRefreshTokenDetails(
           refreshToken,
           expectedDeviceId: deviceId,
         );
@@ -228,54 +333,562 @@ class AuthRoutes {
         return ApiError.unauthorized('Invalid or expired refresh token.');
       }
 
-      try {
-        Map<String, String> userWorkspaces = {};
-        String? email;
+      final tokenHash = hashRefreshToken(refreshToken);
 
-        if (dbService.isAvailable && dbService.pool != null) {
-          final userResult = await dbService.pool!.execute(
-            'SELECT email FROM users WHERE id = \$1',
-            parameters: [userId],
+      if (dbService.isAvailable && dbService.pool != null) {
+        try {
+          final refreshResult = await dbService.withUserContext<_RefreshResult>(
+            refreshClaims.userId,
+            (session) async {
+              final existing = await session.execute(
+                '''
+                SELECT id, user_id, family_id, device_id, is_used, is_revoked, expires_at
+                FROM refresh_tokens
+                WHERE token_hash = \$1
+                FOR UPDATE
+                ''',
+                parameters: [tokenHash],
+              );
+
+              if (existing.isEmpty) {
+                return _RefreshResult.error(401, 'Invalid or expired refresh token.');
+              }
+
+              final row = existing.first;
+              final tokenId = row[0].toString();
+              final userId = row[1].toString();
+              final familyId = row[2].toString();
+              final storedDeviceId = row[3] as String?;
+              final isUsed = row[4] as bool;
+              final isRevoked = row[5] as bool;
+              final expiresAt = row[6] as DateTime;
+
+              if (isRevoked) {
+                return _RefreshResult.error(401, 'Invalid or expired refresh token.');
+              }
+
+              if (DateTime.now().isAfter(expiresAt)) {
+                return _RefreshResult.error(401, 'Invalid or expired refresh token.');
+              }
+
+              if (isUsed) {
+                // REPLAY DETECTED! Invalidate the entire token family/session
+                await session.execute(
+                  '''
+                  UPDATE refresh_tokens
+                  SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
+                  WHERE family_id = \$1
+                  ''',
+                  parameters: [familyId],
+                );
+                // Also mirror in-memory
+                for (final item in _inMemoryRefreshTokens.values) {
+                  if (item['family_id'] == familyId) {
+                    item['is_revoked'] = true;
+                    item['revoked_at'] = DateTime.now();
+                  }
+                }
+                return _RefreshResult.error(401, 'Invalid or expired refresh token.');
+              }
+
+              if (deviceId != null &&
+                  storedDeviceId != null &&
+                  deviceId != storedDeviceId) {
+                return _RefreshResult.error(401, 'Invalid or expired refresh token.');
+              }
+
+              // Mark current token as used
+              await session.execute(
+                '''
+                UPDATE refresh_tokens
+                SET is_used = TRUE, updated_at = now()
+                WHERE id = \$1
+                ''',
+                parameters: [tokenId],
+              );
+
+              // Query user email & active memberships
+              final userResult = await session.execute(
+                'SELECT email FROM users WHERE id = \$1',
+                parameters: [userId],
+              );
+              String? email;
+              if (userResult.isNotEmpty) {
+                email = userResult.first[0]?.toString();
+              }
+
+              final memberships = await session.execute(
+                '''
+                SELECT workspace_id, role FROM workspace_memberships
+                WHERE user_id = \$1 AND is_active = TRUE
+                ''',
+                parameters: [userId],
+              );
+
+              final userWorkspaces = <String, String>{};
+              for (final row in memberships) {
+                userWorkspaces[row[0].toString()] = row[1].toString();
+              }
+
+              final claims = JwtUserClaims(
+                userId: userId,
+                email: email,
+                workspaces: userWorkspaces,
+                deviceId: deviceId ?? storedDeviceId,
+              );
+
+              final newJti = const Uuid().v4();
+              final newTokenPair = jwtService.generateTokenPair(
+                claims,
+                jti: newJti,
+                familyId: familyId,
+              );
+              final newTokenHash = hashRefreshToken(newTokenPair.refreshToken);
+              final newExpiresAt = DateTime.now().add(
+                const Duration(seconds: JwtService.refreshTokenDurationSeconds),
+              );
+
+              await session.execute(
+                '''
+                INSERT INTO refresh_tokens (id, user_id, token_hash, family_id, device_id, expires_at)
+                VALUES (\$1, \$2, \$3, \$4, \$5, \$6)
+                ''',
+                parameters: [
+                  newJti,
+                  userId,
+                  newTokenHash,
+                  familyId,
+                  claims.deviceId,
+                  newExpiresAt,
+                ],
+              );
+
+              // Mirror in-memory
+              if (_inMemoryRefreshTokens.containsKey(tokenHash)) {
+                _inMemoryRefreshTokens[tokenHash]!['is_used'] = true;
+                _inMemoryRefreshTokens[tokenHash]!['updated_at'] = DateTime.now();
+              }
+              _inMemoryRefreshTokens[newTokenHash] = {
+                'id': newJti,
+                'user_id': userId,
+                'token_hash': newTokenHash,
+                'family_id': familyId,
+                'device_id': claims.deviceId,
+                'is_used': false,
+                'is_revoked': false,
+                'revoked_at': null,
+                'expires_at': newExpiresAt,
+                'created_at': DateTime.now(),
+                'updated_at': DateTime.now(),
+              };
+
+              return _RefreshResult.success(newTokenPair);
+            },
           );
-          if (userResult.isNotEmpty) {
-            email = userResult.first[0]?.toString();
+
+          if (refreshResult.statusCode != null) {
+            return ApiError.unauthorized(
+              refreshResult.errorMessage ?? 'Invalid or expired refresh token.',
+            );
           }
 
-          final memberships = await dbService.pool!.execute(
-            '''
-            SELECT workspace_id, role FROM workspace_memberships
-            WHERE user_id = \$1 AND is_active = TRUE
-            ''',
-            parameters: [userId],
+          return Response.ok(
+            jsonEncode(refreshResult.tokenPair!.toJson()),
+            headers: {'content-type': 'application/json'},
           );
-
-          for (final row in memberships) {
-            userWorkspaces[row[0].toString()] = row[1].toString();
-          }
-        } else {
-          userWorkspaces['default-workspace'] = 'owner';
+        } on _AuthException catch (e) {
+          return ApiError.unauthorized(e.message);
+        } catch (e, st) {
+          stderr.writeln(
+            '[AuthRoutes] Unexpected database or server error during token refresh: $e\n$st',
+          );
+          return ApiError.internal(
+            'An unexpected error occurred while refreshing session.',
+          );
+        }
+      } else {
+        // In-memory fallback
+        final record = _inMemoryRefreshTokens[tokenHash];
+        if (record == null) {
+          return ApiError.unauthorized('Invalid or expired refresh token.');
         }
 
+        if (record['is_revoked'] == true) {
+          return ApiError.unauthorized('Invalid or expired refresh token.');
+        }
+
+        final expiresAt = record['expires_at'] as DateTime;
+        if (DateTime.now().isAfter(expiresAt)) {
+          return ApiError.unauthorized('Invalid or expired refresh token.');
+        }
+
+        final familyId = record['family_id'] as String;
+        if (record['is_used'] == true) {
+          // Replay detected! Invalidate the entire family
+          for (final item in _inMemoryRefreshTokens.values) {
+            if (item['family_id'] == familyId) {
+              item['is_revoked'] = true;
+              item['revoked_at'] = DateTime.now();
+            }
+          }
+          return ApiError.unauthorized('Invalid or expired refresh token.');
+        }
+
+        final storedDeviceId = record['device_id'] as String?;
+        if (deviceId != null &&
+            storedDeviceId != null &&
+            deviceId != storedDeviceId) {
+          return ApiError.unauthorized('Invalid or expired refresh token.');
+        }
+
+        record['is_used'] = true;
+        record['updated_at'] = DateTime.now();
+
         final claims = JwtUserClaims(
-          userId: userId,
-          email: email,
-          workspaces: userWorkspaces,
-          deviceId: deviceId,
+          userId: refreshClaims.userId,
+          workspaces: {'default-workspace': 'owner'},
+          deviceId: deviceId ?? storedDeviceId,
         );
 
-        final tokenPair = jwtService.generateTokenPair(claims);
+        final newJti = const Uuid().v4();
+        final newTokenPair = jwtService.generateTokenPair(
+          claims,
+          jti: newJti,
+          familyId: familyId,
+        );
+        final newTokenHash = hashRefreshToken(newTokenPair.refreshToken);
+        final newExpiresAt = DateTime.now().add(
+          const Duration(seconds: JwtService.refreshTokenDurationSeconds),
+        );
+
+        _inMemoryRefreshTokens[newTokenHash] = {
+          'id': newJti,
+          'user_id': refreshClaims.userId,
+          'token_hash': newTokenHash,
+          'family_id': familyId,
+          'device_id': claims.deviceId,
+          'is_used': false,
+          'is_revoked': false,
+          'revoked_at': null,
+          'expires_at': newExpiresAt,
+          'created_at': DateTime.now(),
+          'updated_at': DateTime.now(),
+        };
 
         return Response.ok(
-          jsonEncode(tokenPair.toJson()),
+          jsonEncode(newTokenPair.toJson()),
+          headers: {'content-type': 'application/json'},
+        );
+      }
+    });
+
+    // POST /api/v1/auth/logout
+    router.post('/api/v1/auth/logout', (Request request) async {
+      String? refreshToken;
+      bool allDevices = false;
+
+      // 1. Try reading body if available
+      try {
+        final bodyStr = await request.readAsString();
+        if (bodyStr.trim().isNotEmpty) {
+          final dynamic body = jsonDecode(bodyStr);
+          if (body is Map<String, dynamic>) {
+            refreshToken = body['refreshToken'] as String? ??
+                body['refresh_token'] as String?;
+            allDevices = (body['allDevices'] as bool?) ??
+                (body['all_devices'] as bool?) ??
+                false;
+          }
+        }
+      } catch (_) {
+        // Empty or non-JSON body is acceptable if Authorization header is supplied
+      }
+
+      final auth = request.context['auth'] as JwtUserClaims?;
+      String? userId = auth?.userId;
+      String? familyId;
+      String? tokenHash;
+
+      if (refreshToken != null && refreshToken.trim().isNotEmpty) {
+        try {
+          final claims = jwtService.verifyRefreshTokenDetails(refreshToken);
+          userId ??= claims.userId;
+          familyId = claims.familyId;
+          tokenHash = hashRefreshToken(refreshToken);
+        } catch (_) {
+          // If token format is invalid or expired, still attempt logout if auth claims are present
+        }
+      }
+
+      if (userId == null) {
+        return ApiError.badRequest(
+          'Missing refreshToken or valid Authorization credentials.',
+        );
+      }
+
+      try {
+        if (dbService.isAvailable && dbService.pool != null) {
+          await dbService.withUserContext(userId, (session) async {
+            if (allDevices) {
+              await session.execute(
+                '''
+                UPDATE refresh_tokens
+                SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
+                WHERE user_id = \$1
+                ''',
+                parameters: [userId],
+              );
+            } else if (familyId != null) {
+              await session.execute(
+                '''
+                UPDATE refresh_tokens
+                SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
+                WHERE family_id = \$1
+                ''',
+                parameters: [familyId],
+              );
+            } else if (tokenHash != null) {
+              await session.execute(
+                '''
+                UPDATE refresh_tokens
+                SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
+                WHERE token_hash = \$1
+                ''',
+                parameters: [tokenHash],
+              );
+            } else if (auth?.deviceId != null) {
+              await session.execute(
+                '''
+                UPDATE refresh_tokens
+                SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
+                WHERE user_id = \$1 AND device_id = \$2
+                ''',
+                parameters: [userId, auth!.deviceId],
+              );
+            } else {
+              await session.execute(
+                '''
+                UPDATE refresh_tokens
+                SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
+                WHERE user_id = \$1
+                ''',
+                parameters: [userId],
+              );
+            }
+          });
+        }
+
+        // Mirror in-memory
+        for (final item in _inMemoryRefreshTokens.values) {
+          if (item['user_id'] == userId) {
+            if (allDevices) {
+              item['is_revoked'] = true;
+              item['revoked_at'] = DateTime.now();
+            } else if (familyId != null && item['family_id'] == familyId) {
+              item['is_revoked'] = true;
+              item['revoked_at'] = DateTime.now();
+            } else if (tokenHash != null && item['token_hash'] == tokenHash) {
+              item['is_revoked'] = true;
+              item['revoked_at'] = DateTime.now();
+            } else if (auth?.deviceId != null &&
+                item['device_id'] == auth!.deviceId) {
+              item['is_revoked'] = true;
+              item['revoked_at'] = DateTime.now();
+            }
+          }
+        }
+
+        return Response.ok(
+          jsonEncode({
+            'status': 'logged_out',
+            'all_devices': allDevices,
+          }),
+          headers: {'content-type': 'application/json'},
+        );
+      } catch (e, st) {
+        stderr.writeln('[AuthRoutes] Unexpected error during logout: $e\n$st');
+        return ApiError.internal('An unexpected error occurred during logout.');
+      }
+    });
+
+    // GET /api/v1/auth/sessions
+    router.get('/api/v1/auth/sessions', (Request request) async {
+      final auth = request.context['auth'] as JwtUserClaims?;
+      if (auth == null) {
+        return ApiError.unauthorized('Authentication required.');
+      }
+
+      try {
+        final List<Map<String, dynamic>> sessions = [];
+
+        if (dbService.isAvailable && dbService.pool != null) {
+          final rows = await dbService.withUserContext(
+            auth.userId,
+            (session) async {
+              return await session.execute(
+                '''
+                SELECT DISTINCT ON (family_id)
+                       id, family_id, device_id, expires_at, created_at, updated_at
+                FROM refresh_tokens
+                WHERE user_id = \$1 AND is_revoked = FALSE AND expires_at > now()
+                ORDER BY family_id, updated_at DESC
+                ''',
+                parameters: [auth.userId],
+              );
+            },
+          );
+
+          for (final row in rows) {
+            sessions.add({
+              'id': row[0].toString(),
+              'family_id': row[1].toString(),
+              'device_id': row[2] as String?,
+              'expires_at': (row[3] as DateTime).toIso8601String(),
+              'created_at': (row[4] as DateTime).toIso8601String(),
+              'updated_at': (row[5] as DateTime).toIso8601String(),
+              'is_current': auth.deviceId != null && row[2] == auth.deviceId,
+            });
+          }
+        } else {
+          final Map<String, Map<String, dynamic>> byFamily = {};
+          for (final item in _inMemoryRefreshTokens.values) {
+            if (item['user_id'] == auth.userId &&
+                item['is_revoked'] == false &&
+                (item['expires_at'] as DateTime).isAfter(DateTime.now())) {
+              final fam = item['family_id'] as String;
+              if (!byFamily.containsKey(fam) ||
+                  (item['updated_at'] as DateTime).isAfter(
+                    byFamily[fam]!['updated_at'] as DateTime,
+                  )) {
+                byFamily[fam] = item;
+              }
+            }
+          }
+          for (final item in byFamily.values) {
+            sessions.add({
+              'id': item['id'],
+              'family_id': item['family_id'],
+              'device_id': item['device_id'],
+              'expires_at': (item['expires_at'] as DateTime).toIso8601String(),
+              'created_at': (item['created_at'] as DateTime).toIso8601String(),
+              'updated_at': (item['updated_at'] as DateTime).toIso8601String(),
+              'is_current':
+                  auth.deviceId != null && item['device_id'] == auth.deviceId,
+            });
+          }
+        }
+
+        return Response.ok(
+          jsonEncode({'sessions': sessions}),
           headers: {'content-type': 'application/json'},
         );
       } catch (e, st) {
         stderr.writeln(
-          '[AuthRoutes] Unexpected database or server error during token refresh: $e\n$st',
+          '[AuthRoutes] Unexpected error fetching sessions: $e\n$st',
         );
-        return ApiError.internal(
-          'An unexpected error occurred while refreshing session.',
+        return ApiError.internal('Failed to fetch active sessions.');
+      }
+    });
+
+    // DELETE /api/v1/auth/sessions/<sessionId>
+    router.delete('/api/v1/auth/sessions/<sessionId>', (
+      Request request,
+      String sessionId,
+    ) async {
+      final auth = request.context['auth'] as JwtUserClaims?;
+      if (auth == null) {
+        return ApiError.unauthorized('Authentication required.');
+      }
+
+      try {
+        bool revoked = false;
+
+        if (dbService.isAvailable && dbService.pool != null) {
+          final res = await dbService.withUserContext(
+            auth.userId,
+            (session) async {
+              return await session.execute(
+                '''
+                UPDATE refresh_tokens
+                SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
+                WHERE (id::text = \$1 OR family_id::text = \$1)
+                  AND user_id = \$2
+                  AND is_revoked = FALSE
+                RETURNING id
+                ''',
+                parameters: [sessionId, auth.userId],
+              );
+            },
+          );
+          revoked = res.isNotEmpty;
+        } else {
+          for (final item in _inMemoryRefreshTokens.values) {
+            if ((item['id'] == sessionId || item['family_id'] == sessionId) &&
+                item['user_id'] == auth.userId &&
+                item['is_revoked'] == false) {
+              item['is_revoked'] = true;
+              item['revoked_at'] = DateTime.now();
+              revoked = true;
+            }
+          }
+        }
+
+        if (!revoked) {
+          return ApiError.notFound('Session not found.');
+        }
+
+        return Response.ok(
+          jsonEncode({
+            'status': 'revoked',
+            'session_id': sessionId,
+          }),
+          headers: {'content-type': 'application/json'},
         );
+      } catch (e, st) {
+        stderr.writeln(
+          '[AuthRoutes] Unexpected error revoking session: $e\n$st',
+        );
+        return ApiError.internal('Failed to revoke session.');
+      }
+    });
+
+    // POST /api/v1/auth/sessions/revoke-all
+    router.post('/api/v1/auth/sessions/revoke-all', (Request request) async {
+      final auth = request.context['auth'] as JwtUserClaims?;
+      if (auth == null) {
+        return ApiError.unauthorized('Authentication required.');
+      }
+
+      try {
+        if (dbService.isAvailable && dbService.pool != null) {
+          await dbService.withUserContext(auth.userId, (session) async {
+            await session.execute(
+              '''
+              UPDATE refresh_tokens
+              SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
+              WHERE user_id = \$1 AND is_revoked = FALSE
+              ''',
+              parameters: [auth.userId],
+            );
+          });
+        }
+
+        for (final item in _inMemoryRefreshTokens.values) {
+          if (item['user_id'] == auth.userId && item['is_revoked'] == false) {
+            item['is_revoked'] = true;
+            item['revoked_at'] = DateTime.now();
+          }
+        }
+
+        return Response.ok(
+          jsonEncode({'status': 'all_sessions_revoked'}),
+          headers: {'content-type': 'application/json'},
+        );
+      } catch (e, st) {
+        stderr.writeln(
+          '[AuthRoutes] Unexpected error revoking all sessions: $e\n$st',
+        );
+        return ApiError.internal('Failed to revoke sessions.');
       }
     });
 
