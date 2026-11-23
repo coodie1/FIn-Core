@@ -9,6 +9,7 @@ Middleware authMiddleware(
     '/health',
     '/api/v1/auth/login',
     '/api/v1/auth/refresh',
+    '/api/v1/auth/logout',
     '/api/v1/version',
   },
 }) {
@@ -25,6 +26,21 @@ Middleware authMiddleware(
       // Check if path is public
       if (publicPaths.contains(fullPath) ||
           publicPaths.any((p) => fullPath.startsWith(p))) {
+        // If an Authorization header is provided on a public path (such as /logout), optionally attach auth context
+        final authHeader =
+            request.headers['Authorization'] ?? request.headers['authorization'];
+        if (authHeader != null && authHeader.startsWith('Bearer ')) {
+          final token = authHeader.substring(7).trim();
+          try {
+            final claims = jwtService.verifyAccessToken(token);
+            final updatedRequest = request.change(
+              context: {'auth': claims, 'userId': claims.userId},
+            );
+            return await innerHandler(updatedRequest);
+          } catch (_) {
+            // Token invalid or expired on public path: continue without context
+          }
+        }
         return innerHandler(request);
       }
 

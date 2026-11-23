@@ -1,4 +1,5 @@
 import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
+import 'package:uuid/uuid.dart';
 
 import '../config/env_config.dart';
 
@@ -19,6 +20,20 @@ class TokenPair {
     'token_type': 'Bearer',
     'expires_in': expiresInSeconds,
   };
+}
+
+class RefreshTokenClaims {
+  final String userId;
+  final String jti;
+  final String familyId;
+  final String? deviceId;
+
+  RefreshTokenClaims({
+    required this.userId,
+    required this.jti,
+    required this.familyId,
+    this.deviceId,
+  });
 }
 
 class JwtUserClaims {
@@ -66,7 +81,11 @@ class JwtService {
   JwtService(this.config);
 
   /// Generate Access Token + Refresh Token
-  TokenPair generateTokenPair(JwtUserClaims claims) {
+  TokenPair generateTokenPair(
+    JwtUserClaims claims, {
+    String? jti,
+    String? familyId,
+  }) {
     // Access token (15 mins)
     final accessJwt = JWT(
       claims.toMap(),
@@ -79,10 +98,15 @@ class JwtService {
       expiresIn: const Duration(seconds: accessTokenDurationSeconds),
     );
 
+    final tokenJti = jti ?? const Uuid().v4();
+    final tokenFamily = familyId ?? const Uuid().v4();
+
     // Refresh token (30 days)
     final refreshJwt = JWT(
       {
         'sub': claims.userId,
+        'jti': tokenJti,
+        'family_id': tokenFamily,
         'type': 'refresh',
         if (claims.deviceId != null) 'device_id': claims.deviceId,
       },
@@ -123,8 +147,11 @@ class JwtService {
     }
   }
 
-  /// Verify and decode Refresh Token
-  String verifyRefreshToken(String token, {String? expectedDeviceId}) {
+  /// Verify and decode Refresh Token details (userId, jti, familyId, deviceId)
+  RefreshTokenClaims verifyRefreshTokenDetails(
+    String token, {
+    String? expectedDeviceId,
+  }) {
     try {
       final jwt = JWT.verify(
         token,
@@ -143,7 +170,22 @@ class JwtService {
         throw const FormatException('Device ID mismatch');
       }
 
-      return payload['sub'] as String;
+      final sub = payload['sub'] as String? ?? '';
+      if (sub.isEmpty) {
+        throw const FormatException('Missing sub in refresh token');
+      }
+
+      final jti = payload['jti'] as String? ??
+          const Uuid().v5(Namespace.url.value, token);
+      final familyId = payload['family_id'] as String? ?? jti;
+      final deviceId = payload['device_id'] as String?;
+
+      return RefreshTokenClaims(
+        userId: sub,
+        jti: jti,
+        familyId: familyId,
+        deviceId: deviceId,
+      );
     } on JWTExpiredException {
       throw const FormatException('Refresh token has expired');
     } on FormatException {
@@ -151,5 +193,13 @@ class JwtService {
     } catch (_) {
       throw const FormatException('Invalid refresh token');
     }
+  }
+
+  /// Verify and decode Refresh Token returning user ID (backwards compatible)
+  String verifyRefreshToken(String token, {String? expectedDeviceId}) {
+    return verifyRefreshTokenDetails(
+      token,
+      expectedDeviceId: expectedDeviceId,
+    ).userId;
   }
 }
