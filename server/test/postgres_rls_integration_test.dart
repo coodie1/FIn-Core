@@ -2185,7 +2185,9 @@ void main() {
           expect(row[4].toString(), equals('CREATE'));
           expect(row[5].toString(), equals(user1));
 
-          final snapshot = jsonDecode(row[6].toString()) as Map<String, dynamic>;
+          final snapshot = row[6] is Map
+              ? (row[6] as Map).cast<String, dynamic>()
+              : (jsonDecode(row[6].toString()) as Map<String, dynamic>);
           expect(snapshot['amount_paisa'], equals(750000));
           expect(snapshot['type'], equals('debtGiven'));
         });
@@ -2211,7 +2213,9 @@ void main() {
           final row = rows.first;
           expect(row[0].toString(), equals('DELETE'));
           expect(row[1].toString(), equals(user1));
-          final snapshot = jsonDecode(row[2].toString()) as Map<String, dynamic>;
+          final snapshot = row[2] is Map
+              ? (row[2] as Map).cast<String, dynamic>()
+              : (jsonDecode(row[2].toString()) as Map<String, dynamic>);
           expect(snapshot['is_deleted'], equals(true));
         });
       });
@@ -2222,23 +2226,26 @@ void main() {
           return;
         }
 
-        final auditEntryId = uuid.v4();
+        final entityId = uuid.v4();
+        int auditEntryId = 0;
 
-        // Insert a test audit record via admin connection
+        // Insert a test audit record via admin connection without explicit id (auto BIGSERIAL)
         await adminDbService.pool!.withConnection((conn) async {
-          await conn.execute(
+          final res = await conn.execute(
             '''
-            INSERT INTO audit_log (id, entity_type, entity_id, workspace_id, action, actor_id, snapshot, server_version)
-            VALUES ('$auditEntryId', 'transaction', '$auditEntryId', '$ws1', 'CREATE', '$user1', '{"amount": 100}', 1)
+            INSERT INTO audit_log (entity_type, entity_id, workspace_id, action, actor_id, snapshot, server_version)
+            VALUES ('transaction', '$entityId', '$ws1', 'CREATE', '$user1', '{"amount": 100}', 1)
+            RETURNING id
             ''',
           );
+          auditEntryId = res.first[0] as int;
         });
 
         // Attempting UPDATE on audit_log must throw an exception from trg_audit_log_immutable
         await adminDbService.pool!.withConnection((conn) async {
           expect(
             () => conn.execute(
-              "UPDATE audit_log SET action = 'UPDATE' WHERE id = '$auditEntryId'",
+              "UPDATE audit_log SET action = 'UPDATE' WHERE id = $auditEntryId",
             ),
             throwsA(isA<ServerException>().having(
               (e) => e.message,
@@ -2252,7 +2259,7 @@ void main() {
         await adminDbService.pool!.withConnection((conn) async {
           expect(
             () => conn.execute(
-              "DELETE FROM audit_log WHERE id = '$auditEntryId'",
+              "DELETE FROM audit_log WHERE id = $auditEntryId",
             ),
             throwsA(isA<ServerException>().having(
               (e) => e.message,
@@ -2292,31 +2299,34 @@ void main() {
           return;
         }
 
-        final sessionAuditId = uuid.v4();
+        final sessionEntityId = uuid.v4();
+        int sessionAuditId = 0;
 
         // Insert a user-level security audit entry for User1 (workspace_id is null)
         await appDbService.withUserContext(user1, (conn) async {
-          await conn.execute(
+          final res = await conn.execute(
             '''
-            INSERT INTO audit_log (id, entity_type, entity_id, workspace_id, action, actor_id, snapshot, server_version)
-            VALUES ('$sessionAuditId', 'session', '$sessionAuditId', NULL, 'REVOKE', '$user1', '{"scope": "all"}', 1)
+            INSERT INTO audit_log (entity_type, entity_id, workspace_id, action, actor_id, snapshot, server_version)
+            VALUES ('session', '$sessionEntityId', NULL, 'REVOKE', '$user1', '{"scope": "all"}', 1)
+            RETURNING id
             ''',
           );
+          sessionAuditId = res.first[0] as int;
         });
 
         // User1 can view their own security audit entry
         await appDbService.withUserContext(user1, (conn) async {
           final rows = await conn.execute(
-            "SELECT id FROM audit_log WHERE id = '$sessionAuditId'",
+            "SELECT id FROM audit_log WHERE id = $sessionAuditId",
           );
           expect(rows.isNotEmpty, isTrue);
-          expect(rows.first[0].toString(), equals(sessionAuditId));
+          expect(rows.first[0], equals(sessionAuditId));
         });
 
         // User2 cannot view User1's security audit entry
         await appDbService.withUserContext(user2, (conn) async {
           final rows = await conn.execute(
-            "SELECT id FROM audit_log WHERE id = '$sessionAuditId'",
+            "SELECT id FROM audit_log WHERE id = $sessionAuditId",
           );
           expect(rows.isEmpty, isTrue, reason: 'User2 must not view User1 session security audit entry');
         });
