@@ -23,6 +23,7 @@ class SharedFinanceDashboardView extends StatefulWidget {
     required this.workspaces,
     required this.sharedExpenses,
     required this.recurringBills,
+    this.settlements = const [],
     this.budgets = const [],
     required this.activeWorkspaceName,
     required this.wide,
@@ -34,10 +35,156 @@ class SharedFinanceDashboardView extends StatefulWidget {
   final List<Workspace> workspaces;
   final List<SharedExpense> sharedExpenses;
   final List<RecurringBill> recurringBills;
+  final List<Settlement> settlements;
   final List<CategoryBudget> budgets;
   final String activeWorkspaceName;
   final bool wide;
   final VoidCallback onDataChanged;
+
+  /// Scopes settlements to the active workspace by matching against workspace
+  /// transactions via [relatedTransactionId] or counterparty/amount fallback.
+  ///
+  /// Prevents settlements in Workspace A from leaking into Workspace B.
+  /// Rejects orphaned settlements when viewing a specific workspace.
+  /// Falls back to deriving settlements from recorded settlement transactions.
+  static List<Settlement> scopeSettlementsToWorkspace({
+    required String activeWorkspaceName,
+    required String? activeWorkspaceId,
+    required List<LedgerTransaction> transactions,
+    required List<Settlement> settlements,
+  }) {
+    final isAllWorkspaces = activeWorkspaceName == 'All workspaces';
+
+    // Transactions belonging to the active workspace
+    final wsTransactions = isAllWorkspaces
+        ? transactions
+        : transactions
+            .where((t) =>
+                activeWorkspaceId == null || t.workspaceId == activeWorkspaceId)
+            .toList();
+
+    // Transactions known to belong to a DIFFERENT workspace
+    final otherWsTransactions = isAllWorkspaces
+        ? const <LedgerTransaction>[]
+        : transactions
+            .where((t) =>
+                t.workspaceId != null && t.workspaceId != activeWorkspaceId)
+            .toList();
+
+    final List<Settlement> effectiveSettlements = [];
+    final Set<String> matchedTxIds = {};
+
+    // 1. Filter passed settlements by matching to workspace transactions
+    for (final s in settlements) {
+      // Direct match via relatedTransactionId
+      final directMatch = wsTransactions
+          .where((t) => t.relatedTransactionId == s.id)
+          .firstOrNull;
+      if (directMatch != null) {
+        effectiveSettlements.add(s);
+        matchedTxIds.add(directMatch.id);
+        continue;
+      }
+
+      // Check if it belongs to another workspace via relatedTransactionId
+      final otherWsMatch = otherWsTransactions
+          .where((t) => t.relatedTransactionId == s.id)
+          .firstOrNull;
+      if (otherWsMatch != null) {
+        // Explicitly belongs to another workspace -> exclude
+        continue;
+      }
+
+      // Fallback match for legacy/imported transactions where relatedTransactionId was omitted
+      final unlinkedMatch = wsTransactions.where((t) {
+        if (matchedTxIds.contains(t.id)) return false;
+        if (t.status == TransactionStatus.cancelled ||
+            t.status == TransactionStatus.draft) {
+          return false;
+        }
+        if (t.type != TransactionType.repaymentReceived &&
+            t.type != TransactionType.repaymentGiven) {
+          return false;
+        }
+        final hasPayer = t.parties.any(
+            (p) => p.role == PartyRole.payer && p.personId == s.fromPersonId);
+        final hasRecipient = t.parties.any((p) =>
+            p.role == PartyRole.recipient && p.personId == s.toPersonId);
+        final matchesAmount = t.amount.paisa == s.amount.paisa ||
+            t.parties.any((p) => p.amount?.paisa == s.amount.paisa);
+        return hasPayer && hasRecipient && matchesAmount;
+      }).firstOrNull;
+
+      if (unlinkedMatch != null) {
+        effectiveSettlements.add(s);
+        matchedTxIds.add(unlinkedMatch.id);
+        continue;
+      }
+
+      // Check if it matches an unlinked transaction in another workspace
+      final otherUnlinkedMatch = otherWsTransactions.where((t) {
+        if (t.status == TransactionStatus.cancelled ||
+            t.status == TransactionStatus.draft) {
+          return false;
+        }
+        if (t.type != TransactionType.repaymentReceived &&
+            t.type != TransactionType.repaymentGiven) {
+          return false;
+        }
+        final hasPayer = t.parties.any(
+            (p) => p.role == PartyRole.payer && p.personId == s.fromPersonId);
+        final hasRecipient = t.parties.any((p) =>
+            p.role == PartyRole.recipient && p.personId == s.toPersonId);
+        final matchesAmount = t.amount.paisa == s.amount.paisa ||
+            t.parties.any((p) => p.amount?.paisa == s.amount.paisa);
+        return hasPayer && hasRecipient && matchesAmount;
+      }).firstOrNull;
+
+      if (otherUnlinkedMatch != null) {
+        // Belongs to another workspace -> exclude
+        continue;
+      }
+
+      // Orphaned settlement: has no matching transaction in any workspace.
+      // In 'All workspaces', if there are no conflicting transactions, allow it.
+      // In a specific workspace, DO NOT include orphaned settlements.
+      if (isAllWorkspaces) {
+        effectiveSettlements.add(s);
+      }
+    }
+
+    // 2. Also derive settlements from any remaining settlement transactions in wsTransactions
+    // that were not already accounted for by widget.settlements
+    final derivedSettlements = wsTransactions.where((t) {
+      if (matchedTxIds.contains(t.id)) return false;
+      if (t.status == TransactionStatus.cancelled ||
+          t.status == TransactionStatus.draft) {
+        return false;
+      }
+      final payers =
+          t.parties.where((p) => p.role == PartyRole.payer).toList();
+      final recipients =
+          t.parties.where((p) => p.role == PartyRole.recipient).toList();
+      return (t.type == TransactionType.repaymentReceived ||
+              t.type == TransactionType.repaymentGiven) &&
+          payers.length == 1 &&
+          recipients.length == 1;
+    }).map((t) {
+      final payer = t.parties.firstWhere((p) => p.role == PartyRole.payer);
+      final recipient =
+          t.parties.firstWhere((p) => p.role == PartyRole.recipient);
+      final amt = payer.amount ?? recipient.amount ?? t.amount;
+      return Settlement(
+        fromPersonId: payer.personId,
+        toPersonId: recipient.personId,
+        amount: amt,
+      );
+    }).toList();
+
+    effectiveSettlements.addAll(derivedSettlements);
+
+    return effectiveSettlements;
+  }
 
   @override
   State<SharedFinanceDashboardView> createState() =>
@@ -76,11 +223,20 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
             .where((b) => b.workspaceId == activeWsId)
             .toList();
 
+    // Compute effective settlements scoped to the active workspace
+    final effectiveSettlements =
+        SharedFinanceDashboardView.scopeSettlementsToWorkspace(
+      activeWorkspaceName: widget.activeWorkspaceName,
+      activeWorkspaceId: activeWsId,
+      transactions: widget.transactions,
+      settlements: widget.settlements,
+    );
+
     // Compute Group Balances and Minimal Debt Transfers
     final memberBalances = SharedExpenseCalcEngine.computeGroupMemberBalances(
       people: widget.people,
       sharedExpenses: filteredExpenses,
-      settlements: [],
+      settlements: effectiveSettlements,
     );
 
     final debtTransfers = SharedExpenseCalcEngine.calculateSimplifiedDebts(

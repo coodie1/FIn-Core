@@ -291,13 +291,22 @@ class _AddSharedExpenseDialogWidgetState
         amount: total,
         category: _selectedCategory,
         date: _selectedDate,
-        parties: participants.map((p) {
-          return TransactionParty(
-            personId: p.personId,
-            role: PartyRole.participant,
-            amount: p.assignedShare,
-          );
-        }).toList(),
+        parties: [
+          for (final p in participants) ...[
+            if (p.actualContribution.paisa > 0)
+              TransactionParty(
+                personId: p.personId,
+                role: PartyRole.payer,
+                amount: p.actualContribution,
+              ),
+            if (p.assignedShare.paisa > 0)
+              TransactionParty(
+                personId: p.personId,
+                role: PartyRole.participant,
+                amount: p.assignedShare,
+              ),
+          ]
+        ],
       ),
     );
 

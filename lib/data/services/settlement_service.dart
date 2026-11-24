@@ -1,8 +1,7 @@
-// ignore_for_file: curly_braces_in_flow_control_structures
-
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
 import '../../domain/repositories/repositories.dart';
+import 'contact_ledger_calculator.dart';
 
 class SettlementService {
   SettlementService(
@@ -14,29 +13,11 @@ class SettlementService {
   final String currentUserId;
 
   Future<Money> balanceFor(String personId) async {
-    var balance = 0;
-    for (final transaction in await transactions.getAll()) {
-      if (!transaction.parties.any((party) => party.personId == personId)) {
-        continue;
-      }
-      switch (transaction.type) {
-        case TransactionType.debtGiven:
-          balance += transaction.amount.paisa;
-          break;
-        case TransactionType.repaymentReceived:
-          balance -= transaction.amount.paisa;
-          break;
-        case TransactionType.debtReceived:
-          balance -= transaction.amount.paisa;
-          break;
-        case TransactionType.repaymentGiven:
-          balance += transaction.amount.paisa;
-          break;
-        default:
-          break;
-      }
-    }
-    return Money.fromPaisa(balance);
+    final all = await transactions.getAll();
+    return ContactLedgerCalculator.calculateBalance(
+      personId: personId,
+      transactions: all,
+    );
   }
 
   Future<({Settlement settlement, LedgerTransaction transaction})> settle(
@@ -62,7 +43,8 @@ class SettlementService {
       parties: [
         TransactionParty(
             personId: personId,
-            role: contactOwesUser ? PartyRole.payer : PartyRole.recipient)
+            role: contactOwesUser ? PartyRole.payer : PartyRole.recipient,
+            amount: amount)
       ],
       relatedTransactionId: settlement.id,
     );
