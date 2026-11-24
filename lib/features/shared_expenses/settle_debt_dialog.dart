@@ -89,13 +89,12 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
     final setRepo = context.read<ISettlementRepository>();
 
     // 1. Record Settlement
-    await setRepo.save(
-      Settlement(
-        fromPersonId: widget.transfer.fromPersonId,
-        toPersonId: widget.transfer.toPersonId,
-        amount: amount,
-      ),
+    final settlement = Settlement(
+      fromPersonId: widget.transfer.fromPersonId,
+      toPersonId: widget.transfer.toPersonId,
+      amount: amount,
     );
+    await setRepo.save(settlement);
 
     // 2. Record Ledger Transaction
     await txRepo.save(
@@ -121,6 +120,7 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
             amount: amount,
           ),
         ],
+        relatedTransactionId: settlement.id,
       ),
     );
 

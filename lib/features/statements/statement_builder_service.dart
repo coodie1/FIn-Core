@@ -1,5 +1,6 @@
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
+import '../../data/services/contact_ledger_calculator.dart';
 import '../shared_expenses/shared_expense_models.dart';
 import 'statement_models.dart';
 
@@ -39,12 +40,8 @@ class StatementBuilderService {
     int openingPaisa = 0;
     final priorTxs = personTxs.where((t) => t.date.isBefore(startDate));
     for (final t in priorTxs) {
-      final isDebit = _isDebitForPerson(t, person.id);
-      if (isDebit) {
-        openingPaisa += t.amount.paisa;
-      } else {
-        openingPaisa -= t.amount.paisa;
-      }
+      openingPaisa +=
+          ContactLedgerCalculator.calculateDeltaForPerson(t, person.id);
     }
 
     // Build period line items
@@ -59,14 +56,20 @@ class StatementBuilderService {
     final lineItems = <StatementLineItem>[];
 
     for (final t in periodTxs) {
-      final isDebit = _isDebitForPerson(t, person.id);
+      final delta =
+          ContactLedgerCalculator.calculateDeltaForPerson(t, person.id);
+      final isDebit = delta > 0;
+      final absPaisa = delta.abs();
       if (isDebit) {
-        runningPaisa += t.amount.paisa;
-        totalDebitPaisa += t.amount.paisa;
+        runningPaisa += absPaisa;
+        totalDebitPaisa += absPaisa;
       } else {
-        runningPaisa -= t.amount.paisa;
-        totalCreditPaisa += t.amount.paisa;
+        runningPaisa -= absPaisa;
+        totalCreditPaisa += absPaisa;
       }
+
+      final itemAmount =
+          absPaisa > 0 ? Money.fromPaisa(absPaisa) : t.amount;
 
       lineItems.add(
         StatementLineItem(
@@ -74,7 +77,7 @@ class StatementBuilderService {
           description: t.description,
           category: t.category,
           type: t.type,
-          amount: t.amount,
+          amount: itemAmount,
           isDebit: isDebit,
           runningBalance: Money.fromPaisa(runningPaisa),
           paymentMethod: t.paymentMethod,
@@ -181,21 +184,5 @@ class StatementBuilderService {
       items: lineItems,
       paymentDetails: paymentDetails,
     );
-  }
-
-  static bool _isDebitForPerson(LedgerTransaction t, String personId) {
-    if (t.type == TransactionType.debtGiven) return true;
-    if (t.type == TransactionType.repaymentReceived) return false;
-    if (t.type == TransactionType.debtReceived) return false;
-    if (t.type == TransactionType.repaymentGiven) return true;
-
-    // By party role
-    final party = t.parties.where((p) => p.personId == personId).firstOrNull;
-    if (party != null) {
-      if (party.role == PartyRole.recipient) return true;
-      if (party.role == PartyRole.payer) return false;
-    }
-
-    return true;
   }
 }

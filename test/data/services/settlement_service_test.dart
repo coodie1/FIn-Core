@@ -76,4 +76,91 @@ void main() {
     expect(await service.balanceFor(contactId), Money.fromPaisa(0));
     expect(settlements.rows.length, 2);
   });
+
+  test('settles shared expense participant debt to exact zero without affecting other participants', () async {
+    final tx = TxRepo();
+    final settlements = SettlementRepo();
+    final service =
+        SettlementService(transactions: tx, settlements: settlements);
+    const personA = 'person-a';
+    const personB = 'person-b';
+
+    // Shared expense of Rs 4000: A's share is Rs 1500, B's share is Rs 2500
+    await tx.save(LedgerTransaction(
+      type: TransactionType.sharedExpense,
+      description: 'Groceries',
+      amount: Money.fromRupees(4000),
+      parties: [
+        TransactionParty(personId: personA, role: PartyRole.participant, amount: Money.fromRupees(1500)),
+        TransactionParty(personId: personB, role: PartyRole.participant, amount: Money.fromRupees(2500)),
+      ],
+    ));
+
+    expect(await service.balanceFor(personA), Money.fromRupees(1500));
+    expect(await service.balanceFor(personB), Money.fromRupees(2500));
+
+    // Settle Person A's balance
+    final balanceA = await service.balanceFor(personA);
+    final settlementA = await service.settle(personA, balanceA);
+    expect(settlementA.transaction.type, TransactionType.repaymentReceived);
+    expect(settlementA.settlement.fromPersonId, personA);
+
+    // Person A is now at exact zero; Person B remains at Rs 2500
+    expect(await service.balanceFor(personA), Money.fromPaisa(0));
+    expect(await service.balanceFor(personB), Money.fromRupees(2500));
+  });
+
+  test('2-party settlement between two contacts reconciles symmetrically', () async {
+    final tx = TxRepo();
+    final settlements = SettlementRepo();
+    final service =
+        SettlementService(transactions: tx, settlements: settlements);
+    const debtor = 'debtor-1';
+    const creditor = 'creditor-1';
+
+    // Debtor owes Rs 1000 from a loan
+    await tx.save(LedgerTransaction(
+      type: TransactionType.debtGiven,
+      description: 'Debt',
+      amount: Money.fromRupees(1000),
+      parties: const [TransactionParty(personId: debtor, role: PartyRole.recipient)],
+    ));
+
+    // Creditor is owed Rs 1000 from borrowed funds
+    await tx.save(LedgerTransaction(
+      type: TransactionType.debtReceived,
+      description: 'Borrowed',
+      amount: Money.fromRupees(1000),
+      parties: const [TransactionParty(personId: creditor, role: PartyRole.payer)],
+    ));
+
+    expect(await service.balanceFor(debtor), Money.fromRupees(1000));
+    expect(await service.balanceFor(creditor), Money.fromRupees(-1000));
+
+    // Debtor pays Creditor Rs 1000 directly
+    await tx.save(LedgerTransaction(
+      type: TransactionType.repaymentReceived,
+      description: 'Debtor paid Creditor directly',
+      amount: Money.fromRupees(1000),
+      parties: [
+        TransactionParty(personId: debtor, role: PartyRole.payer, amount: Money.fromRupees(1000)),
+        TransactionParty(personId: creditor, role: PartyRole.recipient, amount: Money.fromRupees(1000)),
+      ],
+    ));
+
+    // Both contacts must be at exact zero
+    expect(await service.balanceFor(debtor), Money.fromPaisa(0));
+    expect(await service.balanceFor(creditor), Money.fromPaisa(0));
+  });
+
+  test('settling zero balance throws ArgumentError', () async {
+    final tx = TxRepo();
+    final settlements = SettlementRepo();
+    final service =
+        SettlementService(transactions: tx, settlements: settlements);
+    expect(
+      () => service.settle('person-x', Money.fromPaisa(0)),
+      throwsArgumentError,
+    );
+  });
 }

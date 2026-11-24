@@ -11,6 +11,7 @@ import '../core/domain/money.dart';
 import '../data/seed_data.dart';
 import '../data/services/data_migration_service.dart';
 import '../data/services/settlement_service.dart';
+import '../data/services/contact_ledger_calculator.dart';
 import '../domain/repositories/repositories.dart';
 import '../features/nlp/rule_based_parser.dart';
 import '../features/nlp/draft_transaction.dart';
@@ -114,6 +115,7 @@ class _UdharAppState extends State<UdharApp> {
     final remRepo = context.read<IReminderRepository>();
     final billRepo = context.read<IRecurringBillRepository>();
     final budgetRepo = context.read<IBudgetRepository>();
+    final setRepo = context.read<ISettlementRepository>();
 
     return Scaffold(
       backgroundColor: AppTheme.canvas,
@@ -137,6 +139,7 @@ class _UdharAppState extends State<UdharApp> {
                     remRepo.getAll(),
                     billRepo.getAll(),
                     budgetRepo.getAll(),
+                    setRepo.getAll(),
                   ]),
                   builder: (context, snapshot) {
                     if (!snapshot.hasData) {
@@ -155,6 +158,8 @@ class _UdharAppState extends State<UdharApp> {
                         snapshot.data![5] as List<RecurringBill>;
                     final budgets =
                         snapshot.data![6] as List<CategoryBudget>;
+                    final settlements =
+                        snapshot.data![7] as List<Settlement>;
 
                     final filteredTransactions =
                         _activeWorkspaceName == 'All workspaces'
@@ -179,6 +184,7 @@ class _UdharAppState extends State<UdharApp> {
                             recurringBills,
                             budgets,
                             reminders,
+                            settlements,
                           ),
                         ),
                       ],
@@ -763,6 +769,7 @@ class _UdharAppState extends State<UdharApp> {
     List<RecurringBill> recurringBills,
     List<CategoryBudget> budgets,
     List<ScheduledReminder> reminders,
+    List<Settlement> settlements,
   ) {
     final Widget page;
     if (_selectedNav == 1) {
@@ -776,6 +783,7 @@ class _UdharAppState extends State<UdharApp> {
         sharedExpenses,
         recurringBills,
         budgets,
+        settlements,
         wide,
       );
     } else if (_selectedNav == 3) {
@@ -809,31 +817,16 @@ class _UdharAppState extends State<UdharApp> {
     List<ScheduledReminder> reminders,
   ) {
 
-    final receivable = transactions
-        .where((t) => [
-              TransactionType.debtGiven,
-              TransactionType.repaymentReceived
-            ].contains(t.type))
-        .fold(
-            0,
-            (sum, t) =>
-                sum +
-                (t.type == TransactionType.debtGiven
-                    ? t.amount.paisa
-                    : -t.amount.paisa));
-
-    final payable = transactions
-        .where((t) => [
-              TransactionType.debtReceived,
-              TransactionType.repaymentGiven
-            ].contains(t.type))
-        .fold(
-            0,
-            (sum, t) =>
-                sum +
-                (t.type == TransactionType.debtReceived
-                    ? t.amount.paisa
-                    : -t.amount.paisa));
+    final allPersonIds = {
+      ...people.map((p) => p.id),
+      ...transactions.expand((t) => t.parties.map((p) => p.personId)),
+    };
+    final metrics = ContactLedgerCalculator.calculateReceivableAndPayable(
+      personIds: allPersonIds,
+      transactions: transactions,
+    );
+    final receivable = metrics.receivablePaisa;
+    final payable = metrics.payablePaisa;
 
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 4, wide ? 32 : 16, wide ? 28 : 96),
@@ -2553,19 +2546,10 @@ class _UdharAppState extends State<UdharApp> {
               final entries = transactions
                   .where((t) => t.parties.any((x) => x.personId == p.id))
                   .toList();
-              final netPaisa = entries.fold<int>(
-                  0,
-                  (sum, t) =>
-                      sum +
-                      switch (t.type) {
-                        TransactionType.debtGiven ||
-                        TransactionType.repaymentGiven =>
-                          t.amount.paisa,
-                        TransactionType.repaymentReceived ||
-                        TransactionType.debtReceived =>
-                          -t.amount.paisa,
-                        _ => 0,
-                      });
+              final netPaisa = ContactLedgerCalculator.calculateNetPaisa(
+                personId: p.id,
+                transactions: entries,
+              );
 
               return AppStaggeredEntrance(
                 index: index,
@@ -2904,6 +2888,7 @@ class _UdharAppState extends State<UdharApp> {
     List<SharedExpense> sharedExpenses,
     List<RecurringBill> recurringBills,
     List<CategoryBudget> budgets,
+    List<Settlement> settlements,
     bool wide,
   ) {
     return SharedFinanceDashboardView(
@@ -2912,6 +2897,7 @@ class _UdharAppState extends State<UdharApp> {
       workspaces: workspaces,
       sharedExpenses: sharedExpenses,
       recurringBills: recurringBills,
+      settlements: settlements,
       budgets: budgets,
       activeWorkspaceName: _activeWorkspaceName,
       wide: wide,
