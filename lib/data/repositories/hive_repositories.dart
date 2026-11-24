@@ -1,6 +1,7 @@
 import 'package:hive/hive.dart';
 import 'dart:convert';
 import '../../core/domain/entities.dart';
+import '../../core/sync/transaction_sync_wire_adapter.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../features/reminders/reminder_model.dart';
 import '../../features/shared_expenses/shared_expense_models.dart';
@@ -29,21 +30,42 @@ class HiveTransactionRepository implements ITransactionRepository {
   HiveTransactionRepository(this.box);
   final Box<String> box;
   @override
-  Future<List<LedgerTransaction>> getAll({String? workspaceId}) async =>
-      box.values
-          .map((s) => LedgerTransaction.fromJson(_decode(s)))
-          .where((t) => workspaceId == null || t.workspaceId == workspaceId)
-          .toList()
-        ..sort((a, b) => b.date.compareTo(a.date));
+  Future<List<LedgerTransaction>> getAll({String? workspaceId}) async {
+    final list = <LedgerTransaction>[];
+    for (final s in box.values) {
+      try {
+        final decoded = _decode(s);
+        final tx = TransactionSyncWireAdapter.isWirePayload(decoded)
+            ? TransactionSyncWireAdapter.wireToLocal(decoded)
+            : LedgerTransaction.fromJson(decoded);
+        if (workspaceId == null || tx.workspaceId == workspaceId) {
+          list.add(tx);
+        }
+      } catch (_) {
+        // Skip malformed records defensively so startup is never blocked
+      }
+    }
+    return list..sort((a, b) => b.date.compareTo(a.date));
+  }
+
   @override
   Future<LedgerTransaction?> getById(String id) async {
     final s = box.get(id);
-    return s == null ? null : LedgerTransaction.fromJson(_decode(s));
+    if (s == null) return null;
+    try {
+      final decoded = _decode(s);
+      return TransactionSyncWireAdapter.isWirePayload(decoded)
+          ? TransactionSyncWireAdapter.wireToLocal(decoded)
+          : LedgerTransaction.fromJson(decoded);
+    } catch (_) {
+      return null;
+    }
   }
 
   @override
   Future<void> save(LedgerTransaction transaction) async =>
       box.put(transaction.id, _encode(transaction.toJson()));
+
   @override
   Future<void> delete(String id) async => box.delete(id);
 }

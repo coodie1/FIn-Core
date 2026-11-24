@@ -5,6 +5,7 @@ import 'package:provider/provider.dart';
 import 'core/sync/http_sync_transport.dart';
 import 'core/sync/sync_engine.dart';
 import 'core/sync/sync_queue.dart';
+import 'core/sync/transaction_sync_wire_adapter.dart';
 import 'data/repositories/hive_repositories.dart';
 import 'data/repositories/hybrid_repositories.dart';
 import 'data/seed_data.dart';
@@ -107,7 +108,11 @@ Future<void> main() async {
           if (isDeleted) {
             await transactionsBox.delete(id);
           } else {
-            await transactionsBox.put(id, jsonStr);
+            final localJson =
+                TransactionSyncWireAdapter.tryWireToLocalJson(item);
+            if (localJson != null) {
+              await transactionsBox.put(id, jsonEncode(localJson));
+            }
           }
         } else if (entityType.contains('person')) {
           if (isDeleted) {
