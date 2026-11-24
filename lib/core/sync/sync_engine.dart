@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'sync_models.dart';
 import 'sync_queue.dart';
+import 'transaction_sync_wire_adapter.dart';
 
 abstract class ISyncTransport {
   Future<Map<String, dynamic>> pull({
@@ -338,14 +339,31 @@ class SyncEngine {
         }
 
         final changes = validOps
-            .map((op) => {
-                  'entity_type': op.entityType,
-                  'entity_id': op.entityId,
-                  'action': op.action,
-                  'client_version': op.clientVersion,
-                  'data': op.snapshot,
-                  'client_timestamp': op.createdAt.toIso8601String(),
-                })
+            .map((op) {
+              Map<String, dynamic> data = op.snapshot;
+              if (op.action != 'delete' &&
+                  (op.entityType == 'transaction' ||
+                      op.entityType == 'transactions' ||
+                      op.entityType == 'ledger_transactions')) {
+                final fallbackWs = op.workspaceId.isNotEmpty
+                    ? op.workspaceId
+                    : workspaceId;
+                data = TransactionSyncWireAdapter.normalizeOutbound(
+                  op.snapshot,
+                  fallbackWorkspaceId: fallbackWs,
+                  fallbackEntityId: op.entityId,
+                  fallbackTimestamp: op.createdAt,
+                );
+              }
+              return {
+                'entity_type': op.entityType,
+                'entity_id': op.entityId,
+                'action': op.action,
+                'client_version': op.clientVersion,
+                'data': data,
+                'client_timestamp': op.createdAt.toIso8601String(),
+              };
+            })
             .toList();
 
         if (!isSessionStillValid()) {
