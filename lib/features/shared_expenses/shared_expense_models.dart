@@ -235,16 +235,46 @@ class GroupMemberBalance {
   GroupMemberBalance({
     required this.personId,
     required this.personName,
-    required this.totalPaid,
-    required this.totalConsumed,
-  });
+    Money? totalPaid,
+    Money? totalConsumed,
+    Money? expensePaid,
+    Money? expenseConsumed,
+    Money? settlementsPaid,
+    Money? settlementsReceived,
+  })  : expensePaid = expensePaid ?? totalPaid ?? Money.fromPaisa(0),
+        expenseConsumed =
+            expenseConsumed ?? totalConsumed ?? Money.fromPaisa(0),
+        settlementsPaid = settlementsPaid ?? Money.fromPaisa(0),
+        settlementsReceived = settlementsReceived ?? Money.fromPaisa(0),
+        totalPaid = expensePaid ?? totalPaid ?? Money.fromPaisa(0),
+        totalConsumed = expenseConsumed ?? totalConsumed ?? Money.fromPaisa(0);
 
   final String personId;
   final String personName;
+
+  /// Upfront contributions towards group expenses (excludes debt settlements).
   final Money totalPaid;
+
+  /// Assigned consumption share of group expenses (excludes debt settlements).
   final Money totalConsumed;
 
-  Money get netBalance => totalPaid - totalConsumed;
+  /// Upfront contributions towards group expenses.
+  final Money expensePaid;
+
+  /// Assigned consumption share of group expenses.
+  final Money expenseConsumed;
+
+  /// Total repayments paid to settle debts.
+  final Money settlementsPaid;
+
+  /// Total repayments received from settled debts.
+  final Money settlementsReceived;
+
+  /// Cumulative net standing in the group:
+  /// (Expense contributions + Settlements paid) - (Expense consumption + Settlements received).
+  Money get netBalance =>
+      (expensePaid + settlementsPaid) - (expenseConsumed + settlementsReceived);
+
   bool get isCreditor => netBalance.paisa > 0;
   bool get isDebtor => netBalance.paisa < 0;
   bool get isSettled => netBalance.isZero;

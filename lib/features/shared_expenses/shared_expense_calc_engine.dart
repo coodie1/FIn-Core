@@ -60,51 +60,90 @@ class SharedExpenseCalcEngine {
   }
 
   /// Computes each group member's overall standing:
-  /// - total paid (actual upfront money put into group expenses)
-  /// - total consumed (assigned share of bills)
+  /// - expense paid (actual upfront money put into group expenses)
+  /// - expense consumed (assigned share of bills)
+  /// - settlements paid / received (debt repayment tracking)
   /// - net balance (positive = owed money, negative = owes money)
   static List<GroupMemberBalance> computeGroupMemberBalances({
     required List<Person> people,
     required List<SharedExpense> sharedExpenses,
     required List<Settlement> settlements,
   }) {
-    final Map<String, int> paidMap = {for (var p in people) p.id: 0};
-    final Map<String, int> consumedMap = {for (var p in people) p.id: 0};
+    final Map<String, int> expensePaidMap = {};
+    final Map<String, int> expenseConsumedMap = {};
+    final Map<String, int> settlementsPaidMap = {};
+    final Map<String, int> settlementsReceivedMap = {};
+
+    for (final p in people) {
+      expensePaidMap[p.id] = 0;
+      expenseConsumedMap[p.id] = 0;
+      settlementsPaidMap[p.id] = 0;
+      settlementsReceivedMap[p.id] = 0;
+    }
 
     // 1. Process shared expenses
     for (final exp in sharedExpenses) {
       for (final part in exp.participants) {
-        paidMap[part.personId] =
-            (paidMap[part.personId] ?? 0) + part.actualContribution.paisa;
-        consumedMap[part.personId] =
-            (consumedMap[part.personId] ?? 0) + part.assignedShare.paisa;
+        expensePaidMap[part.personId] =
+            (expensePaidMap[part.personId] ?? 0) + part.actualContribution.paisa;
+        expenseConsumedMap[part.personId] =
+            (expenseConsumedMap[part.personId] ?? 0) + part.assignedShare.paisa;
       }
     }
 
     // 2. Process settlements (repayments)
     for (final s in settlements) {
       // fromPersonId paid to toPersonId
-      // fromPersonId has paid down debt (+ paid)
-      paidMap[s.fromPersonId] = (paidMap[s.fromPersonId] ?? 0) + s.amount.paisa;
-      // toPersonId received payment (+ consumed / recovered)
-      consumedMap[s.toPersonId] =
-          (consumedMap[s.toPersonId] ?? 0) + s.amount.paisa;
+      settlementsPaidMap[s.fromPersonId] =
+          (settlementsPaidMap[s.fromPersonId] ?? 0) + s.amount.paisa;
+      settlementsReceivedMap[s.toPersonId] =
+          (settlementsReceivedMap[s.toPersonId] ?? 0) + s.amount.paisa;
     }
 
     final personMap = {for (var p in people) p.id: p.name};
 
-    return people.map((p) {
+    // Include all known people plus any participant IDs found in expenses or settlements
+    final orderedPersonIds = <String>[];
+    final seenIds = <String>{};
+
+    for (final p in people) {
+      if (seenIds.add(p.id)) {
+        orderedPersonIds.add(p.id);
+      }
+    }
+
+    final extraIds = <String>{
+      ...expensePaidMap.keys,
+      ...expenseConsumedMap.keys,
+      ...settlementsPaidMap.keys,
+      ...settlementsReceivedMap.keys,
+    }..removeAll(seenIds);
+
+    final sortedExtraIds = extraIds.toList()..sort();
+    orderedPersonIds.addAll(sortedExtraIds);
+
+    return orderedPersonIds.map((id) {
+      final name = personMap[id] ??
+          'Unknown Participant (${id.length > 8 ? id.substring(0, 8) : id})';
+      final expPaid = expensePaidMap[id] ?? 0;
+      final expConsumed = expenseConsumedMap[id] ?? 0;
+      final setPaid = settlementsPaidMap[id] ?? 0;
+      final setReceived = settlementsReceivedMap[id] ?? 0;
+
       return GroupMemberBalance(
-        personId: p.id,
-        personName: personMap[p.id] ?? p.name,
-        totalPaid: Money.fromPaisa(paidMap[p.id] ?? 0),
-        totalConsumed: Money.fromPaisa(consumedMap[p.id] ?? 0),
+        personId: id,
+        personName: name,
+        expensePaid: Money.fromPaisa(expPaid),
+        expenseConsumed: Money.fromPaisa(expConsumed),
+        settlementsPaid: Money.fromPaisa(setPaid),
+        settlementsReceived: Money.fromPaisa(setReceived),
       );
     }).toList();
   }
 
-  /// Calculates the minimal cash transfers needed to settle all debts
-  /// using greedy bipartite matching.
+  /// Reduces cash transfers needed to settle all debts using greedy bipartite
+  /// matching. Guarantees at most N - 1 transfers without altering any member's
+  /// net financial balance.
   static List<SimplifiedDebtTransfer> calculateSimplifiedDebts({
     required List<GroupMemberBalance> memberBalances,
   }) {
