@@ -8,17 +8,158 @@ import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import 'shared_expense_calc_engine.dart';
 
+/// Helper utilities for debt settlement input parsing, formatting, and guarded persistence.
+class SettleDebtDialogHelper {
+  const SettleDebtDialogHelper._();
+
+  static final RegExp _validRupeePattern = RegExp(
+    r'^(?:[0-9]+(?:\.[0-9]{0,2})?|\.[0-9]{1,2})$',
+  );
+
+  /// Parses an ASCII decimal or integer rupee string into exact integer paisa
+  /// without using floating-point arithmetic.
+  ///
+  /// Intentionally supported formats (after trimming outer whitespace):
+  /// - Integer rupees: `"100"`, `"01"`, `"0"`
+  /// - Decimal rupees with 1 or 2 fractional digits: `"33.33"`, `"0.33"`, `"100.5"`, `"100.50"`, `"01.50"`
+  /// - Leading-dot decimals with 1 or 2 digits: `".50"`, `".5"`
+  /// - Trailing-dot whole rupees with at least one rupee digit: `"1."`
+  ///
+  /// Returns `null` if [text] is empty, lone `"."`, prefixed with `+`/`-`,
+  /// hexadecimal (`0x...`), contains internal whitespace or non-ASCII digits,
+  /// has more than 2 decimal digits, is malformed, or exceeds [Money.maxPaisa].
+  static Money? parseRupeeInput(String text) {
+    final clean = text.trim();
+    if (!_validRupeePattern.hasMatch(clean)) return null;
+
+    final parts = clean.split('.');
+    final rupeeStr = parts[0];
+    final rupees = rupeeStr.isEmpty ? 0 : int.tryParse(rupeeStr, radix: 10);
+    if (rupees == null || rupees < 0) return null;
+
+    int paisaFraction = 0;
+    if (parts.length == 2 && parts[1].isNotEmpty) {
+      final decStr = parts[1];
+      final parsedDec = int.tryParse(decStr, radix: 10);
+      if (parsedDec == null || parsedDec < 0) return null;
+      paisaFraction = decStr.length == 1 ? parsedDec * 10 : parsedDec;
+    }
+
+    // Overflow-safe bounds check prior to integer multiplication.
+    const maxWholeRupees = Money.maxPaisa ~/ 100;
+    const maxRemainderPaisa = Money.maxPaisa % 100;
+    if (rupees > maxWholeRupees) return null;
+    if (rupees == maxWholeRupees && paisaFraction > maxRemainderPaisa) {
+      return null;
+    }
+
+    return Money.fromPaisa(rupees * 100 + paisaFraction);
+  }
+
+  /// Formats an exact integer paisa amount as a decimal rupee string for input editing.
+  /// e.g. 3333 -> "33.33", 3300 -> "33", 33 -> "0.33", 5 -> "0.05".
+  static String formatPaisaForInput(int paisa) {
+    final r = paisa ~/ 100;
+    final p = (paisa % 100).abs();
+    if (p == 0) {
+      return r.toString();
+    }
+    return '$r.${p.toString().padLeft(2, '0')}';
+  }
+
+  /// Records a group debt settlement and companion ledger transaction.
+  ///
+  /// Enforces workspace-ID and amount bounds independently of UI state so
+  /// unscoped or invalid settlements cannot be persisted.
+  static Future<({Settlement settlement, LedgerTransaction transaction})>
+      recordGroupSettlement({
+    required ITransactionRepository transactionRepository,
+    required ISettlementRepository settlementRepository,
+    required SimplifiedDebtTransfer transfer,
+    required Money amount,
+    required String? workspaceId,
+    required PaymentMethod paymentMethod,
+    String? notes,
+  }) async {
+    final wsId = workspaceId?.trim();
+    if (wsId == null || wsId.isEmpty) {
+      throw ArgumentError(
+        'A valid non-empty workspaceId is required to record a group settlement.',
+      );
+    }
+    if (amount.isZero || amount.isNegative) {
+      throw ArgumentError('Settlement amount must be positive.');
+    }
+    if (amount.paisa > transfer.amount.paisa) {
+      throw ArgumentError(
+        'Repayment cannot exceed outstanding balance (${transfer.amount.formatted}).',
+      );
+    }
+
+    final settlement = Settlement(
+      fromPersonId: transfer.fromPersonId,
+      toPersonId: transfer.toPersonId,
+      amount: amount,
+    );
+    final trimmedNotes = notes?.trim();
+    final transaction = LedgerTransaction(
+      workspaceId: wsId,
+      type: TransactionType.repaymentReceived,
+      description:
+          'Group settlement: ${transfer.fromPersonName} paid ${transfer.toPersonName}',
+      amount: amount,
+      paymentMethod: paymentMethod,
+      notes: trimmedNotes == null || trimmedNotes.isEmpty ? null : trimmedNotes,
+      parties: [
+        TransactionParty(
+          personId: transfer.fromPersonId,
+          role: PartyRole.payer,
+          amount: amount,
+        ),
+        TransactionParty(
+          personId: transfer.toPersonId,
+          role: PartyRole.recipient,
+          amount: amount,
+        ),
+      ],
+      relatedTransactionId: settlement.id,
+    );
+
+    await settlementRepository.save(settlement);
+    try {
+      await transactionRepository.save(transaction);
+    } catch (_) {
+      await settlementRepository.delete(settlement.id);
+      rethrow;
+    }
+
+    return (settlement: settlement, transaction: transaction);
+  }
+}
+
 Future<void> showSettleDebtDialog(
   BuildContext context, {
   required SimplifiedDebtTransfer transfer,
   required String? workspaceId,
   required VoidCallback onSettled,
 }) async {
+  final wsId = workspaceId?.trim();
+  if (wsId == null || wsId.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Please select a valid workspace before recording a group settlement.',
+        ),
+      ),
+    );
+    return;
+  }
+
   await showAppDialog(
     context: context,
     builder: (ctx) => _SettleDebtDialogWidget(
       transfer: transfer,
-      workspaceId: workspaceId,
+      workspaceId: wsId,
       onSettled: onSettled,
     ),
   );
@@ -49,7 +190,8 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
   void initState() {
     super.initState();
     _amountController = TextEditingController(
-      text: (widget.transfer.amount.paisa / 100).round().toString(),
+      text: SettleDebtDialogHelper.formatPaisaForInput(
+          widget.transfer.amount.paisa),
     );
   }
 
@@ -60,16 +202,34 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
     super.dispose();
   }
 
-  Money get _enteredAmount {
-    final raw = int.tryParse(_amountController.text.trim()) ?? 0;
-    return Money.fromRupees(raw);
+  Money? get _enteredAmount {
+    if (_isFullAmount) {
+      return widget.transfer.amount;
+    }
+    return SettleDebtDialogHelper.parseRupeeInput(_amountController.text);
   }
 
   Future<void> _recordSettlement() async {
-    final amount = _enteredAmount;
-    if (amount.isZero || amount.isNegative) {
+    final wsId = widget.workspaceId?.trim();
+    if (wsId == null || wsId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a valid positive repayment amount.')),
+        const SnackBar(
+          content: Text(
+            'A valid workspace is required to record a group settlement.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    final amount = _enteredAmount;
+    if (amount == null || amount.isZero || amount.isNegative) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Please enter a valid positive repayment amount (e.g. 33.33).',
+          ),
+        ),
       );
       return;
     }
@@ -88,40 +248,14 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
     final txRepo = context.read<ITransactionRepository>();
     final setRepo = context.read<ISettlementRepository>();
 
-    // 1. Record Settlement
-    final settlement = Settlement(
-      fromPersonId: widget.transfer.fromPersonId,
-      toPersonId: widget.transfer.toPersonId,
+    await SettleDebtDialogHelper.recordGroupSettlement(
+      transactionRepository: txRepo,
+      settlementRepository: setRepo,
+      transfer: widget.transfer,
       amount: amount,
-    );
-    await setRepo.save(settlement);
-
-    // 2. Record Ledger Transaction
-    await txRepo.save(
-      LedgerTransaction(
-        workspaceId: widget.workspaceId,
-        type: TransactionType.repaymentReceived,
-        description:
-            'Group settlement: ${widget.transfer.fromPersonName} paid ${widget.transfer.toPersonName}',
-        amount: amount,
-        paymentMethod: _paymentMethod,
-        notes: _referenceController.text.trim().isEmpty
-            ? null
-            : _referenceController.text.trim(),
-        parties: [
-          TransactionParty(
-            personId: widget.transfer.fromPersonId,
-            role: PartyRole.payer,
-            amount: amount,
-          ),
-          TransactionParty(
-            personId: widget.transfer.toPersonId,
-            role: PartyRole.recipient,
-            amount: amount,
-          ),
-        ],
-        relatedTransactionId: settlement.id,
-      ),
+      workspaceId: wsId,
+      paymentMethod: _paymentMethod,
+      notes: _referenceController.text,
     );
 
     widget.onSettled();
@@ -331,9 +465,8 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
                               setState(() {
                                 _isFullAmount = true;
                                 _amountController.text =
-                                    (widget.transfer.amount.paisa / 100)
-                                        .round()
-                                        .toString();
+                                    SettleDebtDialogHelper.formatPaisaForInput(
+                                        widget.transfer.amount.paisa);
                               });
                             }
                           },
@@ -365,7 +498,7 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
                   if (!_isFullAmount) ...[
                     TextField(
                       controller: _amountController,
-                      keyboardType: TextInputType.number,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 15,

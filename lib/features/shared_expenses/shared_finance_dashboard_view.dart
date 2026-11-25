@@ -54,13 +54,16 @@ class SharedFinanceDashboardView extends StatefulWidget {
     required List<Settlement> settlements,
   }) {
     final isAllWorkspaces = activeWorkspaceName == 'All workspaces';
+    if (!isAllWorkspaces &&
+        (activeWorkspaceId == null || activeWorkspaceId.trim().isEmpty)) {
+      return const <Settlement>[];
+    }
 
     // Transactions belonging to the active workspace
     final wsTransactions = isAllWorkspaces
         ? transactions
         : transactions
-            .where((t) =>
-                activeWorkspaceId == null || t.workspaceId == activeWorkspaceId)
+            .where((t) => t.workspaceId == activeWorkspaceId)
             .toList();
 
     // Transactions known to belong to a DIFFERENT workspace
@@ -186,6 +189,105 @@ class SharedFinanceDashboardView extends StatefulWidget {
     return effectiveSettlements;
   }
 
+  /// Computes total unsettled group debt in integer paisa while preserving
+  /// workspace boundaries (never netting debts or generating transfers across
+  /// different workspaces).
+  static int computeTotalUnsettledDebtPaisa({
+    required List<Person> people,
+    required List<Workspace> workspaces,
+    required List<SharedExpense> sharedExpenses,
+    required List<LedgerTransaction> transactions,
+    required List<Settlement> settlements,
+    required String activeWorkspaceName,
+    required String? activeWorkspaceId,
+  }) {
+    final isAllWorkspaces = activeWorkspaceName == 'All workspaces';
+    if (!isAllWorkspaces) {
+      if (activeWorkspaceId == null || activeWorkspaceId.trim().isEmpty) {
+        return 0;
+      }
+      final wsExpenses = sharedExpenses
+          .where((e) => e.workspaceId == activeWorkspaceId)
+          .toList();
+      final wsSettlements = scopeSettlementsToWorkspace(
+        activeWorkspaceName: activeWorkspaceName,
+        activeWorkspaceId: activeWorkspaceId,
+        transactions: transactions,
+        settlements: settlements,
+      );
+      final balances = SharedExpenseCalcEngine.computeGroupMemberBalances(
+        people: people,
+        sharedExpenses: wsExpenses,
+        settlements: wsSettlements,
+      );
+      return _sumPositiveBalancesPaisa(balances);
+    }
+
+    // In 'All workspaces', compute outstanding receivables per workspace bucket
+    // independently so workspace boundaries remain intact and no cross-workspace
+    // transfers are generated.
+    final workspaceNamesById = <String, String>{};
+    for (final w in workspaces) {
+      final id = w.id.trim();
+      if (id.isNotEmpty) {
+        workspaceNamesById[id] = w.name;
+      }
+    }
+
+    final expensesByWorkspaceId = <String, List<SharedExpense>>{};
+    final unassignedExpenses = <SharedExpense>[];
+    for (final exp in sharedExpenses) {
+      final id = exp.workspaceId?.trim();
+      if (id == null || id.isEmpty) {
+        unassignedExpenses.add(exp);
+      } else {
+        expensesByWorkspaceId.putIfAbsent(id, () => []).add(exp);
+        workspaceNamesById.putIfAbsent(id, () => id);
+      }
+    }
+
+    int totalUnsettledPaisa = 0;
+    for (final entry in expensesByWorkspaceId.entries) {
+      final wsId = entry.key;
+      final wsName = workspaceNamesById[wsId] ?? wsId;
+      final wsSettlements = scopeSettlementsToWorkspace(
+        activeWorkspaceName: wsName,
+        activeWorkspaceId: wsId,
+        transactions: transactions,
+        settlements: settlements,
+      );
+      final balances = SharedExpenseCalcEngine.computeGroupMemberBalances(
+        people: people,
+        sharedExpenses: entry.value,
+        settlements: wsSettlements,
+      );
+      totalUnsettledPaisa += _sumPositiveBalancesPaisa(balances);
+    }
+
+    if (unassignedExpenses.isNotEmpty) {
+      final unassignedBalances =
+          SharedExpenseCalcEngine.computeGroupMemberBalances(
+        people: people,
+        sharedExpenses: unassignedExpenses,
+        settlements: const [],
+      );
+      totalUnsettledPaisa += _sumPositiveBalancesPaisa(unassignedBalances);
+    }
+
+    return totalUnsettledPaisa;
+  }
+
+  static int _sumPositiveBalancesPaisa(List<GroupMemberBalance> balances) {
+    int sum = 0;
+    for (final b in balances) {
+      final net = b.netBalance.paisa;
+      if (net > 0) {
+        sum += net;
+      }
+    }
+    return sum;
+  }
+
   @override
   State<SharedFinanceDashboardView> createState() =>
       _SharedFinanceDashboardViewState();
@@ -204,44 +306,58 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
 
   @override
   Widget build(BuildContext context) {
-    final activeWs = widget.workspaces
-        .where((w) => w.name == widget.activeWorkspaceName)
-        .firstOrNull;
+    final isAllWorkspaces = widget.activeWorkspaceName == 'All workspaces';
+    final activeWs = isAllWorkspaces
+        ? null
+        : widget.workspaces
+            .where((w) => w.name == widget.activeWorkspaceName)
+            .firstOrNull;
     final activeWsId = activeWs?.id;
+    final canSimplifyDebts =
+        !isAllWorkspaces && activeWsId != null && activeWsId.trim().isNotEmpty;
 
     // Filter shared expenses by active workspace
-    final filteredExpenses = widget.activeWorkspaceName == 'All workspaces'
+    final filteredExpenses = isAllWorkspaces
         ? widget.sharedExpenses
-        : widget.sharedExpenses
-            .where((e) => e.workspaceId == activeWsId)
-            .toList();
+        : (canSimplifyDebts
+            ? widget.sharedExpenses
+                .where((e) => e.workspaceId == activeWsId)
+                .toList()
+            : const <SharedExpense>[]);
 
     // Filter recurring bills by active workspace
-    final filteredRecurringBills = widget.activeWorkspaceName == 'All workspaces'
+    final filteredRecurringBills = isAllWorkspaces
         ? widget.recurringBills
-        : widget.recurringBills
-            .where((b) => b.workspaceId == activeWsId)
-            .toList();
+        : (canSimplifyDebts
+            ? widget.recurringBills
+                .where((b) => b.workspaceId == activeWsId)
+                .toList()
+            : const <RecurringBill>[]);
 
     // Compute effective settlements scoped to the active workspace
-    final effectiveSettlements =
-        SharedFinanceDashboardView.scopeSettlementsToWorkspace(
-      activeWorkspaceName: widget.activeWorkspaceName,
-      activeWorkspaceId: activeWsId,
-      transactions: widget.transactions,
-      settlements: widget.settlements,
-    );
+    final effectiveSettlements = (isAllWorkspaces || canSimplifyDebts)
+        ? SharedFinanceDashboardView.scopeSettlementsToWorkspace(
+            activeWorkspaceName: widget.activeWorkspaceName,
+            activeWorkspaceId: activeWsId,
+            transactions: widget.transactions,
+            settlements: widget.settlements,
+          )
+        : const <Settlement>[];
 
-    // Compute Group Balances and Minimal Debt Transfers
+    // Compute Group Balances and Simplified Debt Transfers
     final memberBalances = SharedExpenseCalcEngine.computeGroupMemberBalances(
       people: widget.people,
       sharedExpenses: filteredExpenses,
       settlements: effectiveSettlements,
     );
 
-    final debtTransfers = SharedExpenseCalcEngine.calculateSimplifiedDebts(
-      memberBalances: memberBalances,
-    );
+    // Debt simplification is disabled when viewing 'All workspaces' or when
+    // no valid workspace ID can be resolved.
+    final debtTransfers = !canSimplifyDebts
+        ? const <SimplifiedDebtTransfer>[]
+        : SharedExpenseCalcEngine.calculateSimplifiedDebts(
+            memberBalances: memberBalances,
+          );
 
     // Compute Metrics
     int totalGroupSpendPaisa = 0;
@@ -251,15 +367,28 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
     final totalGroupSpend = Money.fromPaisa(totalGroupSpendPaisa);
 
     int unsettledDebtsPaisa = 0;
-    for (final t in debtTransfers) {
-      unsettledDebtsPaisa += t.amount.paisa;
+    if (canSimplifyDebts) {
+      for (final t in debtTransfers) {
+        unsettledDebtsPaisa += t.amount.paisa;
+      }
+    } else if (isAllWorkspaces) {
+      unsettledDebtsPaisa =
+          SharedFinanceDashboardView.computeTotalUnsettledDebtPaisa(
+        people: widget.people,
+        workspaces: widget.workspaces,
+        sharedExpenses: widget.sharedExpenses,
+        transactions: widget.transactions,
+        settlements: widget.settlements,
+        activeWorkspaceName: widget.activeWorkspaceName,
+        activeWorkspaceId: activeWsId,
+      );
     }
     final totalUnsettled = Money.fromPaisa(unsettledDebtsPaisa);
 
-    // Find top contributor
+    // Find top contributor based strictly on upfront expense contributions
     GroupMemberBalance? topPayer;
     for (final m in memberBalances) {
-      if (topPayer == null || m.totalPaid.paisa > topPayer.totalPaid.paisa) {
+      if (topPayer == null || m.expensePaid.paisa > topPayer.expensePaid.paisa) {
         topPayer = m;
       }
     }
@@ -290,6 +419,8 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                 totalUnsettled: totalUnsettled,
                 topPayer: topPayer,
                 pendingBillsCount: pendingRecurring.length,
+                isAllWorkspaces: isAllWorkspaces,
+                hasValidWorkspace: canSimplifyDebts,
               ),
               const SizedBox(height: 18),
 
@@ -299,8 +430,13 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
 
               // 3. Dynamic Section Content
               if (_selectedSection == 0) ...[
-                // Overview: Minimal Transfers + Member Balances
-                _buildDebtSimplificationCard(debtTransfers, activeWsId),
+                // Overview: Simplified Transfers + Member Balances
+                _buildDebtSimplificationCard(
+                  debtTransfers,
+                  activeWsId,
+                  isAllWorkspaces: isAllWorkspaces,
+                  canSimplifyDebts: canSimplifyDebts,
+                ),
                 const SizedBox(height: 16),
                 _buildMemberBalancesGrid(memberBalances),
                 const SizedBox(height: 16),
@@ -495,7 +631,17 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
     required Money totalUnsettled,
     required GroupMemberBalance? topPayer,
     required int pendingBillsCount,
+    required bool isAllWorkspaces,
+    required bool hasValidWorkspace,
   }) {
+    final unsettledSubtitle = (!isAllWorkspaces && !hasValidWorkspace)
+        ? 'Select a valid workspace'
+        : totalUnsettled.isZero
+            ? 'All debts are balanced!'
+            : (isAllWorkspaces
+                ? 'Pending settlements across workspaces'
+                : 'Pending member settlements');
+
     return LayoutBuilder(
       builder: (context, constraints) {
         final isCompact = constraints.maxWidth < 680;
@@ -510,20 +656,18 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
           _buildMetricCard(
             title: 'UNSETTLED GROUP DEBT',
             value: totalUnsettled.formatted,
-            subtitle: totalUnsettled.isZero
-                ? 'All debts are balanced!'
-                : 'Pending member settlements',
+            subtitle: unsettledSubtitle,
             icon: Icons.balance_rounded,
             accentColor:
                 totalUnsettled.isZero ? AppTheme.brightEmerald : AppTheme.amber,
           ),
           _buildMetricCard(
             title: 'PRIMARY CONTRIBUTOR',
-            value: topPayer != null && topPayer.totalPaid.paisa > 0
+            value: topPayer != null && topPayer.expensePaid.paisa > 0
                 ? topPayer.personName
                 : 'Balanced',
-            subtitle: topPayer != null && topPayer.totalPaid.paisa > 0
-                ? 'Paid ${topPayer.totalPaid.formatted} upfront'
+            subtitle: topPayer != null && topPayer.expensePaid.paisa > 0
+                ? 'Paid ${topPayer.expensePaid.formatted} upfront'
                 : 'No contributions yet',
             icon: Icons.star_rounded,
             accentColor: const Color(0xFF60A5FA),
@@ -795,8 +939,10 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
   // Section 0: Debts & Balances
   Widget _buildDebtSimplificationCard(
     List<SimplifiedDebtTransfer> transfers,
-    String? activeWsId,
-  ) {
+    String? activeWsId, {
+    required bool isAllWorkspaces,
+    required bool canSimplifyDebts,
+  }) {
     return Container(
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
@@ -844,9 +990,13 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                       ),
                     ),
                     Text(
-                      transfers.isEmpty
-                          ? 'Zero net debt • All shared bills are fully balanced'
-                          : '${transfers.length} direct payment${transfers.length > 1 ? 's' : ''} clears all group debts',
+                      isAllWorkspaces
+                          ? 'Debt simplification is workspace-scoped'
+                          : (!canSimplifyDebts
+                              ? 'Workspace selection required'
+                              : (transfers.isEmpty
+                                  ? 'Zero net debt • All shared bills are fully balanced'
+                                  : '${transfers.length} direct payment${transfers.length > 1 ? 's' : ''} clears all group debts')),
                       style: const TextStyle(
                         fontSize: 11,
                         color: AppTheme.mutedLight,
@@ -855,7 +1005,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                   ],
                 ),
               ),
-              if (transfers.isNotEmpty)
+              if (canSimplifyDebts && transfers.isNotEmpty)
                 Container(
                   padding:
                       const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -873,7 +1023,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                           size: 13, color: AppTheme.brightEmerald),
                       SizedBox(width: 4),
                       Text(
-                        'Min Transfers',
+                        'Simplified',
                         style: TextStyle(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
@@ -885,7 +1035,33 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                 ),
             ],
           ),
-          if (transfers.isEmpty) ...[
+          if (!canSimplifyDebts) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: AppTheme.darkTeal.withValues(alpha: 0.6),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: AppTheme.borderColor),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.workspaces_outlined,
+                      size: 18, color: AppTheme.amber),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      isAllWorkspaces
+                          ? 'Debt simplification is disabled when viewing all workspaces to prevent cross-workspace transfer pairing. Please select a specific workspace to view and settle group debts.'
+                          : 'Selected workspace could not be resolved to a valid workspace ID. Please select a valid workspace to simplify and settle group debts.',
+                      style: const TextStyle(
+                          fontSize: 12, color: AppTheme.mutedLight),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ] else if (transfers.isEmpty) ...[
             const SizedBox(height: 12),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1073,7 +1249,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                           ),
                         ),
                         Text(
-                          'Paid: ${m.totalPaid.formatted} • Share: ${m.totalConsumed.formatted}',
+                          'Paid: ${m.expensePaid.formatted} • Share: ${m.expenseConsumed.formatted}',
                           style: const TextStyle(
                             fontSize: 11,
                             color: AppTheme.mutedLight,
