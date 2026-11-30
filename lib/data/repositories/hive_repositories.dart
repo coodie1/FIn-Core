@@ -1,6 +1,8 @@
 import 'package:hive/hive.dart';
 import 'dart:convert';
+import 'dart:developer' as developer;
 import '../../core/domain/entities.dart';
+import '../../core/sync/recurring_bill_sync_wire_adapter.dart';
 import '../../core/sync/transaction_sync_wire_adapter.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../features/reminders/reminder_model.dart';
@@ -141,21 +143,60 @@ class HiveReminderRepository implements IReminderRepository {
   Future<void> delete(String id) async => box.delete(id);
 }
 
+typedef CorruptRecordCallback = void Function(
+  String recordId,
+  Object error,
+  StackTrace stackTrace,
+);
+
 class HiveRecurringBillRepository implements IRecurringBillRepository {
-  HiveRecurringBillRepository(this.box);
+  HiveRecurringBillRepository(this.box, {this.onCorruptRecord});
   final Box<String> box;
+  final CorruptRecordCallback? onCorruptRecord;
 
   @override
-  Future<List<RecurringBill>> getAll({String? workspaceId}) async => box.values
-      .map((s) => RecurringBill.fromJson(_decode(s)))
-      .where((b) => workspaceId == null || b.workspaceId == workspaceId)
-      .toList()
-    ..sort((a, b) => a.nextDueDate.compareTo(b.nextDueDate));
+  Future<List<RecurringBill>> getAll({String? workspaceId}) async {
+    final list = <RecurringBill>[];
+    for (final key in box.keys) {
+      final raw = box.get(key);
+      if (raw == null) continue;
+      try {
+        final decoded = _decode(raw);
+        final bill = RecurringBillSyncWireAdapter.wireToLocal(decoded);
+        if (workspaceId == null || bill.workspaceId == workspaceId) {
+          list.add(bill);
+        }
+      } catch (e, st) {
+        final recordId = key.toString();
+        developer.log(
+          'Corrupt or unreadable recurring bill record "$recordId": $e',
+          name: 'HiveRecurringBillRepository',
+          error: e,
+          stackTrace: st,
+        );
+        onCorruptRecord?.call(recordId, e, st);
+      }
+    }
+    return list..sort((a, b) => a.nextDueDate.compareTo(b.nextDueDate));
+  }
 
   @override
   Future<RecurringBill?> getById(String id) async {
-    final s = box.get(id);
-    return s == null ? null : RecurringBill.fromJson(_decode(s));
+    final raw = box.get(id);
+    if (raw == null) return null;
+    try {
+      final decoded = _decode(raw);
+      return RecurringBillSyncWireAdapter.wireToLocal(decoded);
+    } catch (e, st) {
+      developer.log(
+        'Corrupt or unreadable recurring bill record "$id": $e',
+        name: 'HiveRecurringBillRepository',
+        error: e,
+        stackTrace: st,
+      );
+      onCorruptRecord?.call(id, e, st);
+      return null;
+    }
   }
 
   @override
@@ -164,6 +205,88 @@ class HiveRecurringBillRepository implements IRecurringBillRepository {
 
   @override
   Future<void> delete(String id) async => box.delete(id);
+
+  /// Normalizes and applies pulled recurring-bill payloads into [box].
+  ///
+  /// Deletes tombstoned entries, normalizes server wire or legacy payloads into
+  /// canonical local format without double conversion, and reports corrupt
+  /// payloads via [onCorruptRecord] without overwriting valid local data.
+  static Future<void> applyPulledEntities(
+    Box<String> box,
+    List<Map<String, dynamic>> entities, {
+    Set<String> skipEntityIds = const {},
+    CorruptRecordCallback? onCorruptRecord,
+  }) async {
+    for (final item in entities) {
+      final id = item['id']?.toString().trim();
+      if (id == null || id.isEmpty) {
+        final err = const FormatException('Pulled recurring bill missing id.');
+        developer.log(
+          'Skipping pulled recurring bill with missing id',
+          name: 'HiveRecurringBillRepository',
+          error: err,
+        );
+        onCorruptRecord?.call('<missing-id>', err, StackTrace.current);
+        continue;
+      }
+
+      if (skipEntityIds.contains(id)) {
+        continue;
+      }
+
+      if (item['is_deleted'] == true) {
+        await box.delete(id);
+        continue;
+      }
+
+      try {
+        final localJson = RecurringBillSyncWireAdapter.wireToLocalJson(item);
+        await box.put(id, jsonEncode(localJson));
+      } catch (e, st) {
+        developer.log(
+          'Failed to normalize pulled recurring bill "$id": $e',
+          name: 'HiveRecurringBillRepository',
+          error: e,
+          stackTrace: st,
+        );
+        onCorruptRecord?.call(id, e, st);
+      }
+    }
+  }
+
+  /// Updates persisted `version` and `syncedVersion` on locally stored
+  /// recurring bills after the server accepts outbound mutations.
+  static Future<void> applyAcceptedVersions(
+    Box<String> box,
+    List<Map<String, dynamic>> acceptedEntities,
+  ) async {
+    for (final item in acceptedEntities) {
+      final id = item['entity_id']?.toString().trim();
+      final newVer = item['new_version'];
+      if (id == null || id.isEmpty || newVer is! int || newVer < 1) {
+        continue;
+      }
+      final raw = box.get(id);
+      if (raw == null) continue;
+      try {
+        final decoded = _decode(raw);
+        final bill = RecurringBillSyncWireAdapter.wireToLocal(decoded);
+        final nextSyncedVer =
+            (bill.syncedVersion != null && bill.syncedVersion! > newVer)
+                ? bill.syncedVersion!
+                : newVer;
+        final nextVersion =
+            bill.version > nextSyncedVer ? bill.version : nextSyncedVer;
+        final updated = bill.copyWith(
+          version: nextVersion,
+          syncedVersion: nextSyncedVer,
+        );
+        await box.put(id, _encode(updated.toJson()));
+      } catch (_) {
+        // Leave corrupted entry untouched; read path logs corruption
+      }
+    }
+  }
 }
 
 class HiveBudgetRepository implements IBudgetRepository {

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:developer' as developer;
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:provider/provider.dart';
@@ -77,7 +78,17 @@ Future<void> main() async {
   final hiveWorkspaces = HiveWorkspaceRepository(workspacesBox);
   final hiveExpenses = HiveSharedExpenseRepository(expensesBox);
   final reminders = HiveReminderRepository(remindersBox);
-  final recurringBills = HiveRecurringBillRepository(recurringBillsBox);
+  final recurringBills = HiveRecurringBillRepository(
+    recurringBillsBox,
+    onCorruptRecord: (id, error, stack) {
+      developer.log(
+        'Recurring bill storage read error for "$id": $error',
+        name: 'UdharBook.Storage',
+        error: error,
+        stackTrace: stack,
+      );
+    },
+  );
   final budgets = HiveBudgetRepository(budgetsBox);
 
   // Cloud Sync & Auth Infrastructure
@@ -98,6 +109,22 @@ Future<void> main() async {
     getActiveUserId: () => authService.currentUser?.id,
     getActiveSessionId: () => authService.sessionId,
     onApplyPulledEntities: (entityType, entities) async {
+      if (entityType.contains('recurring_bill')) {
+        await HiveRecurringBillRepository.applyPulledEntities(
+          recurringBillsBox,
+          entities,
+          onCorruptRecord: (id, error, stack) {
+            developer.log(
+              'Failed to apply pulled recurring bill "$id": $error',
+              name: 'UdharBook.Sync',
+              error: error,
+              stackTrace: stack,
+            );
+          },
+        );
+        return;
+      }
+
       for (final item in entities) {
         final id = item['id']?.toString();
         if (id == null) continue;
@@ -144,12 +171,6 @@ Future<void> main() async {
           } else {
             await remindersBox.put(id, jsonStr);
           }
-        } else if (entityType.contains('recurring_bill')) {
-          if (isDeleted) {
-            await recurringBillsBox.delete(id);
-          } else {
-            await recurringBillsBox.put(id, jsonStr);
-          }
         } else if (entityType.contains('budget')) {
           if (isDeleted) {
             await budgetsBox.delete(id);
@@ -157,6 +178,14 @@ Future<void> main() async {
             await budgetsBox.put(id, jsonStr);
           }
         }
+      }
+    },
+    onEntitiesAccepted: (entityType, accepted) async {
+      if (entityType == 'recurring_bill' || entityType == 'recurring_bills') {
+        await HiveRecurringBillRepository.applyAcceptedVersions(
+          recurringBillsBox,
+          accepted,
+        );
       }
     },
   );

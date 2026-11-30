@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'recurring_bill_sync_wire_adapter.dart';
 import 'sync_models.dart';
 import 'sync_queue.dart';
 import 'transaction_sync_wire_adapter.dart';
@@ -38,16 +39,79 @@ class SyncResult {
   });
 }
 
+class _SkippedRecurringPullInfo {
+  final int? documentVersion;
+  final int? serverVersion;
+
+  const _SkippedRecurringPullInfo({
+    this.documentVersion,
+    this.serverVersion,
+  });
+
+  _SkippedRecurringPullInfo mergeWith({
+    int? nextDocVersion,
+    int? nextServerVersion,
+  }) {
+    final mergedDoc = nextDocVersion ?? documentVersion;
+    final currentSv = serverVersion;
+    final int? mergedSv;
+    if (currentSv == null) {
+      mergedSv = nextServerVersion;
+    } else if (nextServerVersion == null) {
+      mergedSv = currentSv;
+    } else {
+      mergedSv = nextServerVersion < currentSv ? nextServerVersion : currentSv;
+    }
+    return _SkippedRecurringPullInfo(
+      documentVersion: mergedDoc,
+      serverVersion: mergedSv,
+    );
+  }
+}
+
+class _GuardedPullResult {
+  final bool cancelled;
+  final String? cancelError;
+  final int itemsPulled;
+  final int cursorVersion;
+  final int maxSeenVersion;
+  final List<String> corruptErrors;
+  final int? lowestFailedServerVersion;
+  final Map<String, _SkippedRecurringPullInfo> skippedRecurring;
+
+  const _GuardedPullResult({
+    this.cancelled = false,
+    this.cancelError,
+    this.itemsPulled = 0,
+    required this.cursorVersion,
+    required this.maxSeenVersion,
+    this.corruptErrors = const [],
+    this.lowestFailedServerVersion,
+    this.skippedRecurring = const {},
+  });
+
+  bool get hasCorruption => corruptErrors.isNotEmpty;
+}
+
 class SyncEngine {
+  static const int defaultMaxRecurringBillRetries = 3;
+
   final ISyncQueue queue;
   final ISyncTransport transport;
   final EntityMerger onApplyPulledEntities;
+  final Future<void> Function(
+    String entityType,
+    List<Map<String, dynamic>> acceptedEntities,
+  )? onEntitiesAccepted;
   final bool Function()? isAuthenticated;
   final String? Function()? getActiveUserId;
   final String? Function()? getActiveSessionId;
+  final int maxRecurringBillRetries;
 
   final StreamController<SyncStatus> _statusController =
       StreamController<SyncStatus>.broadcast();
+  final Map<String, int> _knownEntityVersions = {};
+  final Set<String> _pendingDequeueKeys = {};
   SyncStatus _status = const SyncStatus();
   bool _isSyncing = false;
   bool _isBlocked = false;
@@ -58,19 +122,38 @@ class SyncEngine {
     required this.queue,
     required this.transport,
     required this.onApplyPulledEntities,
+    this.onEntitiesAccepted,
     this.isAuthenticated,
     this.getActiveUserId,
     this.getActiveSessionId,
-  });
+    this.maxRecurringBillRetries = defaultMaxRecurringBillRetries,
+  }) : assert(maxRecurringBillRetries >= 1);
 
   SyncStatus get status => _status;
   Stream<SyncStatus> get statusStream => _statusController.stream;
   bool get isSyncing => _isSyncing;
   bool get isBlocked => _isBlocked;
 
+  static bool _isRecurringBillType(String entityType) =>
+      entityType == 'recurring_bill' || entityType == 'recurring_bills';
+
+  static String _canonicalEntityType(String entityType) =>
+      _isRecurringBillType(entityType) ? 'recurring_bill' : entityType;
+
+  /// Returns true while [storageKey] is server-accepted and queued for removal.
+  bool isOperationPendingDequeue(String storageKey) =>
+      _pendingDequeueKeys.contains(storageKey);
+
+  /// Returns the latest server-acknowledged version tracked for an entity
+  /// during pull or push acknowledgements in this session.
+  int? knownEntityVersion(String entityType, String entityId) =>
+      _knownEntityVersions['${_canonicalEntityType(entityType)}:$entityId'];
+
   /// Immediately blocks new synchronization requests (e.g. during logout teardown).
   void blockSync() {
     _isBlocked = true;
+    _knownEntityVersions.clear();
+    _pendingDequeueKeys.clear();
     _updateStatus(_status.copyWith(state: SyncState.idle));
   }
 
@@ -83,6 +166,7 @@ class SyncEngine {
   void cancelInFlightSync() {
     _isSyncCancelled = true;
     _syncGeneration++;
+    _pendingDequeueKeys.clear();
     _isSyncing = false;
   }
 
@@ -96,6 +180,259 @@ class SyncEngine {
     await queue.enqueue(op);
     final count = await queue.count(workspaceId: op.workspaceId);
     _updateStatus(_status.copyWith(pendingOperationsCount: count));
+  }
+
+  Future<_GuardedPullResult> _executeGuardedPull({
+    required String workspaceId,
+    required int initialSinceVersion,
+    required bool Function() isSessionStillValid,
+    String cancelContext = 'pull',
+  }) async {
+    int currentSinceVersion = initialSinceVersion;
+    String? currentAfterId;
+    int maxSeenVersion = initialSinceVersion;
+    int pulledCount = 0;
+
+    final skippedRecurring = <String, _SkippedRecurringPullInfo>{};
+    final corruptErrors = <String>[];
+    int? lowestFailedServerVersion;
+
+    void recordFailure(String reason, dynamic rawServerVer) {
+      corruptErrors.add(reason);
+      if (rawServerVer is int && rawServerVer >= 1) {
+        if (lowestFailedServerVersion == null ||
+            rawServerVer < lowestFailedServerVersion!) {
+          lowestFailedServerVersion = rawServerVer;
+        }
+      }
+    }
+
+    _GuardedPullResult cancelledResult(String stage) => _GuardedPullResult(
+          cancelled: true,
+          cancelError: 'Sync cancelled: session invalidated $stage ($cancelContext)',
+          itemsPulled: pulledCount,
+          cursorVersion: initialSinceVersion,
+          maxSeenVersion: maxSeenVersion,
+          corruptErrors: corruptErrors,
+          lowestFailedServerVersion: lowestFailedServerVersion,
+          skippedRecurring: skippedRecurring,
+        );
+
+    while (true) {
+      if (!isSessionStillValid()) {
+        return cancelledResult('before pull request');
+      }
+
+      final pullResponse = await transport.pull(
+        workspaceId: workspaceId,
+        sinceVersion: currentSinceVersion,
+        afterId: currentAfterId,
+      );
+
+      if (!isSessionStillValid()) {
+        return cancelledResult('after pull response');
+      }
+
+      final entitiesRaw =
+          (pullResponse['entities'] as Map?)?.cast<String, dynamic>() ?? {};
+      final pageMaxVersion =
+          pullResponse['max_version'] as int? ?? currentSinceVersion;
+      if (pageMaxVersion > maxSeenVersion) {
+        maxSeenVersion = pageMaxVersion;
+      }
+      final hasMore = pullResponse['has_more'] as bool? ?? false;
+      final nextCursorId = pullResponse['next_cursor_id'] as String?;
+
+      final pendingQueueOps = await queue.peekBatch(
+        limit: 10000,
+        workspaceId: workspaceId,
+      );
+      if (!isSessionStillValid()) {
+        return cancelledResult('before applying entities');
+      }
+      final pendingRecurringIds = <String>{
+        for (final op in pendingQueueOps)
+          if (_isRecurringBillType(op.entityType)) op.entityId,
+      };
+
+      for (final entry in entitiesRaw.entries) {
+        if (!isSessionStillValid()) {
+          return cancelledResult('before applying ${entry.key}');
+        }
+
+        final rawValue = entry.value;
+        if (rawValue is! List) {
+          if (rawValue != null && _isRecurringBillType(entry.key)) {
+            recordFailure(
+              'Pulled ${entry.key} payload is not a List',
+              null,
+            );
+          }
+          continue;
+        }
+        if (rawValue.isEmpty) continue;
+
+        if (_isRecurringBillType(entry.key)) {
+          final applyList = <Map<String, dynamic>>[];
+          for (final rawItem in rawValue) {
+            if (rawItem is! Map) {
+              recordFailure(
+                'Pulled recurring bill entry is not a Map',
+                null,
+              );
+              continue;
+            }
+            final item = Map<String, dynamic>.from(rawItem);
+            final id = item['id']?.toString().trim();
+            if (id == null || id.isEmpty) {
+              recordFailure(
+                'Pulled recurring bill missing id',
+                item['server_version'],
+              );
+              continue;
+            }
+            final rawDocVer = item['version'];
+            final docVer =
+                (rawDocVer is int && rawDocVer >= 1) ? rawDocVer : null;
+            final rawSv = item['server_version'];
+            final sv = (rawSv is int && rawSv >= 1) ? rawSv : null;
+
+            if (pendingRecurringIds.contains(id)) {
+              final prev = skippedRecurring[id];
+              skippedRecurring[id] = prev == null
+                  ? _SkippedRecurringPullInfo(
+                      documentVersion: docVer,
+                      serverVersion: sv,
+                    )
+                  : prev.mergeWith(
+                      nextDocVersion: docVer,
+                      nextServerVersion: sv,
+                    );
+              if (docVer != null && isSessionStillValid()) {
+                _knownEntityVersions['recurring_bill:$id'] = docVer;
+              }
+              continue;
+            }
+
+            if (item['is_deleted'] == true) {
+              if (!isSessionStillValid()) {
+                return cancelledResult('before recurring tombstone apply');
+              }
+              _knownEntityVersions.remove('recurring_bill:$id');
+              applyList.add(item);
+              pulledCount++;
+              continue;
+            }
+
+            try {
+              final parsedBill =
+                  RecurringBillSyncWireAdapter.wireToLocal(item);
+              if (!isSessionStillValid()) {
+                return cancelledResult('after recurring validation');
+              }
+              _knownEntityVersions['recurring_bill:$id'] = parsedBill.version;
+              applyList.add(item);
+              pulledCount++;
+            } catch (e) {
+              recordFailure(
+                'Pulled recurring bill $id corrupt: $e',
+                sv,
+              );
+            }
+          }
+
+          if (applyList.isNotEmpty) {
+            if (!isSessionStillValid()) {
+              return cancelledResult('before writing recurring bills');
+            }
+            await onApplyPulledEntities(entry.key, applyList);
+            if (!isSessionStillValid()) {
+              return cancelledResult('after writing recurring bills');
+            }
+          }
+        } else {
+          final validList = <Map<String, dynamic>>[];
+          for (final rawItem in rawValue) {
+            if (rawItem is! Map) {
+              recordFailure(
+                'Pulled ${entry.key} entry is not a Map',
+                null,
+              );
+              continue;
+            }
+            validList.add(Map<String, dynamic>.from(rawItem));
+          }
+          if (validList.isEmpty) continue;
+
+          if (!isSessionStillValid()) {
+            return cancelledResult('before applying ${entry.key}');
+          }
+          for (final item in validList) {
+            final id = item['id']?.toString().trim();
+            if (id == null || id.isEmpty) continue;
+            if (item['is_deleted'] == true) {
+              _knownEntityVersions
+                  .remove('${_canonicalEntityType(entry.key)}:$id');
+            } else if (item['version'] is int &&
+                (item['version'] as int) >= 1) {
+              _knownEntityVersions['${_canonicalEntityType(entry.key)}:$id'] =
+                  item['version'] as int;
+            }
+          }
+          await onApplyPulledEntities(entry.key, validList);
+          if (!isSessionStillValid()) {
+            return cancelledResult('after applying ${entry.key}');
+          }
+          pulledCount += validList.length;
+        }
+      }
+
+      if (!hasMore || corruptErrors.isNotEmpty) {
+        break;
+      }
+
+      // Guard against broken servers or mocks returning has_more=true without
+      // advancing either version or composite tie-breaker cursor.
+      if (pageMaxVersion <= currentSinceVersion &&
+          nextCursorId == currentAfterId) {
+        break;
+      }
+
+      currentSinceVersion = pageMaxVersion;
+      currentAfterId = nextCursorId;
+    }
+
+    if (!isSessionStillValid()) {
+      return cancelledResult('before finalizing pull cursor');
+    }
+
+    final int safeCursorVersion;
+    if (corruptErrors.isNotEmpty) {
+      if (lowestFailedServerVersion != null) {
+        final beforeFailed = lowestFailedServerVersion! - 1;
+        if (beforeFailed < initialSinceVersion) {
+          safeCursorVersion = initialSinceVersion;
+        } else if (beforeFailed > maxSeenVersion) {
+          safeCursorVersion = maxSeenVersion;
+        } else {
+          safeCursorVersion = beforeFailed;
+        }
+      } else {
+        safeCursorVersion = initialSinceVersion;
+      }
+    } else {
+      safeCursorVersion = maxSeenVersion;
+    }
+
+    return _GuardedPullResult(
+      cancelled: false,
+      itemsPulled: pulledCount,
+      cursorVersion: safeCursorVersion,
+      maxSeenVersion: maxSeenVersion,
+      corruptErrors: corruptErrors,
+      lowestFailedServerVersion: lowestFailedServerVersion,
+      skippedRecurring: skippedRecurring,
+    );
   }
 
   /// Run complete synchronization cycle for a workspace
@@ -153,7 +490,7 @@ class SyncEngine {
 
     try {
       // -----------------------------------------------------------
-      // 1. PULL PHASE (with multi-page cursor continuation)
+      // 1. PULL PHASE (via reusable guarded pull pipeline)
       // -----------------------------------------------------------
       if (!isSessionStillValid()) {
         return SyncResult(
@@ -164,63 +501,28 @@ class SyncEngine {
 
       _updateStatus(_status.copyWith(state: SyncState.pulling));
 
-      int currentSinceVersion = _status.lastSyncVersion;
-      String? currentAfterId;
-      int maxVersion = currentSinceVersion;
+      final int pullStartVersion = _status.lastSyncVersion;
+      final primaryPull = await _executeGuardedPull(
+        workspaceId: workspaceId,
+        initialSinceVersion: pullStartVersion,
+        isSessionStillValid: isSessionStillValid,
+        cancelContext: 'primary pull',
+      );
 
-      while (true) {
-        if (!isSessionStillValid()) {
-          return SyncResult(
-            success: false,
-            error: 'Sync cancelled: session invalidated during pull',
-          );
-        }
-
-        final pullResponse = await transport.pull(
-          workspaceId: workspaceId,
-          sinceVersion: currentSinceVersion,
-          afterId: currentAfterId,
+      if (primaryPull.cancelled) {
+        return SyncResult(
+          success: false,
+          error: primaryPull.cancelError,
         );
-
-        if (!isSessionStillValid()) {
-          return SyncResult(
-            success: false,
-            error: 'Sync cancelled: session invalidated after pull response',
-          );
-        }
-
-        final entitiesRaw =
-            (pullResponse['entities'] as Map?)?.cast<String, dynamic>() ?? {};
-        maxVersion = pullResponse['max_version'] as int? ?? currentSinceVersion;
-        final hasMore = pullResponse['has_more'] as bool? ?? false;
-        final nextCursorId = pullResponse['next_cursor_id'] as String?;
-
-        for (final entry in entitiesRaw.entries) {
-          if (!isSessionStillValid()) {
-            return SyncResult(
-              success: false,
-              error:
-                  'Sync cancelled: session invalidated before applying entities',
-            );
-          }
-
-          final list = (entry.value as List<dynamic>?)
-                  ?.map((e) => e as Map<String, dynamic>)
-                  .toList() ??
-              [];
-          if (list.isNotEmpty) {
-            itemsPulled += list.length;
-            await onApplyPulledEntities(entry.key, list);
-          }
-        }
-
-        if (!hasMore) {
-          break;
-        }
-
-        currentSinceVersion = maxVersion;
-        currentAfterId = nextCursorId;
       }
+
+      itemsPulled += primaryPull.itemsPulled;
+      int maxVersion = primaryPull.cursorVersion;
+      final unreconciledSkipped = Map<String, _SkippedRecurringPullInfo>.from(
+        primaryPull.skippedRecurring,
+      );
+      final corruptPullErrors = List<String>.from(primaryPull.corruptErrors);
+      int? lowestFailedServerVersion = primaryPull.lowestFailedServerVersion;
 
       // -----------------------------------------------------------
       // 2. MERGE PHASE
@@ -234,7 +536,7 @@ class SyncEngine {
       _updateStatus(_status.copyWith(state: SyncState.idle));
 
       // -----------------------------------------------------------
-      // 3. PUSH PHASE (Drain Queue in Batches of 50)
+      // 3. PUSH PHASE (Entity-serialized for recurring bills, batches of 50)
       // -----------------------------------------------------------
       if (!isSessionStillValid()) {
         return SyncResult(
@@ -245,6 +547,50 @@ class SyncEngine {
       _updateStatus(_status.copyWith(state: SyncState.pushing));
 
       final seenStorageKeys = <String>{};
+      final retainedRejectedRecurringKeys = <String>{};
+      final retainedRejectedRecurringEntityIds = <String>{};
+      final retainedRejectedRecurringErrors = <String>[];
+      final lostRecurringErrors = <String>[];
+      final serverWinsRebasedClientVersion = <String, int>{};
+      bool needsPostPushReconcile = false;
+
+      Future<int> handleFailedRecurringOp(
+        PendingSyncOperation op,
+        String errorMessage, {
+        bool allowQuarantine = true,
+      }) async {
+        final key = op.effectiveStorageKey;
+        if (allowQuarantine &&
+            op.retryCount + 1 >= maxRecurringBillRetries) {
+          final raw = op.rawPayload ??
+              (queue is HiveSyncQueue
+                  ? (queue as HiveSyncQueue).box.get(key)
+                  : null) ??
+              op.serialize();
+          try {
+            await queue.quarantineRecord(
+              key,
+              raw,
+              errorCategory: QuarantineErrorCategory.invalidSchema,
+              errorMessage: errorMessage,
+            );
+            retainedRejectedRecurringKeys.remove(key);
+            retainedRejectedRecurringEntityIds.add(op.entityId);
+            retainedRejectedRecurringErrors.add(
+              '$errorMessage (quarantined after ${op.retryCount + 1} attempts)',
+            );
+            return 1;
+          } catch (_) {
+            // Quarantine failed: fall through to non-destructive retry retention
+          }
+        }
+
+        await queue.incrementRetry(key);
+        final isNew = retainedRejectedRecurringKeys.add(key);
+        retainedRejectedRecurringEntityIds.add(op.entityId);
+        retainedRejectedRecurringErrors.add(errorMessage);
+        return isNew ? 1 : 0;
+      }
 
       while (true) {
         if (!isSessionStillValid()) {
@@ -254,117 +600,198 @@ class SyncEngine {
           );
         }
 
-        final batch =
-            await queue.peekBatch(limit: 50, workspaceId: workspaceId);
-        if (batch.isEmpty) break;
+        int scanLimit = 50 + retainedRejectedRecurringKeys.length;
+        late List<PendingSyncOperation> pushCandidates;
+        var quarantinedOwnershipCount = 0;
 
-        // Strict Ownership Enforcement: Quarantine unattributed or mismatched operations
-        final validOps = <PendingSyncOperation>[];
-        var quarantinedThisBatch = 0;
-
-        for (final op in batch) {
-          final storageKey = op.storageKey ?? op.id;
-
-          if (getActiveUserId != null &&
-              (op.userId == null || op.userId != startUserId)) {
-            // Progress safeguard: detect and abort if the exact same storage key repeats
-            if (seenStorageKeys.contains(storageKey)) {
-              return SyncResult(
-                success: false,
-                error:
-                    'Sync loop detected: storage key "$storageKey" was already processed but remains in queue.',
-                itemsPulled: itemsPulled,
-                itemsPushed: itemsPushed,
-                conflictsCount: conflictsCount,
-              );
-            }
-            seenStorageKeys.add(storageKey);
-
-            final isLegacy = op.userId == null;
-            final category = isLegacy
-                ? QuarantineErrorCategory.unattributedLegacyOperation
-                : QuarantineErrorCategory.sessionOwnerMismatch;
-            final message = isLegacy
-                ? 'Legacy operation lacks user ownership (unattributed_legacy_operation)'
-                : 'Session user "$startUserId" does not match operation owner "${op.userId}" (session_owner_mismatch)';
-
-            final raw = op.rawPayload ??
-                (queue is HiveSyncQueue
-                    ? (queue as HiveSyncQueue).box.get(storageKey)
-                    : null) ??
-                op.serialize();
-
-            try {
-              await queue.quarantineRecord(
-                storageKey,
-                raw,
-                errorCategory: category,
-                errorMessage: message,
-              );
-              quarantinedThisBatch++;
-            } catch (e) {
-              // Quarantine failure: preserve active queue record and abort affected sync
-              return SyncResult(
-                success: false,
-                error:
-                    'Failed to quarantine operation $storageKey with invalid ownership: $e',
-                itemsPulled: itemsPulled,
-                itemsPushed: itemsPushed,
-                conflictsCount: conflictsCount,
-              );
-            }
-          } else {
-            validOps.add(op);
+        while (true) {
+          final batch = await queue.peekBatch(
+            limit: scanLimit,
+            workspaceId: workspaceId,
+          );
+          if (batch.isEmpty) {
+            pushCandidates = const [];
+            break;
           }
+
+          final validOps = <PendingSyncOperation>[];
+          var quarantinedThisScan = 0;
+
+          for (final op in batch) {
+            final storageKey = op.storageKey ?? op.id;
+
+            if (getActiveUserId != null &&
+                (op.userId == null || op.userId != startUserId)) {
+              if (seenStorageKeys.contains(storageKey)) {
+                return SyncResult(
+                  success: false,
+                  error:
+                      'Sync loop detected: storage key "$storageKey" was already processed but remains in queue.',
+                  itemsPulled: itemsPulled,
+                  itemsPushed: itemsPushed,
+                  conflictsCount: conflictsCount,
+                );
+              }
+              seenStorageKeys.add(storageKey);
+
+              final isLegacy = op.userId == null;
+              final category = isLegacy
+                  ? QuarantineErrorCategory.unattributedLegacyOperation
+                  : QuarantineErrorCategory.sessionOwnerMismatch;
+              final message = isLegacy
+                  ? 'Legacy operation lacks user ownership (unattributed_legacy_operation)'
+                  : 'Session user "$startUserId" does not match operation owner "${op.userId}" (session_owner_mismatch)';
+
+              final raw = op.rawPayload ??
+                  (queue is HiveSyncQueue
+                      ? (queue as HiveSyncQueue).box.get(storageKey)
+                      : null) ??
+                  op.serialize();
+
+              try {
+                await queue.quarantineRecord(
+                  storageKey,
+                  raw,
+                  errorCategory: category,
+                  errorMessage: message,
+                );
+                quarantinedThisScan++;
+                quarantinedOwnershipCount++;
+              } catch (e) {
+                return SyncResult(
+                  success: false,
+                  error:
+                      'Failed to quarantine operation $storageKey with invalid ownership: $e',
+                  itemsPulled: itemsPulled,
+                  itemsPushed: itemsPushed,
+                  conflictsCount: conflictsCount,
+                );
+              }
+            } else {
+              validOps.add(op);
+            }
+          }
+
+          if (validOps.isEmpty && quarantinedThisScan > 0) {
+            final remaining = await queue.count(workspaceId: workspaceId);
+            if (remaining == 0) {
+              pushCandidates = const [];
+              break;
+            }
+            continue;
+          }
+
+          // Filter locked/retained recurring items and serialize same-entity
+          // recurring-bill mutations so at most ONE mutation per recurring bill
+          // entity enters any single push batch.
+          final batchRecurringEntityIds = <String>{};
+          final selected = <PendingSyncOperation>[];
+          for (final op in validOps) {
+            if (retainedRejectedRecurringKeys
+                    .contains(op.effectiveStorageKey) ||
+                retainedRejectedRecurringEntityIds.contains(op.entityId)) {
+              continue;
+            }
+            if (_isRecurringBillType(op.entityType) &&
+                !batchRecurringEntityIds.add(op.entityId)) {
+              continue;
+            }
+            selected.add(op);
+            if (selected.length >= 50) {
+              break;
+            }
+          }
+
+          // If batch selection skipped deferred/locked items and the queue may
+          // have more items beyond scanLimit, expand the scan window.
+          if (selected.length < 50 && batch.length >= scanLimit) {
+            scanLimit += 50;
+            continue;
+          }
+
+          pushCandidates = selected;
+          break;
         }
 
-        if (validOps.isEmpty) {
-          // All peeked operations in this batch were quarantined.
-          // Progress safeguard: ensure progress was made and active queue was drained
-          if (quarantinedThisBatch == 0) {
-            return SyncResult(
-              success: false,
-              error: 'Sync engine stalled: no progress made on queue',
-              itemsPulled: itemsPulled,
-              itemsPushed: itemsPushed,
-              conflictsCount: conflictsCount,
-            );
+        if (pushCandidates.isEmpty) {
+          if (quarantinedOwnershipCount > 0) {
+            // Queue might still contain valid ops scanned after quarantine
+            final remaining = await queue.count(workspaceId: workspaceId);
+            if (remaining > 0 &&
+                retainedRejectedRecurringKeys.length < remaining) {
+              continue;
+            }
+          }
+          break;
+        }
+
+        final preparedOps = <PendingSyncOperation>[];
+        final changes = <Map<String, dynamic>>[];
+        var newlyResolvedOrRetainedThisRound = 0;
+
+        for (final op in pushCandidates) {
+          if (preparedOps.length >= 50) {
+            break;
+          }
+          Map<String, dynamic> data = op.snapshot;
+          var effectiveClientVersion = op.clientVersion;
+          if (op.action != 'delete' &&
+              _isRecurringBillType(op.entityType) &&
+              serverWinsRebasedClientVersion.containsKey(op.entityId)) {
+            final rebased = serverWinsRebasedClientVersion[op.entityId]!;
+            if (effectiveClientVersion > rebased) {
+              effectiveClientVersion = rebased;
+            }
           }
 
-          final remaining = await queue.count(workspaceId: workspaceId);
-          if (remaining == 0) {
+          if (op.action != 'delete' &&
+              (op.entityType == 'transaction' ||
+                  op.entityType == 'transactions' ||
+                  op.entityType == 'ledger_transactions')) {
+            final fallbackWs =
+                op.workspaceId.isNotEmpty ? op.workspaceId : workspaceId;
+            data = TransactionSyncWireAdapter.normalizeOutbound(
+              op.snapshot,
+              fallbackWorkspaceId: fallbackWs,
+              fallbackEntityId: op.entityId,
+              fallbackTimestamp: op.createdAt,
+            );
+          } else if (op.action != 'delete' &&
+              _isRecurringBillType(op.entityType)) {
+            final fallbackWs =
+                op.workspaceId.isNotEmpty ? op.workspaceId : workspaceId;
+            try {
+              data = RecurringBillSyncWireAdapter.normalizeOutbound(
+                op.snapshot,
+                fallbackWorkspaceId: fallbackWs,
+                fallbackEntityId: op.entityId,
+                fallbackTimestamp: op.createdAt,
+              );
+            } catch (e) {
+              newlyResolvedOrRetainedThisRound += await handleFailedRecurringOp(
+                op,
+                'Recurring bill ${op.entityId} normalization failed: $e',
+              );
+              continue;
+            }
+          }
+          preparedOps.add(op);
+          changes.add({
+            'entity_type': op.entityType,
+            'entity_id': op.entityId,
+            'action': op.action,
+            'client_version': effectiveClientVersion,
+            'data': data,
+            'client_timestamp': op.createdAt.toIso8601String(),
+          });
+        }
+
+        if (changes.isEmpty) {
+          if (newlyResolvedOrRetainedThisRound == 0) {
             break;
           }
           continue;
         }
-
-        final changes = validOps
-            .map((op) {
-              Map<String, dynamic> data = op.snapshot;
-              if (op.action != 'delete' &&
-                  (op.entityType == 'transaction' ||
-                      op.entityType == 'transactions' ||
-                      op.entityType == 'ledger_transactions')) {
-                final fallbackWs = op.workspaceId.isNotEmpty
-                    ? op.workspaceId
-                    : workspaceId;
-                data = TransactionSyncWireAdapter.normalizeOutbound(
-                  op.snapshot,
-                  fallbackWorkspaceId: fallbackWs,
-                  fallbackEntityId: op.entityId,
-                  fallbackTimestamp: op.createdAt,
-                );
-              }
-              return {
-                'entity_type': op.entityType,
-                'entity_id': op.entityId,
-                'action': op.action,
-                'client_version': op.clientVersion,
-                'data': data,
-                'client_timestamp': op.createdAt.toIso8601String(),
-              };
-            })
-            .toList();
 
         if (!isSessionStillValid()) {
           return SyncResult(
@@ -388,53 +815,433 @@ class SyncEngine {
         final accepted = pushResponse['accepted'] as List<dynamic>? ?? [];
         final conflicts = pushResponse['conflicts'] as List<dynamic>? ?? [];
         final rolledBack = (pushResponse['rolled_back'] as List<dynamic>?)
-                ?.map((e) => e.toString())
+                ?.map((e) => e is Map
+                    ? (e['entity_id']?.toString() ?? '')
+                    : e.toString())
+                .where((id) => id.isNotEmpty)
                 .toList() ??
             [];
 
         itemsPushed += accepted.length;
         conflictsCount += conflicts.length;
 
-        // Dequeue accepted operations by actual storage key
-        final acceptedIds =
-            accepted.map((a) => a['entity_id'].toString()).toSet();
-        final opsToRemove = validOps
-            .where((op) => acceptedIds.contains(op.entityId))
-            .map((op) => op.storageKey ?? op.id)
-            .toList();
+        // Track acknowledged counts per entity_id
+        final acceptedCountsById = <String, int>{};
+        final acceptedNewVersionById = <String, int>{};
+        final acceptedRecurring = <Map<String, dynamic>>[];
+        for (final rawItem in accepted) {
+          if (rawItem is! Map) continue;
+          final map = Map<String, dynamic>.from(rawItem);
+          final entityId = map['entity_id']?.toString();
+          if (entityId == null || entityId.isEmpty) continue;
+          acceptedCountsById[entityId] =
+              (acceptedCountsById[entityId] ?? 0) + 1;
+          final entityType = map['entity_type']?.toString() ?? '';
+          final newVer = map['new_version'];
+          if (newVer is int && newVer >= 1 && entityType.isNotEmpty) {
+            _knownEntityVersions[
+                '${_canonicalEntityType(entityType)}:$entityId'] = newVer;
+            acceptedNewVersionById[entityId] = newVer;
+            if (_isRecurringBillType(entityType)) {
+              acceptedRecurring.add(map);
+            }
+          }
+        }
 
-        await queue.dequeue(opsToRemove);
+        final acceptedConsumed = <String, int>{};
+        final opsToRemove = <String>[];
+        final acceptedOpKeys = <String>{};
+        final acceptedRecurringEntityOps = <PendingSyncOperation>[];
+        for (final op in preparedOps) {
+          final allowedCount = acceptedCountsById[op.entityId] ?? 0;
+          final used = acceptedConsumed[op.entityId] ?? 0;
+          if (used < allowedCount) {
+            acceptedConsumed[op.entityId] = used + 1;
+            final key = op.effectiveStorageKey;
+            opsToRemove.add(key);
+            acceptedOpKeys.add(key);
+            if (_isRecurringBillType(op.entityType)) {
+              acceptedRecurringEntityOps.add(op);
+              if (op.action == 'delete') {
+                _knownEntityVersions.remove('recurring_bill:${op.entityId}');
+                unreconciledSkipped.remove(op.entityId);
+              } else {
+                final skippedInfo = unreconciledSkipped[op.entityId];
+                final skippedDocVer = skippedInfo?.documentVersion;
+                final newVer = acceptedNewVersionById[op.entityId];
+                final hadConcurrentMerge =
+                    (skippedDocVer != null && skippedDocVer > op.clientVersion) ||
+                        (newVer != null &&
+                            newVer > op.clientVersion + 1 &&
+                            op.clientVersion >= 1);
+                if (hadConcurrentMerge) {
+                  needsPostPushReconcile = true;
+                }
+                unreconciledSkipped.remove(op.entityId);
+              }
+            }
+          }
+        }
 
-        // Handle conflicts
+        // Guard accepted keys across both version persistence & dequeue so a
+        // concurrent save between them cannot double-count the accepted op or
+        // assign a stale client_version.
+        _pendingDequeueKeys.addAll(opsToRemove);
+        try {
+          if (acceptedRecurring.isNotEmpty && onEntitiesAccepted != null) {
+            await onEntitiesAccepted!('recurring_bill', acceptedRecurring);
+          }
+          if (opsToRemove.isNotEmpty) {
+            await queue.dequeue(opsToRemove);
+          }
+        } finally {
+          _pendingDequeueKeys.removeAll(opsToRemove);
+        }
+
+        if (!isSessionStillValid()) {
+          return SyncResult(
+            success: false,
+            error: 'Sync cancelled: session invalidated after push ack',
+          );
+        }
+
+        // Check whether any recurring entity whose upsert was accepted STILL has
+        // subsequent local edits queued (so reconcile waits until queue drains).
+        if (acceptedRecurringEntityOps.isNotEmpty) {
+          final remainingOps = await queue.peekBatch(
+            limit: 10000,
+            workspaceId: workspaceId,
+          );
+          final remainingIds = <String>{
+            for (final q in remainingOps)
+              if (_isRecurringBillType(q.entityType)) q.entityId,
+          };
+          for (final op in acceptedRecurringEntityOps) {
+            if (remainingIds.contains(op.entityId)) {
+              // Another local mutation is still pending for this entity
+              unreconciledSkipped.putIfAbsent(
+                op.entityId,
+                () => _SkippedRecurringPullInfo(
+                  documentVersion: acceptedNewVersionById[op.entityId],
+                ),
+              );
+            }
+          }
+        }
+
+        // Handle conflicts strictly 1-to-1 per conflict record
         var dequeuedConflictCount = 0;
+        final handledConflictOpKeys = <String>{};
         if (conflicts.isNotEmpty) {
           _updateStatus(_status.copyWith(state: SyncState.resolvingConflicts));
-          final conflictIds =
-              conflicts.map((c) => c['entity_id'].toString()).toSet();
-          final opsWithConflict = validOps
-              .where((op) => conflictIds.contains(op.entityId))
-              .map((op) => op.storageKey ?? op.id)
-              .toList();
+
+          final conflictsByEntityId = <String, List<Map<String, dynamic>>>{};
+          for (final rawConflict in conflicts) {
+            if (rawConflict is! Map) continue;
+            final cMap = Map<String, dynamic>.from(rawConflict);
+            final cid = cMap['entity_id']?.toString();
+            if (cid != null && cid.isNotEmpty) {
+              conflictsByEntityId.putIfAbsent(cid, () => []).add(cMap);
+            }
+          }
+
+          final opsWithConflict = <String>[];
+          final candidateServerWinsStates = <String, Map<String, dynamic>>{};
+
+          for (int i = 0; i < preparedOps.length; i++) {
+            final op = preparedOps[i];
+            final key = op.effectiveStorageKey;
+            if (acceptedOpKeys.contains(key)) continue;
+            final entityConflicts = conflictsByEntityId[op.entityId];
+            if (entityConflicts == null || entityConflicts.isEmpty) continue;
+
+            final conflict = entityConflicts.removeAt(0);
+            final cType = conflict['entity_type']?.toString() ?? op.entityType;
+            final isRecurring = _isRecurringBillType(cType) ||
+                _isRecurringBillType(op.entityType);
+            final resolution =
+                conflict['resolution']?.toString() ?? 'rejected';
+
+            if (!isRecurring) {
+              opsWithConflict.add(key);
+              handledConflictOpKeys.add(key);
+              continue;
+            }
+
+            if (resolution == 'server_wins') {
+              opsWithConflict.add(key);
+              handledConflictOpKeys.add(key);
+              final prevRebased = serverWinsRebasedClientVersion[op.entityId];
+              if (prevRebased == null || op.clientVersion < prevRebased) {
+                serverWinsRebasedClientVersion[op.entityId] = op.clientVersion;
+              }
+              final serverState = conflict['server_state'];
+              if (serverState is Map && serverState['id'] != null) {
+                final stateMap = Map<String, dynamic>.from(serverState);
+                if (stateMap['version'] is int &&
+                    (stateMap['version'] as int) >= 1) {
+                  _knownEntityVersions['recurring_bill:${op.entityId}'] =
+                      stateMap['version'] as int;
+                }
+                candidateServerWinsStates[op.entityId] = stateMap;
+              }
+            } else {
+              handledConflictOpKeys.add(key);
+              newlyResolvedOrRetainedThisRound += await handleFailedRecurringOp(
+                op,
+                _formatConflictError(op.entityId, conflict),
+              );
+            }
+          }
 
           dequeuedConflictCount = opsWithConflict.length;
-          await queue.dequeue(opsWithConflict);
+          if (opsWithConflict.isNotEmpty) {
+            await queue.dequeue(opsWithConflict);
+          }
+
+          if (candidateServerWinsStates.isNotEmpty && isSessionStillValid()) {
+            final afterConflictQueue = await queue.peekBatch(
+              limit: 10000,
+              workspaceId: workspaceId,
+            );
+            final stillPendingIds = <String>{
+              for (final q in afterConflictQueue)
+                if (_isRecurringBillType(q.entityType)) q.entityId,
+            };
+            final serverWinsToApply = <Map<String, dynamic>>[];
+            for (final entry in candidateServerWinsStates.entries) {
+              if (stillPendingIds.contains(entry.key)) {
+                // Trailing operation(s) still queued locally; defer applying
+                // server_state until remaining operations settle.
+                continue;
+              }
+              final stateMap = entry.value;
+              if (stateMap['is_deleted'] == true ||
+                  RecurringBillSyncWireAdapter.tryWireToLocal(stateMap) !=
+                      null) {
+                serverWinsToApply.add(stateMap);
+                unreconciledSkipped.remove(entry.key);
+              }
+            }
+            if (serverWinsToApply.isNotEmpty && isSessionStillValid()) {
+              await onApplyPulledEntities(
+                'recurring_bills',
+                serverWinsToApply,
+              );
+            }
+          }
         }
 
-        if (opsToRemove.isEmpty && dequeuedConflictCount == 0) {
-          break;
+        // Explicitly flag any unacknowledged or silently dropped recurring-bill ops
+        final rolledBackSet = rolledBack.toSet();
+        for (final op in preparedOps) {
+          if (!_isRecurringBillType(op.entityType)) continue;
+          final key = op.effectiveStorageKey;
+          if (acceptedOpKeys.contains(key) ||
+              handledConflictOpKeys.contains(key)) {
+            continue;
+          }
+          if (rolledBackSet.contains(op.entityId)) {
+            if (opsToRemove.isEmpty &&
+                dequeuedConflictCount == 0 &&
+                newlyResolvedOrRetainedThisRound == 0) {
+              final countDelta = await handleFailedRecurringOp(
+                op,
+                'Recurring bill ${op.entityId} rolled back without conflict details.',
+              );
+              newlyResolvedOrRetainedThisRound += countDelta;
+              lostRecurringErrors.add(
+                'Recurring bill ${op.entityId} rolled back without conflict details.',
+              );
+            }
+            continue;
+          }
+          final countDelta = await handleFailedRecurringOp(
+            op,
+            'Recurring bill ${op.entityId} was not acknowledged by sync server.',
+          );
+          newlyResolvedOrRetainedThisRound += countDelta;
+          lostRecurringErrors.add(
+            'Recurring bill ${op.entityId} was not acknowledged by sync server.',
+          );
         }
 
-        if (validOps.length < 50 && rolledBack.isEmpty) {
+        if (opsToRemove.isEmpty &&
+            dequeuedConflictCount == 0 &&
+            newlyResolvedOrRetainedThisRound == 0) {
           break;
         }
       }
 
+      // -----------------------------------------------------------
+      // 4. POST-PUSH RECONCILIATION PHASE (Shared Guarded Pull Pipeline)
+      // -----------------------------------------------------------
+      if (!isSessionStillValid()) {
+        return SyncResult(
+          success: false,
+          error: 'Sync cancelled: session invalidated before reconcile phase',
+        );
+      }
+
+      final postPushOps = await queue.peekBatch(
+        limit: 10000,
+        workspaceId: workspaceId,
+      );
+      if (!isSessionStillValid()) {
+        return SyncResult(
+          success: false,
+          error: 'Sync cancelled: session invalidated checking post-push queue',
+        );
+      }
+      final postPushPendingRecurringIds = <String>{
+        for (final op in postPushOps)
+          if (_isRecurringBillType(op.entityType)) op.entityId,
+      };
+
+      // Trigger reconcile pull whenever:
+      // 1) An accepted mutation concurrently merged with a newer server version, OR
+      // 2) A skipped recurring bill had its blocking queue op removed/quarantined
+      //    so its server update can now be safely applied.
+      int? reconcileSinceVersion;
+      if (corruptPullErrors.isEmpty && isSessionStillValid()) {
+        if (needsPostPushReconcile) {
+          reconcileSinceVersion = primaryPull.maxSeenVersion;
+        }
+        for (final entry in unreconciledSkipped.entries) {
+          if (!postPushPendingRecurringIds.contains(entry.key)) {
+            final sv = entry.value.serverVersion;
+            final recoveryFloor = (sv != null && sv >= 1)
+                ? (sv - 1 < pullStartVersion ? pullStartVersion : sv - 1)
+                : pullStartVersion;
+            if (reconcileSinceVersion == null ||
+                recoveryFloor < reconcileSinceVersion) {
+              reconcileSinceVersion = recoveryFloor;
+            }
+          }
+        }
+      }
+
+      if (reconcileSinceVersion != null) {
+        final reconcilePull = await _executeGuardedPull(
+          workspaceId: workspaceId,
+          initialSinceVersion: reconcileSinceVersion,
+          isSessionStillValid: isSessionStillValid,
+          cancelContext: 'post-push reconcile pull',
+        );
+
+        if (reconcilePull.cancelled) {
+          return SyncResult(
+            success: false,
+            error: reconcilePull.cancelError,
+          );
+        }
+
+        itemsPulled += reconcilePull.itemsPulled;
+
+        for (final entry in reconcilePull.skippedRecurring.entries) {
+          final existing = unreconciledSkipped[entry.key];
+          unreconciledSkipped[entry.key] = existing == null
+              ? entry.value
+              : existing.mergeWith(
+                  nextDocVersion: entry.value.documentVersion,
+                  nextServerVersion: entry.value.serverVersion,
+                );
+        }
+
+        if (reconcilePull.hasCorruption) {
+          corruptPullErrors.addAll(reconcilePull.corruptErrors);
+          final reconcileLowest = reconcilePull.lowestFailedServerVersion;
+          if (reconcileLowest != null &&
+              (lowestFailedServerVersion == null ||
+                  reconcileLowest < lowestFailedServerVersion)) {
+            lowestFailedServerVersion = reconcileLowest;
+          }
+          if (reconcilePull.cursorVersion < maxVersion ||
+              reconcileSinceVersion >= primaryPull.maxSeenVersion) {
+            maxVersion = reconcilePull.cursorVersion;
+          }
+        } else {
+          // Every previously unblocked skipped bill is now reconciled
+          unreconciledSkipped.removeWhere(
+            (id, _) =>
+                !postPushPendingRecurringIds.contains(id) &&
+                !reconcilePull.skippedRecurring.containsKey(id),
+          );
+          if (reconcilePull.cursorVersion > maxVersion) {
+            maxVersion = reconcilePull.cursorVersion;
+          }
+        }
+      }
+
       final remainingPending = await queue.count(workspaceId: workspaceId);
+      final allErrors = [
+        ...corruptPullErrors,
+        ...retainedRejectedRecurringErrors,
+        ...lostRecurringErrors,
+      ];
+
+      // -----------------------------------------------------------
+      // 5. FINAL CURSOR COMPUTATION (Never skip corrupt or unapplied records)
+      // -----------------------------------------------------------
+      int effectiveLastSyncVersion = maxVersion;
+      if (corruptPullErrors.isNotEmpty) {
+        if (lowestFailedServerVersion != null) {
+          final beforeFailed = lowestFailedServerVersion - 1;
+          effectiveLastSyncVersion = beforeFailed < pullStartVersion
+              ? pullStartVersion
+              : (beforeFailed > maxVersion ? maxVersion : beforeFailed);
+        } else {
+          effectiveLastSyncVersion = pullStartVersion;
+        }
+      }
+
+      // Never advance saved cursor past skipped recurring bills whose pending op
+      // remains unacknowledged/retained (could later be quarantined or deleted).
+      for (final entry in unreconciledSkipped.entries) {
+        final sv = entry.value.serverVersion;
+        if (sv != null && sv >= 1) {
+          final beforeSkipped =
+              (sv - 1) < pullStartVersion ? pullStartVersion : (sv - 1);
+          if (beforeSkipped < effectiveLastSyncVersion) {
+            effectiveLastSyncVersion = beforeSkipped;
+          }
+        } else if (retainedRejectedRecurringEntityIds.contains(entry.key) ||
+            !postPushPendingRecurringIds.contains(entry.key)) {
+          if (pullStartVersion < effectiveLastSyncVersion) {
+            effectiveLastSyncVersion = pullStartVersion;
+          }
+        }
+      }
+
+      if (!isSessionStillValid()) {
+        return SyncResult(
+          success: false,
+          error: 'Sync cancelled: session invalidated before status update',
+        );
+      }
+
+      if (allErrors.isNotEmpty) {
+        final combinedError = allErrors.join('; ');
+        _updateStatus(_status.copyWith(
+          state: SyncState.error,
+          lastSyncTime: DateTime.now(),
+          lastSyncVersion: effectiveLastSyncVersion,
+          pendingOperationsCount: remainingPending,
+          lastError: combinedError,
+        ));
+        return SyncResult(
+          success: false,
+          itemsPulled: itemsPulled,
+          itemsPushed: itemsPushed,
+          conflictsCount: conflictsCount,
+          error: combinedError,
+        );
+      }
 
       _updateStatus(_status.copyWith(
         state: SyncState.idle,
         lastSyncTime: DateTime.now(),
-        lastSyncVersion: maxVersion,
+        lastSyncVersion: effectiveLastSyncVersion,
         pendingOperationsCount: remainingPending,
         lastError: null,
       ));
@@ -452,8 +1259,39 @@ class SyncEngine {
       ));
       return SyncResult(success: false, error: e.toString());
     } finally {
-      _isSyncing = false;
+      if (_syncGeneration == startGen) {
+        _pendingDequeueKeys.clear();
+        _isSyncing = false;
+      }
     }
+  }
+
+  static String _formatConflictError(
+    String entityId,
+    Map<String, dynamic> conflict,
+  ) {
+    final serverState = conflict['server_state'];
+    if (serverState is Map) {
+      if (serverState['validation_errors'] is List) {
+        final msgs = (serverState['validation_errors'] as List)
+            .whereType<Map>()
+            .map((e) => '${e['field']}: ${e['constraint']}')
+            .join(', ');
+        if (msgs.isNotEmpty) {
+          return 'Recurring bill $entityId rejected ($msgs)';
+        }
+      }
+      final err = serverState['error']?.toString();
+      if (err != null && err.isNotEmpty) {
+        return 'Recurring bill $entityId rejected ($err)';
+      }
+    }
+    final topErr = conflict['error']?.toString();
+    if (topErr != null && topErr.isNotEmpty) {
+      return 'Recurring bill $entityId rejected ($topErr)';
+    }
+    final res = conflict['resolution']?.toString() ?? 'rejected';
+    return 'Recurring bill $entityId sync conflict ($res)';
   }
 
   void dispose() {

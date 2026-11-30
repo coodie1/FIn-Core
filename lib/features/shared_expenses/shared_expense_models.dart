@@ -5,6 +5,38 @@ import '../../core/domain/money.dart';
 
 const _uuid = Uuid();
 DateTime _readDate(Object? v) => DateTime.parse(v as String);
+DateTime _readCalendarDate(Object? v) {
+  final s = (v as String).trim();
+  final isoPrefix = RegExp(
+    r'^(\d{4})-(\d{2})-(\d{2})(?:[T ]00:00:00(?:\.0+)?(?:Z|[+-]\d{2}:?\d{2})?)?$',
+  ).firstMatch(s);
+  if (isoPrefix != null) {
+    return DateTime.utc(
+      int.parse(isoPrefix.group(1)!),
+      int.parse(isoPrefix.group(2)!),
+      int.parse(isoPrefix.group(3)!),
+    );
+  }
+  final parsed = DateTime.parse(s);
+  // Recover legacy pre-fix local-midnight dates serialized in UTC
+  // (e.g. PKT 2026-12-05T00:00+05:00 stored as 2026-12-04T19:00:00.000Z)
+  // without altering normal non-midnight timestamps.
+  if (parsed.isUtc &&
+      (parsed.hour != 0 || parsed.minute != 0 || parsed.second != 0)) {
+    final local = parsed.toLocal();
+    if (local.hour == 0 &&
+        local.minute == 0 &&
+        local.second == 0 &&
+        local.millisecond == 0 &&
+        local.microsecond == 0) {
+      return DateTime.utc(local.year, local.month, local.day);
+    }
+  }
+  final utc = parsed.toUtc();
+  return DateTime.utc(utc.year, utc.month, utc.day);
+}
+
+DateTime _toCalendarDateUtc(DateTime d) => DateTime.utc(d.year, d.month, d.day);
 String _date(DateTime d) => d.toUtc().toIso8601String();
 
 void _checkVersion(Map<String, dynamic> j) {
@@ -107,8 +139,12 @@ class RecurringBill {
     required this.members,
     DateTime? createdAt,
     this.isDemo = false,
+    this.version = 1,
+    this.syncedVersion,
   })  : id = id ?? _uuid.v4(),
-        nextDueDate = nextDueDate ?? _computeInitialDueDate(dueDay),
+        nextDueDate = nextDueDate != null
+            ? _toCalendarDateUtc(nextDueDate)
+            : _computeInitialDueDate(dueDay),
         createdAt = createdAt ?? DateTime.now().toUtc() {
     if (title.trim().isEmpty) {
       throw ArgumentError.value(title, 'title', 'Bill title is required.');
@@ -118,6 +154,9 @@ class RecurringBill {
     }
     if (dueDay < 1 || dueDay > 31) {
       throw ArgumentError.value(dueDay, 'dueDay', 'Due day must be between 1 and 31.');
+    }
+    if (version < 1) {
+      throw ArgumentError.value(version, 'version', 'Version must be >= 1.');
     }
   }
 
@@ -133,13 +172,15 @@ class RecurringBill {
   final List<RecurringBillMember> members;
   final DateTime createdAt;
   final bool isDemo;
+  final int version;
+  final int? syncedVersion;
 
   static DateTime _computeInitialDueDate(int day) {
     final now = DateTime.now();
     final clampedDay = day.clamp(1, 28);
-    var candidate = DateTime(now.year, now.month, clampedDay);
-    if (candidate.isBefore(DateTime(now.year, now.month, now.day))) {
-      candidate = DateTime(now.year, now.month + 1, clampedDay);
+    var candidate = DateTime.utc(now.year, now.month, clampedDay);
+    if (candidate.isBefore(DateTime.utc(now.year, now.month, now.day))) {
+      candidate = DateTime.utc(now.year, now.month + 1, clampedDay);
     }
     return candidate;
   }
@@ -177,6 +218,8 @@ class RecurringBill {
     DateTime? nextDueDate,
     String? notes,
     List<RecurringBillMember>? members,
+    int? version,
+    int? syncedVersion,
   }) {
     return RecurringBill(
       id: id,
@@ -191,6 +234,8 @@ class RecurringBill {
       members: members ?? this.members,
       createdAt: createdAt,
       isDemo: isDemo,
+      version: version ?? this.version,
+      syncedVersion: syncedVersion ?? this.syncedVersion,
     );
   }
 
@@ -208,6 +253,8 @@ class RecurringBill {
         'members': members.map((m) => m.toJson()).toList(),
         'createdAt': _date(createdAt),
         'isDemo': isDemo,
+        'version': version,
+        if (syncedVersion != null) 'syncedVersion': syncedVersion,
       };
 
   factory RecurringBill.fromJson(Map<String, dynamic> j) {
@@ -220,13 +267,15 @@ class RecurringBill {
       totalAmount: Money.fromJson(Map<String, dynamic>.from(j['totalAmount'] as Map)),
       frequency: RecurringFrequency.values.byName(j['frequency'] as String),
       dueDay: (j['dueDay'] as num).toInt(),
-      nextDueDate: _readDate(j['nextDueDate']),
+      nextDueDate: _readCalendarDate(j['nextDueDate']),
       notes: j['notes'] as String?,
       members: (j['members'] as List)
           .map((m) => RecurringBillMember.fromJson(Map<String, dynamic>.from(m as Map)))
           .toList(),
       createdAt: _readDate(j['createdAt']),
       isDemo: j['isDemo'] == true,
+      version: (j['version'] as num?)?.toInt() ?? 1,
+      syncedVersion: (j['syncedVersion'] as num?)?.toInt(),
     );
   }
 }

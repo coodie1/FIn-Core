@@ -2324,5 +2324,215 @@ void main() {
         await server.close(force: true);
       }
     });
+
+    test(
+        'FIN-04A: Live PostgreSQL recurring bill push, member upsert conflict update, pull, and version concurrency',
+        () async {
+      if (!isDbReachable) {
+        markTestSkipped('PostgreSQL daemon is not reachable.');
+        return;
+      }
+
+      final billId = uuid.v4();
+
+      // Reject duplicate person_id in recurring_bill members before PostgreSQL persistence
+      final dupReq = Request(
+        'POST',
+        Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+        body: jsonEncode({
+          'changes': [
+            {
+              'entity_type': 'recurring_bill',
+              'entity_id': billId,
+              'action': 'upsert',
+              'client_version': 1,
+              'data': {
+                'id': billId,
+                'workspace_id': ws1Id,
+                'title': 'Duplicate Member Rejected',
+                'category': 'rent',
+                'total_paisa': 4500000,
+                'currency_code': 'PKR',
+                'frequency': 'monthly',
+                'due_day': 5,
+                'next_due_date': '2026-12-05',
+                'members': [
+                  {
+                    'person_id': person1Id,
+                    'share_paisa': 2250000,
+                    'currency_code': 'PKR',
+                    'is_paid': false,
+                  },
+                  {
+                    'person_id': person1Id,
+                    'share_paisa': 2250000,
+                    'currency_code': 'PKR',
+                    'is_paid': true,
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        headers: {
+          'Authorization': 'Bearer $tokenUser1',
+          'content-type': 'application/json',
+        },
+      );
+      final dupRes = await app.handler(dupReq);
+      expect(dupRes.statusCode, equals(200));
+      final dupBody = jsonDecode(await dupRes.readAsString());
+      expect(dupBody['accepted'], isEmpty);
+      expect(dupBody['conflicts'].length, equals(1));
+      expect(dupBody['conflicts'].first['resolution'], equals('rejected'));
+
+      final pushReq1 = Request(
+        'POST',
+        Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+        body: jsonEncode({
+          'changes': [
+            {
+              'entity_type': 'recurring_bill',
+              'entity_id': billId,
+              'action': 'upsert',
+              'client_version': 1,
+              'data': {
+                'id': billId,
+                'workspace_id': ws1Id,
+                'title': 'PG Recurring Rent',
+                'category': 'rent',
+                'total_paisa': 4500000,
+                'currency_code': 'PKR',
+                'frequency': 'monthly',
+                'due_day': 5,
+                'next_due_date': '2026-12-05',
+                'created_at': '2026-11-20T09:00:00.000Z',
+                'members': [
+                  {
+                    'person_id': person1Id,
+                    'share_paisa': 2250000,
+                    'currency_code': 'PKR',
+                    'is_paid': true,
+                    'paid_date': '2026-11-22T12:00:00.000Z',
+                    'payment_method': 'bankTransfer',
+                    'reference_note': 'Raast Ref #100',
+                  },
+                  {
+                    'person_id': person2Id,
+                    'share_paisa': 2250000,
+                    'currency_code': 'PKR',
+                    'is_paid': false,
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        headers: {
+          'Authorization': 'Bearer $tokenUser1',
+          'content-type': 'application/json',
+        },
+      );
+
+      final res1 = await app.handler(pushReq1);
+      expect(res1.statusCode, equals(200));
+      final body1 = jsonDecode(await res1.readAsString());
+      expect(body1['conflicts'], isEmpty);
+      expect(body1['accepted'].first['new_version'], equals(1));
+
+      // Verify ON CONFLICT DO UPDATE preserved paid_date, payment_method, reference_note, share_paisa
+      await adminDbService.pool!.withConnection((conn) async {
+        final mRows = await conn.execute(
+          '''
+          SELECT share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note
+          FROM recurring_bill_members
+          WHERE bill_id = \$1 AND person_id = \$2
+          ''',
+          parameters: [billId, person1Id],
+        );
+        expect(mRows.length, equals(1));
+        expect(mRows.first[0], equals(2250000));
+        expect(mRows.first[1], equals('PKR'));
+        expect(mRows.first[2], isTrue);
+        expect(mRows.first[3], isNotNull);
+        expect(mRows.first[4], equals('bankTransfer'));
+        expect(mRows.first[5], equals('Raast Ref #100'));
+      });
+
+      // Push member payment update (version 1 -> 2)
+      final pushReq2 = Request(
+        'POST',
+        Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+        body: jsonEncode({
+          'changes': [
+            {
+              'entity_type': 'recurring_bills',
+              'entity_id': billId,
+              'action': 'upsert',
+              'client_version': 1,
+              'data': {
+                'id': billId,
+                'workspace_id': ws1Id,
+                'title': 'PG Recurring Rent',
+                'category': 'rent',
+                'total_paisa': 4500000,
+                'currency_code': 'PKR',
+                'frequency': 'monthly',
+                'due_day': 5,
+                'next_due_date': '2026-12-05T00:00:00.000Z',
+                'members': [
+                  {
+                    'person_id': person1Id,
+                    'share_paisa': 2250000,
+                    'currency_code': 'PKR',
+                    'is_paid': true,
+                    'paid_date': '2026-11-22T12:00:00.000Z',
+                    'payment_method': 'bankTransfer',
+                    'reference_note': 'Raast Ref #100',
+                  },
+                  {
+                    'person_id': person2Id,
+                    'share_paisa': 2250000,
+                    'currency_code': 'PKR',
+                    'is_paid': true,
+                    'paid_date': '2026-11-23T15:00:00.000Z',
+                    'payment_method': 'cash',
+                    'reference_note': 'Cash settled',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        headers: {
+          'Authorization': 'Bearer $tokenUser1',
+          'content-type': 'application/json',
+        },
+      );
+
+      final res2 = await app.handler(pushReq2);
+      expect(res2.statusCode, equals(200));
+      final body2 = jsonDecode(await res2.readAsString());
+      expect(body2['conflicts'], isEmpty);
+      expect(body2['accepted'].first['new_version'], equals(2));
+
+      // Pull from PostgreSQL and inspect full bill payload
+      final pullRes = await app.handler(
+        Request(
+          'GET',
+          Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/pull?since_version=0'),
+          headers: {'Authorization': 'Bearer $tokenUser1'},
+        ),
+      );
+      expect(pullRes.statusCode, equals(200));
+      final pullBody = jsonDecode(await pullRes.readAsString());
+      final bills = (pullBody['entities']['recurring_bills'] as List)
+          .where((b) => b['id'] == billId)
+          .toList();
+      expect(bills.length, equals(1));
+      expect(bills.first['version'], equals(2));
+      expect((bills.first['members'] as List).length, equals(2));
+      expect(bills.first['created_at'], isNotNull);
+    });
   });
 }
