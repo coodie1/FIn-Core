@@ -444,22 +444,40 @@ class EntityValidators {
   static ValidationResult validateRecurringBill(Map<String, dynamic> data) {
     final result = ValidationResult();
 
-    final id = data['id'] as String?;
+    final rawId = data['id'];
+    final id = rawId is String ? rawId : null;
     if (!Validator.isValidUuid(id)) {
-      result.addError('id', 'must be a valid UUID v4', id);
+      result.addError('id', 'must be a valid UUID v4', rawId);
     }
 
-    final title = (data['title'] as String?)?.trim() ?? '';
-    if (title.isEmpty) {
-      result.addError('title', 'cannot be empty', title);
+    if (data.containsKey('workspace_id') && data['workspace_id'] != null) {
+      final rawWorkspaceId = data['workspace_id'];
+      final workspaceId = rawWorkspaceId is String ? rawWorkspaceId : null;
+      if (!Validator.isValidUuid(workspaceId)) {
+        result.addError(
+          'workspace_id',
+          'must be a valid UUID v4',
+          rawWorkspaceId,
+        );
+      }
     }
 
-    final category = data['category'] as String?;
+    final rawTitle = data['title'];
+    if (rawTitle is! String || rawTitle.trim().isEmpty) {
+      result.addError(
+        'title',
+        'must be a non-empty string',
+        rawTitle,
+      );
+    }
+
+    final rawCategory = data['category'];
+    final category = rawCategory is String ? rawCategory : null;
     if (category == null || !allowedBillCategories.contains(category)) {
       result.addError(
         'category',
         'must be one of: ${allowedBillCategories.join(", ")}',
-        category,
+        rawCategory,
       );
     }
 
@@ -468,6 +486,12 @@ class EntityValidators {
       result.addError(
         'total_paisa',
         'must be a positive integer paisa',
+        totalPaisa,
+      );
+    } else if (totalPaisa > maxAmountPaisa) {
+      result.addError(
+        'total_paisa',
+        'out of allowed currency bounds',
         totalPaisa,
       );
     }
@@ -481,13 +505,134 @@ class EntityValidators {
       );
     }
 
-    final frequency = data['frequency'] as String? ?? 'monthly';
-    if (!allowedBillFrequencies.contains(frequency)) {
+    final rawFrequency = data['frequency'];
+    if (rawFrequency != null &&
+        (rawFrequency is! String || !allowedBillFrequencies.contains(rawFrequency))) {
       result.addError(
         'frequency',
         'must be one of: ${allowedBillFrequencies.join(", ")}',
-        frequency,
+        rawFrequency,
       );
+    }
+
+    final currencyCode = data['currency_code'];
+    if (currencyCode != null &&
+        (currencyCode is! String || currencyCode.trim() != 'PKR')) {
+      result.addError(
+        'currency_code',
+        'must be PKR',
+        currencyCode,
+      );
+    }
+
+    if (data.containsKey('next_due_date') && data['next_due_date'] != null) {
+      final nextDue = Validator.parseIsoDateTime(data['next_due_date']);
+      if (nextDue == null) {
+        result.addError(
+          'next_due_date',
+          'must be a valid ISO-8601 date',
+          data['next_due_date'],
+        );
+      }
+    }
+
+    if (data.containsKey('notes') && data['notes'] != null && data['notes'] is! String) {
+      result.addError('notes', 'must be a string', data['notes']);
+    }
+
+    if (data.containsKey('is_deleted') &&
+        data['is_deleted'] != null &&
+        data['is_deleted'] is! bool) {
+      result.addError(
+        'is_deleted',
+        'must be a boolean',
+        data['is_deleted'],
+      );
+    }
+
+    final members = data['members'];
+    if (members != null) {
+      if (members is! List) {
+        result.addError('members', 'must be a list of member objects', members);
+      } else {
+        final seenPersonIds = <String>{};
+        for (int i = 0; i < members.length; i++) {
+          final m = members[i];
+          if (m is! Map) {
+            result.addError('members[$i]', 'must be an object', m);
+            continue;
+          }
+          final rawPersonId = m['person_id'];
+          final personId = rawPersonId is String ? rawPersonId : null;
+          if (!Validator.isValidUuid(personId)) {
+            result.addError(
+              'members[$i].person_id',
+              'must be a valid UUID v4',
+              rawPersonId,
+            );
+          } else if (!seenPersonIds.add(personId!.trim().toLowerCase())) {
+            result.addError(
+              'members[$i].person_id',
+              'duplicate person_id in recurring bill members',
+              rawPersonId,
+            );
+          }
+          final sharePaisa = m['share_paisa'];
+          if (sharePaisa == null ||
+              sharePaisa is! int ||
+              sharePaisa < 0 ||
+              sharePaisa > maxAmountPaisa) {
+            result.addError(
+              'members[$i].share_paisa',
+              'must be a non-negative integer paisa within bounds',
+              sharePaisa,
+            );
+          }
+          final mCurrency = m['currency_code'];
+          if (mCurrency != null &&
+              (mCurrency is! String || mCurrency.trim() != 'PKR')) {
+            result.addError(
+              'members[$i].currency_code',
+              'must be PKR',
+              mCurrency,
+            );
+          }
+          final isPaid = m['is_paid'];
+          if (isPaid != null && isPaid is! bool) {
+            result.addError(
+              'members[$i].is_paid',
+              'must be a boolean',
+              isPaid,
+            );
+          }
+          final paidDate = m['paid_date'];
+          if (paidDate != null && Validator.parseIsoDateTime(paidDate) == null) {
+            result.addError(
+              'members[$i].paid_date',
+              'must be a valid ISO-8601 date-time',
+              paidDate,
+            );
+          }
+          final paymentMethod = m['payment_method'];
+          if (paymentMethod != null &&
+              (paymentMethod is! String ||
+                  !allowedPaymentMethods.contains(paymentMethod))) {
+            result.addError(
+              'members[$i].payment_method',
+              'must be one of: ${allowedPaymentMethods.join(", ")}',
+              paymentMethod,
+            );
+          }
+          final refNote = m['reference_note'];
+          if (refNote != null && refNote is! String) {
+            result.addError(
+              'members[$i].reference_note',
+              'must be a string',
+              refNote,
+            );
+          }
+        }
+      }
     }
 
     return result;

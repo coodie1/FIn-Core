@@ -355,7 +355,7 @@ class SyncService {
         if (billIds.isNotEmpty) {
           final billRows = await session.execute(
             '''
-            SELECT id, workspace_id, title, category, total_paisa, currency_code, frequency, due_day, next_due_date, notes, is_deleted, version, server_version, updated_at
+            SELECT id, workspace_id, title, category, total_paisa, currency_code, frequency, due_day, next_due_date, notes, is_deleted, version, server_version, updated_at, created_at
             FROM recurring_bills
             WHERE id = ANY(\$1::uuid[])
             ORDER BY server_version ASC
@@ -374,12 +374,13 @@ class SyncService {
               'currency_code': r[5]?.toString() ?? 'PKR',
               'frequency': r[6]?.toString() ?? 'monthly',
               'due_day': r[7] as int? ?? 1,
-              'next_due_date': r[8]?.toString(),
+              'next_due_date': _formatDateValue(r[8]),
               'notes': r[9]?.toString(),
               'is_deleted': r[10] as bool? ?? false,
               'version': r[11] as int? ?? 1,
               'server_version': r[12] as int? ?? 0,
-              'updated_at': r[13]?.toString(),
+              'updated_at': _formatDateValue(r[13]),
+              'created_at': _formatDateValue(r[14]),
               'members': <Map<String, dynamic>>[],
             });
           }
@@ -389,6 +390,7 @@ class SyncService {
             SELECT bill_id, person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note
             FROM recurring_bill_members
             WHERE bill_id = ANY(\$1::uuid[])
+            ORDER BY person_id ASC
             ''',
             parameters: [billIds],
           );
@@ -400,7 +402,7 @@ class SyncService {
               'share_paisa': mr[2] as int? ?? 0,
               'currency_code': mr[3]?.toString() ?? 'PKR',
               'is_paid': mr[4] as bool? ?? false,
-              'paid_date': mr[5]?.toString(),
+              'paid_date': _formatDateValue(mr[5]),
               'payment_method': mr[6]?.toString(),
               'reference_note': mr[7]?.toString(),
             });
@@ -614,6 +616,119 @@ class SyncService {
     if (data.containsKey('name') && data['name'] != existing['name']) {
       return false;
     }
+
+    if (change.entityType == 'recurring_bill' ||
+        change.entityType == 'recurring_bills') {
+      for (final field in const ['title', 'category', 'frequency', 'due_day']) {
+        if (data.containsKey(field) && data[field] != existing[field]) {
+          return false;
+        }
+      }
+      if (data.containsKey('currency_code') &&
+          (data['currency_code'] ?? 'PKR') !=
+              (existing['currency_code'] ?? 'PKR')) {
+        return false;
+      }
+      if (data.containsKey('notes')) {
+        final dNotes = data['notes']?.toString().trim();
+        final eNotes = existing['notes']?.toString().trim();
+        final normD = (dNotes == null || dNotes.isEmpty) ? null : dNotes;
+        final normE = (eNotes == null || eNotes.isEmpty) ? null : eNotes;
+        if (normD != normE) {
+          return false;
+        }
+      }
+      if (data.containsKey('next_due_date')) {
+        final dDue = _parseDateOnlyUtc(data['next_due_date']);
+        final eDue = _parseDateOnlyUtc(existing['next_due_date']);
+        if (dDue != null && eDue != null) {
+          if (dDue.year != eDue.year ||
+              dDue.month != eDue.month ||
+              dDue.day != eDue.day) {
+            return false;
+          }
+        } else if (data['next_due_date'] != existing['next_due_date']) {
+          return false;
+        }
+      }
+      if (data.containsKey('members') &&
+          !_billMembersEqual(data['members'], existing['members'])) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  bool _billMembersEqual(dynamic a, dynamic b) {
+    final listA = a is List ? a : const <dynamic>[];
+    final listB = b is List ? b : const <dynamic>[];
+    if (listA.length != listB.length) return false;
+
+    Map<String, dynamic>? normalizeMember(dynamic raw) {
+      if (raw is! Map) return null;
+      final refRaw = raw['reference_note']?.toString().trim();
+      final methodRaw = raw['payment_method']?.toString().trim();
+      return {
+        'person_id': raw['person_id']?.toString() ?? '',
+        'share_paisa': raw['share_paisa'],
+        'currency_code': raw['currency_code']?.toString() ?? 'PKR',
+        'is_paid': raw['is_paid'] == true,
+        'payment_method':
+            (methodRaw == null || methodRaw.isEmpty) ? null : methodRaw,
+        'reference_note': (refRaw == null || refRaw.isEmpty) ? null : refRaw,
+        'paid_date': _parseDate(raw['paid_date'])?.toUtc(),
+      };
+    }
+
+    final normA = <Map<String, dynamic>>[];
+    final normB = <Map<String, dynamic>>[];
+    for (int i = 0; i < listA.length; i++) {
+      final na = normalizeMember(listA[i]);
+      final nb = normalizeMember(listB[i]);
+      if (na == null || nb == null) return false;
+      normA.add(na);
+      normB.add(nb);
+    }
+
+    int cmpMembers(Map<String, dynamic> x, Map<String, dynamic> y) {
+      final pCmp = (x['person_id'] as String).compareTo(y['person_id'] as String);
+      if (pCmp != 0) return pCmp;
+      final sCmp = ((x['share_paisa'] as num?) ?? 0)
+          .compareTo((y['share_paisa'] as num?) ?? 0);
+      if (sCmp != 0) return sCmp;
+      final paidCmp =
+          (x['is_paid'] == true ? 1 : 0).compareTo(y['is_paid'] == true ? 1 : 0);
+      if (paidCmp != 0) return paidCmp;
+      final cCmp = (x['currency_code']?.toString() ?? '')
+          .compareTo(y['currency_code']?.toString() ?? '');
+      if (cCmp != 0) return cCmp;
+      final pdCmp = (x['paid_date']?.toString() ?? '')
+          .compareTo(y['paid_date']?.toString() ?? '');
+      if (pdCmp != 0) return pdCmp;
+      final mCmp = (x['payment_method']?.toString() ?? '')
+          .compareTo(y['payment_method']?.toString() ?? '');
+      if (mCmp != 0) return mCmp;
+      return (x['reference_note']?.toString() ?? '')
+          .compareTo(y['reference_note']?.toString() ?? '');
+    }
+
+    normA.sort(cmpMembers);
+    normB.sort(cmpMembers);
+
+    for (int i = 0; i < normA.length; i++) {
+      final ma = normA[i];
+      final mb = normB[i];
+      if (ma['person_id'] != mb['person_id'] ||
+          ma['share_paisa'] != mb['share_paisa'] ||
+          ma['currency_code'] != mb['currency_code'] ||
+          ma['is_paid'] != mb['is_paid'] ||
+          ma['payment_method'] != mb['payment_method'] ||
+          ma['reference_note'] != mb['reference_note'] ||
+          ma['paid_date'] != mb['paid_date']) {
+        return false;
+      }
+    }
     return true;
   }
 
@@ -752,6 +867,7 @@ class SyncService {
                   SELECT person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note
                   FROM recurring_bill_members
                   WHERE bill_id = \$1
+                  ORDER BY person_id ASC
                   ''',
                   parameters: [change.entityId],
                 );
@@ -762,7 +878,7 @@ class SyncService {
                         'share_paisa': mr[1] as int? ?? 0,
                         'currency_code': mr[2]?.toString() ?? 'PKR',
                         'is_paid': mr[3] as bool? ?? false,
-                        'paid_date': mr[4]?.toString(),
+                        'paid_date': _formatDateValue(mr[4]),
                         'payment_method': mr[5]?.toString(),
                         'reference_note': mr[6]?.toString(),
                       },
@@ -1074,7 +1190,20 @@ class SyncService {
       change.data['id'] = change.entityId;
       change.data['workspace_id'] = workspaceId;
 
-      final entityKey = '${change.entityType}:${change.entityId}';
+      final defaultKey = '${change.entityType}:${change.entityId}';
+      String entityKey = defaultKey;
+      if (change.entityType == 'recurring_bill' ||
+          change.entityType == 'recurring_bills') {
+        final singularKey = 'recurring_bill:${change.entityId}';
+        final pluralKey = 'recurring_bills:${change.entityId}';
+        if (stagedEntities.containsKey(singularKey) ||
+            _inMemoryEntities.containsKey(singularKey)) {
+          entityKey = singularKey;
+        } else if (stagedEntities.containsKey(pluralKey) ||
+            _inMemoryEntities.containsKey(pluralKey)) {
+          entityKey = pluralKey;
+        }
+      }
       final existing =
           stagedEntities[entityKey] ?? _inMemoryEntities[entityKey];
 
@@ -1570,10 +1699,12 @@ class SyncService {
         };
 
       case 'recurring_bills':
+        final insertedCreatedAt =
+            _parseDate(data['created_at']) ?? DateTime.now().toUtc();
         final res = await session.execute(
           '''
-          INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, currency_code, frequency, due_day, next_due_date, notes, is_deleted, created_by, version)
-          VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9, \$10, false, \$11, 1)
+          INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, currency_code, frequency, due_day, next_due_date, notes, is_deleted, created_by, created_at, version)
+          VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8, \$9, \$10, false, \$11, \$12, 1)
           RETURNING version, server_version
           ''',
           parameters: [
@@ -1585,9 +1716,10 @@ class SyncService {
             data['currency_code'] ?? 'PKR',
             data['frequency'] ?? 'monthly',
             data['due_day'],
-            _parseDate(data['next_due_date']) ?? DateTime.now().toUtc(),
+            _parseDateOnlyUtc(data['next_due_date']) ?? DateTime.now().toUtc(),
             data['notes'],
             actorId,
+            insertedCreatedAt,
           ],
         );
 
@@ -1599,7 +1731,12 @@ class SyncService {
                 INSERT INTO recurring_bill_members (bill_id, person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note)
                 VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8)
                 ON CONFLICT (bill_id, person_id) DO UPDATE
-                SET share_paisa = EXCLUDED.share_paisa, is_paid = EXCLUDED.is_paid
+                SET share_paisa = EXCLUDED.share_paisa,
+                    currency_code = EXCLUDED.currency_code,
+                    is_paid = EXCLUDED.is_paid,
+                    paid_date = EXCLUDED.paid_date,
+                    payment_method = EXCLUDED.payment_method,
+                    reference_note = EXCLUDED.reference_note
                 ''',
                 parameters: [
                   entityId,
@@ -1857,7 +1994,7 @@ class SyncService {
             data['currency_code'] ?? 'PKR',
             data['frequency'] ?? 'monthly',
             data['due_day'],
-            _parseDate(data['next_due_date']) ?? DateTime.now().toUtc(),
+            _parseDateOnlyUtc(data['next_due_date']) ?? DateTime.now().toUtc(),
             data['notes'],
             data['is_deleted'] ?? false,
             expectedVersion,
@@ -1877,6 +2014,13 @@ class SyncService {
                 '''
                 INSERT INTO recurring_bill_members (bill_id, person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note)
                 VALUES (\$1, \$2, \$3, \$4, \$5, \$6, \$7, \$8)
+                ON CONFLICT (bill_id, person_id) DO UPDATE
+                SET share_paisa = EXCLUDED.share_paisa,
+                    currency_code = EXCLUDED.currency_code,
+                    is_paid = EXCLUDED.is_paid,
+                    paid_date = EXCLUDED.paid_date,
+                    payment_method = EXCLUDED.payment_method,
+                    reference_note = EXCLUDED.reference_note
                 ''',
                 parameters: [
                   entityId,
@@ -1964,7 +2108,59 @@ class SyncService {
   DateTime? _parseDate(dynamic val) {
     if (val == null) return null;
     if (val is DateTime) return val;
-    return DateTime.tryParse(val.toString());
+    final s = val.toString().trim();
+    if (s.isEmpty) return null;
+    final dateOnly = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(s);
+    if (dateOnly != null) {
+      return DateTime.utc(
+        int.parse(dateOnly.group(1)!),
+        int.parse(dateOnly.group(2)!),
+        int.parse(dateOnly.group(3)!),
+      );
+    }
+    return DateTime.tryParse(s);
+  }
+
+  DateTime? _parseDateOnlyUtc(dynamic val) {
+    if (val == null) return null;
+    if (val is DateTime) {
+      if (!val.isUtc &&
+          val.hour == 0 &&
+          val.minute == 0 &&
+          val.second == 0 &&
+          val.millisecond == 0 &&
+          val.microsecond == 0) {
+        return DateTime.utc(val.year, val.month, val.day);
+      }
+      final utc = val.toUtc();
+      return DateTime.utc(utc.year, utc.month, utc.day);
+    }
+    final s = val.toString().trim();
+    if (s.isEmpty) return null;
+    // Preserve literal calendar date for YYYY-MM-DD and midnight ISO strings
+    // with explicit offsets (e.g. '2026-12-05T00:00:00+05:00') so timezone
+    // conversions east of UTC do not shift the calendar day backward.
+    final literalMidnight = RegExp(
+      r'^(\d{4})-(\d{2})-(\d{2})(?:[T ]00:00:00(?:\.0+)?(?:Z|[+-]\d{2}:?\d{2})?)?$',
+    ).firstMatch(s);
+    if (literalMidnight != null) {
+      return DateTime.utc(
+        int.parse(literalMidnight.group(1)!),
+        int.parse(literalMidnight.group(2)!),
+        int.parse(literalMidnight.group(3)!),
+      );
+    }
+    final parsed = _parseDate(val);
+    if (parsed == null) return null;
+    final utc = parsed.toUtc();
+    return DateTime.utc(utc.year, utc.month, utc.day);
+  }
+
+  String? _formatDateValue(dynamic val) {
+    if (val == null) return null;
+    if (val is DateTime) return val.toUtc().toIso8601String();
+    final parsed = _parseDate(val);
+    return parsed != null ? parsed.toUtc().toIso8601String() : val.toString();
   }
 
   String? _normalizeOptionalUuid(dynamic val) {
@@ -2084,6 +2280,7 @@ class SyncService {
       case 'reminder':
         return EntityValidators.validateReminder(data);
       case 'recurring_bill':
+      case 'recurring_bills':
         return EntityValidators.validateRecurringBill(data);
       case 'budget':
         return EntityValidators.validateCategoryBudget(data);

@@ -489,6 +489,7 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
   final String? Function()? getUserId;
+  Future<void> _writeChain = Future.value();
 
   HybridRecurringBillRepository({
     required this.localRepo,
@@ -496,6 +497,12 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
     this.syncEngine,
     this.getUserId,
   });
+
+  Future<T> _serializeLocalWrite<T>(Future<T> Function() action) {
+    final next = _writeChain.then((_) => action());
+    _writeChain = next.then((_) {}, onError: (_) {});
+    return next;
+  }
 
   @override
   Future<List<RecurringBill>> getAll({String? workspaceId}) =>
@@ -505,34 +512,67 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
   Future<RecurringBill?> getById(String id) => localRepo.getById(id);
 
   @override
-  Future<void> save(RecurringBill bill) async {
+  Future<void> save(RecurringBill bill) => _serializeLocalWrite(() async {
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
       throw StateError(
         'Cannot perform mutation: active session has no authenticated user ID.',
       );
     }
-    await localRepo.save(bill);
-    final wsId = bill.workspaceId ?? 'default-workspace';
+    final existing = await localRepo.getById(bill.id);
+    final wsId = bill.workspaceId ?? existing?.workspaceId ?? 'default-workspace';
+
+    final queueInspection = await _inspectAndSupersedeFailedQueueOps(
+      entityId: bill.id,
+      workspaceId: wsId,
+    );
+    if (queueInspection.supersededKeys.isNotEmpty) {
+      await syncQueue.dequeue(queueInspection.supersededKeys);
+    }
+
+    final confirmedVersion = _resolveConfirmedVersion(
+      billId: bill.id,
+      incoming: bill,
+      existing: existing,
+    );
+    final pendingUpserts = queueInspection.activeUpserts;
+
+    final int clientVersion;
+    if (confirmedVersion > 0) {
+      clientVersion = confirmedVersion + pendingUpserts;
+    } else {
+      clientVersion = pendingUpserts == 0 ? 1 : pendingUpserts;
+    }
+
+    final int persistedVersion =
+        confirmedVersion > bill.version ? confirmedVersion : bill.version;
+    final RecurringBill billToSave = confirmedVersion > 0
+        ? bill.copyWith(
+            version: persistedVersion,
+            syncedVersion: confirmedVersion,
+          )
+        : bill;
+
+    await localRepo.save(billToSave);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
       entityType: 'recurring_bill',
-      entityId: bill.id,
+      entityId: billToSave.id,
       action: 'upsert',
-      snapshot: bill.toJson(),
-      clientVersion: 1,
-      createdAt: DateTime.now(),
+      snapshot: billToSave.toJson(),
+      clientVersion: clientVersion,
+      createdAt: _monotonicOperationTime(queueInspection.latestCreatedAt),
       workspaceId: wsId,
       userId: userId,
     );
 
     await syncQueue.enqueue(op);
     _safeSync(wsId);
-  }
+  });
 
   @override
-  Future<void> delete(String id) async {
+  Future<void> delete(String id) => _serializeLocalWrite(() async {
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
       throw StateError(
@@ -542,6 +582,23 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
     final existing = await localRepo.getById(id);
     final wsId = existing?.workspaceId ?? 'default-workspace';
 
+    final queueInspection = await _inspectAndSupersedeFailedQueueOps(
+      entityId: id,
+      workspaceId: wsId,
+    );
+    if (queueInspection.supersededKeys.isNotEmpty) {
+      await syncQueue.dequeue(queueInspection.supersededKeys);
+    }
+
+    final confirmedVersion = _resolveConfirmedVersion(
+      entityIdForDelete: id,
+      existing: existing,
+    );
+    final pendingUpserts = queueInspection.activeUpserts;
+    final int clientVersion = confirmedVersion > 0
+        ? confirmedVersion + pendingUpserts
+        : (pendingUpserts == 0 ? 1 : pendingUpserts);
+
     await localRepo.delete(id);
 
     final op = PendingSyncOperation(
@@ -550,14 +607,98 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
       entityId: id,
       action: 'delete',
       snapshot: {'id': id, 'is_deleted': true},
-      clientVersion: 1,
-      createdAt: DateTime.now(),
+      clientVersion: clientVersion,
+      createdAt: _monotonicOperationTime(queueInspection.latestCreatedAt),
       workspaceId: wsId,
       userId: userId,
     );
 
     await syncQueue.enqueue(op);
     _safeSync(wsId);
+  });
+
+  int _resolveConfirmedVersion({
+    String? billId,
+    String? entityIdForDelete,
+    RecurringBill? incoming,
+    RecurringBill? existing,
+  }) {
+    final targetId = billId ?? entityIdForDelete!;
+    final engineVer =
+        syncEngine?.knownEntityVersion('recurring_bill', targetId) ?? 0;
+    final storedSynced = existing?.syncedVersion ?? 0;
+    final incomingSynced = incoming?.syncedVersion ?? 0;
+    final explicitExisting =
+        (existing != null && existing.version > 1) ? existing.version : 0;
+    final explicitIncoming =
+        (incoming != null && incoming.version > 1) ? incoming.version : 0;
+    var best = engineVer;
+    if (storedSynced > best) best = storedSynced;
+    if (incomingSynced > best) best = incomingSynced;
+    if (explicitExisting > best) best = explicitExisting;
+    if (explicitIncoming > best) best = explicitIncoming;
+    return best;
+  }
+
+  Future<
+      ({
+        int activeUpserts,
+        List<String> supersededKeys,
+        DateTime? latestCreatedAt,
+      })> _inspectAndSupersedeFailedQueueOps({
+    required String entityId,
+    required String workspaceId,
+  }) async {
+    final queued = await syncQueue.peekBatch(
+      limit: 10000,
+      workspaceId: workspaceId,
+    );
+    final supersededKeys = <String>[];
+    var activeUpserts = 0;
+    var seenFailedOp = false;
+    DateTime? latestCreatedAt;
+    for (final op in queued) {
+      if (latestCreatedAt == null || op.createdAt.isAfter(latestCreatedAt)) {
+        latestCreatedAt = op.createdAt;
+      }
+      if ((op.entityType == 'recurring_bill' ||
+              op.entityType == 'recurring_bills') &&
+          op.entityId == entityId) {
+        final isPendingDequeue =
+            syncEngine?.isOperationPendingDequeue(op.effectiveStorageKey) ??
+                false;
+        if (isPendingDequeue) {
+          continue;
+        }
+        if (op.retryCount > 0) {
+          // A newer local save/delete supersedes prior rejected/failed attempts
+          // so rejected mutations never advance clientVersion or poison repairs.
+          supersededKeys.add(op.effectiveStorageKey);
+          seenFailedOp = true;
+        } else if (op.action == 'upsert') {
+          if (seenFailedOp) {
+            // Trailing same-entity upserts built atop a failed attempt hold stale
+            // snapshots and speculative versions; replace them with this repair.
+            supersededKeys.add(op.effectiveStorageKey);
+          } else {
+            activeUpserts++;
+          }
+        }
+      }
+    }
+    return (
+      activeUpserts: activeUpserts,
+      supersededKeys: supersededKeys,
+      latestCreatedAt: latestCreatedAt,
+    );
+  }
+
+  static DateTime _monotonicOperationTime(DateTime? latestExisting) {
+    final now = DateTime.now();
+    if (latestExisting != null && !now.isAfter(latestExisting)) {
+      return latestExisting.add(const Duration(microseconds: 1));
+    }
+    return now;
   }
 
   void _safeSync(String workspaceId) {
