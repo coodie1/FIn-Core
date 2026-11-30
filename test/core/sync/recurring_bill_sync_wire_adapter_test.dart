@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:udhar_book/core/domain/entities.dart';
@@ -569,13 +570,12 @@ void main() {
 
     test(
         'FIN-04A #4: nextDueDate calendar date survives PKT (+05:00) local midnight, wire roundtrip, and legacy UTC-shifted values',
-        () {
+        () async {
       final wsId = uuid.v4();
       final billId = uuid.v4();
       final p1 = uuid.v4();
 
-      // Simulate a device in PKT (UTC+5) or any east-of-UTC timezone creating a
-      // bill with a non-UTC midnight DateTime(2026, 12, 5).
+      // Create a bill with a non-UTC midnight DateTime(2026, 12, 5).
       final bill = RecurringBill(
         id: billId,
         workspaceId: wsId,
@@ -605,8 +605,8 @@ void main() {
           RecurringBillSyncWireAdapter.normalizeOutbound(bill.toJson());
       expect(normalized['next_due_date'], equals('2026-12-05'));
 
-      // Inbound wireToLocal handles YYYY-MM-DD, explicit +05:00 offset midnight,
-      // and pre-fix PKT-shifted 19:00Z timestamps cleanly.
+      // Inbound wireToLocal handles YYYY-MM-DD and explicit +05:00 offset timestamps
+      // deterministically regardless of host timezone.
       final fromDateOnly = RecurringBillSyncWireAdapter.wireToLocal({
         ...wire,
         'next_due_date': '2026-12-05',
@@ -625,13 +625,53 @@ void main() {
         equals(DateTime.utc(2026, 12, 5)),
       );
 
-      final fromLegacyPktUtcShift = RecurringBillSyncWireAdapter.wireToLocal({
+      final fromPktMillisIso = RecurringBillSyncWireAdapter.wireToLocal({
         ...wire,
-        'next_due_date': '2026-12-04T19:00:00.000Z',
+        'next_due_date': '2026-12-05T00:00:00.000+05:00',
       });
       expect(
-        fromLegacyPktUtcShift.nextDueDate,
+        fromPktMillisIso.nextDueDate,
         equals(DateTime.utc(2026, 12, 5)),
+      );
+
+      // Verify legacy UTC-shifted PKT local-midnight recovery deterministically under
+      // explicit UTC+05:00 (TZ=PKT-5) and UTC (TZ=UTC), independent of runner timezone.
+      final pktProbe = await _runTimezoneCalendarProbe(
+        tz: 'PKT-5',
+        wsId: wsId,
+        billId: billId,
+        personId: p1,
+      );
+      expect(pktProbe['offsetMinutes'], equals(300));
+      expect(pktProbe['modelIso'], equals('2026-12-05T00:00:00.000Z'));
+      expect(pktProbe['wireDate'], equals('2026-12-05'));
+      expect(pktProbe['normalizedDate'], equals('2026-12-05'));
+      expect(pktProbe['fromExplicitPktIso'], equals('2026-12-05T00:00:00.000Z'));
+      expect(pktProbe['fromLegacyUtcShift'], equals('2026-12-05T00:00:00.000Z'));
+      expect(
+        pktProbe['fromLegacyUtcShiftLocalJson'],
+        equals('2026-12-05T00:00:00.000Z'),
+      );
+      expect(
+        pktProbe['fromEveningUtcNonMidnight'],
+        equals('2026-12-04T00:00:00.000Z'),
+      );
+
+      final utcProbe = await _runTimezoneCalendarProbe(
+        tz: 'UTC',
+        wsId: wsId,
+        billId: billId,
+        personId: p1,
+      );
+      expect(utcProbe['offsetMinutes'], equals(0));
+      expect(utcProbe['modelIso'], equals('2026-12-05T00:00:00.000Z'));
+      expect(utcProbe['wireDate'], equals('2026-12-05'));
+      expect(utcProbe['normalizedDate'], equals('2026-12-05'));
+      expect(utcProbe['fromExplicitPktIso'], equals('2026-12-05T00:00:00.000Z'));
+      expect(utcProbe['fromLegacyUtcShift'], equals('2026-12-04T00:00:00.000Z'));
+      expect(
+        utcProbe['fromEveningUtcNonMidnight'],
+        equals('2026-12-04T00:00:00.000Z'),
       );
 
       // Negative offset midnight and UTC midnight preserve calendar day cleanly
@@ -854,4 +894,101 @@ class _FakeBox<T> implements Box<T> {
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+Future<Map<String, dynamic>> _runTimezoneCalendarProbe({
+  required String tz,
+  required String wsId,
+  required String billId,
+  required String personId,
+}) async {
+  final tempDir = Directory.systemTemp.createTempSync('udharbook_tz_probe_');
+  try {
+    final scriptFile = File('${tempDir.path}/probe.dart');
+    scriptFile.writeAsStringSync(r'''
+import 'dart:convert';
+import 'dart:io';
+import 'package:udhar_book/core/domain/entities.dart';
+import 'package:udhar_book/core/domain/money.dart';
+import 'package:udhar_book/core/sync/recurring_bill_sync_wire_adapter.dart';
+import 'package:udhar_book/features/shared_expenses/shared_expense_models.dart';
+
+void main(List<String> args) {
+  final wsId = args[0];
+  final billId = args[1];
+  final personId = args[2];
+  final localMidnight = DateTime(2026, 12, 5);
+  final bill = RecurringBill(
+    id: billId,
+    workspaceId: wsId,
+    title: 'PKT Internet Bill',
+    category: RecurringCategory.internet,
+    totalAmount: Money.fromPaisa(350000),
+    dueDay: 5,
+    nextDueDate: localMidnight,
+    frequency: RecurringFrequency.monthly,
+    createdAt: DateTime.utc(2026, 11, 20),
+    members: [
+      RecurringBillMember(
+        personId: personId,
+        shareAmount: Money.fromPaisa(350000),
+      ),
+    ],
+  );
+  final wire = RecurringBillSyncWireAdapter.localToWire(bill);
+  final normalized = RecurringBillSyncWireAdapter.normalizeOutbound(bill.toJson());
+  final fromExplicitPktIso = RecurringBillSyncWireAdapter.wireToLocal({
+    ...wire,
+    'next_due_date': '2026-12-05T00:00:00+05:00',
+  });
+  final fromLegacyUtcShift = RecurringBillSyncWireAdapter.wireToLocal({
+    ...wire,
+    'next_due_date': '2026-12-04T19:00:00.000Z',
+  });
+  final fromLegacyUtcShiftLocalJson = RecurringBill.fromJson({
+    ...bill.toJson(),
+    'nextDueDate': '2026-12-04T19:00:00.000Z',
+  });
+  final fromEveningUtcNonMidnight = RecurringBillSyncWireAdapter.wireToLocal({
+    ...wire,
+    'next_due_date': '2026-12-04T19:30:00.000Z',
+  });
+
+  stdout.writeln(jsonEncode({
+    'offsetMinutes': localMidnight.timeZoneOffset.inMinutes,
+    'modelIso': bill.nextDueDate.toIso8601String(),
+    'wireDate': wire['next_due_date'],
+    'normalizedDate': normalized['next_due_date'],
+    'fromExplicitPktIso': fromExplicitPktIso.nextDueDate.toIso8601String(),
+    'fromLegacyUtcShift': fromLegacyUtcShift.nextDueDate.toIso8601String(),
+    'fromLegacyUtcShiftLocalJson':
+        fromLegacyUtcShiftLocalJson.nextDueDate.toIso8601String(),
+    'fromEveningUtcNonMidnight':
+        fromEveningUtcNonMidnight.nextDueDate.toIso8601String(),
+  }));
+}
+''');
+    final packageConfigPath =
+        File('${Directory.current.path}/.dart_tool/package_config.json')
+            .absolute
+            .path;
+    final result = await Process.run(
+      'dart',
+      ['--packages=$packageConfigPath', scriptFile.path, wsId, billId, personId],
+      environment: {'TZ': tz},
+      runInShell: Platform.isWindows,
+    );
+    if (result.exitCode != 0) {
+      throw StateError(
+        'TZ=$tz calendar probe failed (exit ${result.exitCode}): '
+        '${result.stderr}\n${result.stdout}',
+      );
+    }
+    final output = (result.stdout as String).trim();
+    return Map<String, dynamic>.from(jsonDecode(output) as Map);
+  } finally {
+    if (tempDir.existsSync()) {
+      tempDir.deleteSync(recursive: true);
+    }
+  }
 }
