@@ -23,12 +23,14 @@ class MockFirebaseVerifier extends FirebaseVerifier {
       return FirebaseDecodedUser(
         uid: 'firebase-user-1',
         email: 'user1@example.com',
+        emailVerified: true,
         displayName: 'User One',
       );
     } else if (idToken == 'valid-id-token-user2') {
       return FirebaseDecodedUser(
         uid: 'firebase-user-2',
         email: 'user2@example.com',
+        emailVerified: true,
         displayName: 'User Two',
       );
     }

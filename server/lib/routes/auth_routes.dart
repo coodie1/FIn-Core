@@ -171,6 +171,7 @@ class AuthRoutes {
       try {
         String userId;
         Map<String, String> userWorkspaces = {};
+        final trustedEmail = firebaseUser.verifiedEmail;
 
         // 2. Query / Upsert user in Postgres if connected
         if (dbService.isAvailable && dbService.pool != null) {
@@ -181,16 +182,20 @@ class AuthRoutes {
 
           if (existing.isNotEmpty) {
             userId = existing.first[0].toString();
-            // Update timestamp & name/email
+            // Update timestamp & name/verified email/phone
             await dbService.pool!.execute(
               '''
               UPDATE users 
-              SET display_name = \$1, email = COALESCE(\$2, email), updated_at = now() 
-              WHERE id = \$3
+              SET display_name = \$1,
+                  email = COALESCE(\$2, email),
+                  phone = COALESCE(\$3, phone),
+                  updated_at = now() 
+              WHERE id = \$4
               ''',
               parameters: [
                 firebaseUser.displayName ?? 'User',
-                firebaseUser.email,
+                trustedEmail,
+                firebaseUser.phone,
                 userId,
               ],
             );
@@ -204,7 +209,7 @@ class AuthRoutes {
               parameters: [
                 firebaseUser.uid,
                 firebaseUser.displayName ?? 'User',
-                firebaseUser.email,
+                trustedEmail,
                 firebaseUser.phone,
                 firebaseUser.photoUrl,
               ],
@@ -212,14 +217,18 @@ class AuthRoutes {
             userId = insertResult.first[0].toString();
           }
 
-          // Fetch active memberships
-          final memberships = await dbService.pool!.execute(
-            '''
-            SELECT workspace_id, role FROM workspace_memberships
-            WHERE user_id = \$1 AND is_active = TRUE
-            ''',
-            parameters: [userId],
-          );
+          // Fetch active memberships inside authenticated user RLS context
+          final memberships = await dbService.withUserContext(userId, (
+            session,
+          ) async {
+            return await session.execute(
+              '''
+              SELECT workspace_id::text, role::text FROM workspace_memberships
+              WHERE user_id = \$1 AND is_active = TRUE
+              ''',
+              parameters: [userId],
+            );
+          });
 
           for (final row in memberships) {
             final wsId = row[0].toString();
@@ -235,7 +244,7 @@ class AuthRoutes {
         // 3. Issue JWT Token Pair with Session & Token Tracking
         final claims = JwtUserClaims(
           userId: userId,
-          email: firebaseUser.email,
+          email: trustedEmail,
           workspaces: userWorkspaces,
           deviceId: deviceId,
         );
@@ -266,7 +275,7 @@ class AuthRoutes {
           'user': {
             'id': userId,
             'auth_provider_id': firebaseUser.uid,
-            'email': firebaseUser.email,
+            'email': trustedEmail,
             'display_name': firebaseUser.displayName ?? 'User',
             'workspaces': userWorkspaces,
           },
@@ -425,7 +434,7 @@ class AuthRoutes {
 
               final memberships = await session.execute(
                 '''
-                SELECT workspace_id, role FROM workspace_memberships
+                SELECT workspace_id::text, role::text FROM workspace_memberships
                 WHERE user_id = \$1 AND is_active = TRUE
                 ''',
                 parameters: [userId],

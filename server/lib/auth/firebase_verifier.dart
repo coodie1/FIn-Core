@@ -5,6 +5,7 @@ import 'google_key_store.dart';
 class FirebaseDecodedUser {
   final String uid;
   final String? email;
+  final bool emailVerified;
   final String? displayName;
   final String? phone;
   final String? photoUrl;
@@ -12,10 +13,19 @@ class FirebaseDecodedUser {
   FirebaseDecodedUser({
     required this.uid,
     this.email,
+    this.emailVerified = false,
     this.displayName,
     this.phone,
     this.photoUrl,
   });
+
+  /// Returns a normalized email only when [emailVerified] is explicitly true.
+  String? get verifiedEmail {
+    if (!emailVerified) return null;
+    final trimmed = email?.trim();
+    if (trimmed == null || trimmed.isEmpty) return null;
+    return trimmed.toLowerCase();
+  }
 }
 
 class FirebaseVerifier {
@@ -42,12 +52,22 @@ class FirebaseVerifier {
             trimmedToken.contains(':'))) {
       final parts = trimmedToken.split(':');
       final uid = parts.isNotEmpty && parts[0].isNotEmpty ? parts[0] : 'mock-uid-123';
-      final email = parts.length > 1 && parts[1].isNotEmpty ? parts[1] : 'mockuser@udharbook.app';
+      final hasExplicitEmailField = parts.length > 1;
+      final explicitEmail = hasExplicitEmailField ? parts[1].trim() : null;
+      final phone = parts.length > 3 && parts[3].trim().isNotEmpty
+          ? parts[3].trim()
+          : null;
+      final String? email = hasExplicitEmailField
+          ? (explicitEmail != null && explicitEmail.isNotEmpty ? explicitEmail : null)
+          : (phone != null ? null : 'mockuser@udharbook.app');
       final name = parts.length > 2 && parts[2].isNotEmpty ? parts[2] : 'Test User';
+      final bool mockVerified = email != null && !trimmedToken.startsWith('mock-unverified:');
       return FirebaseDecodedUser(
         uid: uid,
-        email: email,
+        email: mockVerified ? email : null,
+        emailVerified: mockVerified,
         displayName: name,
+        phone: phone,
       );
     }
 
@@ -132,10 +152,17 @@ class FirebaseVerifier {
       throw const FormatException('Firebase ID token auth_time is in the future');
     }
 
-    // 8. Return decoded user from verified payload
+    final rawEmail = payload['email'] as String?;
+    final trimmedEmail =
+        (rawEmail != null && rawEmail.trim().isNotEmpty) ? rawEmail.trim() : null;
+    final hasVerifiedEmail =
+        payload['email_verified'] == true && trimmedEmail != null;
+
+    // 8. Return decoded user from verified payload (never expose unverified email)
     return FirebaseDecodedUser(
       uid: sub,
-      email: payload['email'] as String?,
+      email: hasVerifiedEmail ? trimmedEmail : null,
+      emailVerified: hasVerifiedEmail,
       displayName: payload['name'] as String? ?? payload['display_name'] as String?,
       phone: payload['phone_number'] as String?,
       photoUrl: payload['picture'] as String?,
