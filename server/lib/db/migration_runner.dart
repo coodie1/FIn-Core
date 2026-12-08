@@ -104,6 +104,11 @@ class MigrationRunner {
       'name': '012_fail_closed_authorization_helpers.sql',
       'path': 'lib/db/migrations/012_fail_closed_authorization_helpers.sql',
     },
+    {
+      'version': '013',
+      'name': '013_role_rls_users_isolation_and_sync_state.sql',
+      'path': 'lib/db/migrations/013_role_rls_users_isolation_and_sync_state.sql',
+    },
   ];
 
   /// Initialize migration tracking table

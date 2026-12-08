@@ -175,47 +175,22 @@ class AuthRoutes {
 
         // 2. Query / Upsert user in Postgres if connected
         if (dbService.isAvailable && dbService.pool != null) {
-          final existing = await dbService.pool!.execute(
-            'SELECT id FROM users WHERE auth_provider_id = \$1',
-            parameters: [firebaseUser.uid],
+          final upsertResult = await dbService.pool!.execute(
+            '''
+            SELECT public.upsert_authenticated_user(
+              \$1, \$2, \$3, \$4, \$5, \$6
+            )::text
+            ''',
+            parameters: [
+              firebaseUser.uid,
+              firebaseUser.displayName ?? 'User',
+              trustedEmail,
+              firebaseUser.emailVerified,
+              firebaseUser.phone,
+              firebaseUser.photoUrl,
+            ],
           );
-
-          if (existing.isNotEmpty) {
-            userId = existing.first[0].toString();
-            // Update timestamp & name/verified email/phone
-            await dbService.pool!.execute(
-              '''
-              UPDATE users 
-              SET display_name = \$1,
-                  email = COALESCE(\$2, email),
-                  phone = COALESCE(\$3, phone),
-                  updated_at = now() 
-              WHERE id = \$4
-              ''',
-              parameters: [
-                firebaseUser.displayName ?? 'User',
-                trustedEmail,
-                firebaseUser.phone,
-                userId,
-              ],
-            );
-          } else {
-            final insertResult = await dbService.pool!.execute(
-              '''
-              INSERT INTO users (auth_provider_id, display_name, email, phone, avatar_url)
-              VALUES (\$1, \$2, \$3, \$4, \$5)
-              RETURNING id
-              ''',
-              parameters: [
-                firebaseUser.uid,
-                firebaseUser.displayName ?? 'User',
-                trustedEmail,
-                firebaseUser.phone,
-                firebaseUser.photoUrl,
-              ],
-            );
-            userId = insertResult.first[0].toString();
-          }
+          userId = upsertResult.first[0].toString();
 
           // Fetch active memberships inside authenticated user RLS context
           final memberships = await dbService.withUserContext(userId, (

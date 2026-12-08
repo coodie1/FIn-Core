@@ -510,39 +510,15 @@ class WorkspaceRoutes {
             final workspaceId = row[1].toString();
             final roleName = row[2].toString();
 
-            // Record audit for invitation acceptance (UPDATE)
-            await auditService.record(
+            // Record validated onboarding audit events via SECURITY DEFINER RPC
+            await auditService.recordInvitationAcceptance(
+              session: session,
+              invitationId: invitationId,
               workspaceId: workspaceId,
-              entityType: 'workspace_invitation',
-              entityId: invitationId,
-              action: 'UPDATE',
               actorId: auth.userId,
+              effectiveRole: roleName,
               actorIp: AuditService.extractClientIp(request),
               actorUserAgent: AuditService.extractUserAgent(request),
-              changes: {'status': 'pending'},
-              snapshot: {
-                'id': invitationId,
-                'status': 'accepted',
-                'accepted_by': auth.userId,
-              },
-              session: session,
-            );
-
-            // Record audit for membership creation/activation (CREATE)
-            await auditService.record(
-              workspaceId: workspaceId,
-              entityType: 'workspace_membership',
-              entityId: auth.userId,
-              action: 'CREATE',
-              actorId: auth.userId,
-              actorIp: AuditService.extractClientIp(request),
-              actorUserAgent: AuditService.extractUserAgent(request),
-              snapshot: {
-                'workspace_id': workspaceId,
-                'user_id': auth.userId,
-                'role': roleName,
-              },
-              session: session,
             );
 
             return {
@@ -621,55 +597,49 @@ class WorkspaceRoutes {
           );
         }
 
+        final existingRole = rbacGuard.getMembership(wsId, auth.userId);
+        if (existingRole == WorkspaceRole.owner) {
+          return ApiError.conflict('User is already the workspace owner.');
+        }
+        if (existingRole == WorkspaceRole.admin) {
+          return ApiError.conflict(
+            'User is already a workspace administrator and cannot be downgraded via invitation.',
+          );
+        }
+
+        final effectiveRole = existingRole == WorkspaceRole.editor
+            ? WorkspaceRole.editor
+            : role;
+
         inv['accepted_at'] = DateTime.now().toIso8601String();
         inv['accepted_by'] = auth.userId;
 
-        rbacGuard.addMembership(wsId, auth.userId, role);
-        _inMemoryMembers.putIfAbsent(wsId, () => []).add({
+        rbacGuard.addMembership(wsId, auth.userId, effectiveRole);
+        final wsMembers = _inMemoryMembers.putIfAbsent(wsId, () => []);
+        wsMembers.removeWhere((m) => m['id'] == auth.userId);
+        wsMembers.add({
           'id': auth.userId,
           'display_name': auth.email?.split('@').first ?? 'User',
           'email': auth.email ?? 'user@udharbook.app',
-          'role': role.name,
+          'role': effectiveRole.name,
           'is_active': true,
           'accepted_at': DateTime.now().toIso8601String(),
         });
 
-        await auditService.record(
+        await auditService.recordInvitationAcceptance(
+          invitationId: inv['id'].toString(),
           workspaceId: wsId,
-          entityType: 'workspace_invitation',
-          entityId: inv['id'],
-          action: 'UPDATE',
           actorId: auth.userId,
+          effectiveRole: effectiveRole.name,
           actorIp: AuditService.extractClientIp(request),
           actorUserAgent: AuditService.extractUserAgent(request),
-          changes: {'status': 'pending'},
-          snapshot: {
-            'id': inv['id'],
-            'status': 'accepted',
-            'accepted_by': auth.userId,
-          },
-        );
-
-        await auditService.record(
-          workspaceId: wsId,
-          entityType: 'workspace_membership',
-          entityId: auth.userId,
-          action: 'CREATE',
-          actorId: auth.userId,
-          actorIp: AuditService.extractClientIp(request),
-          actorUserAgent: AuditService.extractUserAgent(request),
-          snapshot: {
-            'workspace_id': wsId,
-            'user_id': auth.userId,
-            'role': role.name,
-          },
         );
 
         return Response.ok(
           jsonEncode({
             'status': 'accepted',
             'workspace_id': wsId,
-            'role': role.name,
+            'role': effectiveRole.name,
           }),
           headers: {'content-type': 'application/json'},
         );

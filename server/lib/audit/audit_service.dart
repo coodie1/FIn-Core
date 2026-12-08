@@ -123,4 +123,74 @@ class AuditService {
       serverVersion: serverVersion,
     );
   }
+
+  /// Records onboarding audit events for an accepted workspace invitation.
+  /// When a DB [session] is active, delegates to `public.record_invitation_acceptance_audit`
+  /// so `viewer` recipients can be audited without granting direct `INSERT INTO audit_log`.
+  Future<void> recordInvitationAcceptance({
+    Session? session,
+    required String invitationId,
+    required String workspaceId,
+    required String actorId,
+    required String effectiveRole,
+    String? actorIp,
+    String? actorUserAgent,
+  }) async {
+    if (!Validator.isValidUuid(actorId) ||
+        !Validator.isValidUuid(invitationId) ||
+        !Validator.isValidUuid(workspaceId)) {
+      return;
+    }
+
+    final sanitizedIp = (actorIp != null && _isValidIp(actorIp)) ? actorIp : null;
+
+    if (session != null) {
+      await session.execute(
+        '''
+        SELECT public.record_invitation_acceptance_audit(
+          \$1::uuid, \$2::uuid, \$3::public.workspace_role, \$4, \$5
+        )
+        ''',
+        parameters: [
+          invitationId,
+          workspaceId,
+          effectiveRole,
+          sanitizedIp,
+          actorUserAgent,
+        ],
+      );
+    }
+
+    syncService?.recordAuditLog(
+      entityType: 'workspace_invitation',
+      entityId: invitationId,
+      workspaceId: workspaceId,
+      action: 'UPDATE',
+      actorId: actorId,
+      actorIp: sanitizedIp,
+      actorUserAgent: actorUserAgent,
+      changes: {'status': 'pending'},
+      snapshot: {
+        'id': invitationId,
+        'status': 'accepted',
+        'accepted_by': actorId,
+      },
+    );
+
+    syncService?.recordAuditLog(
+      entityType: 'workspace_membership',
+      entityId: actorId,
+      workspaceId: workspaceId,
+      action: 'CREATE',
+      actorId: actorId,
+      actorIp: sanitizedIp,
+      actorUserAgent: actorUserAgent,
+      snapshot: {
+        'workspace_id': workspaceId,
+        'user_id': actorId,
+        'role': effectiveRole,
+        'invitation_id': invitationId,
+      },
+    );
+  }
 }

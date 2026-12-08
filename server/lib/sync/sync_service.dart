@@ -793,9 +793,9 @@ class SyncService {
 
       try {
         await dbService.withUserContext(actorId, (session) async {
-          // Explicitly acquire row lock on workspace once per batch to serialize concurrent writers
+          // Explicitly acquire row lock on workspace sync state once per batch to serialize concurrent writers
           final wsLock = await session.execute(
-            'SELECT current_version FROM workspaces WHERE id = \$1 FOR UPDATE',
+            'SELECT public.lock_workspace_sync_state(\$1)',
             parameters: [workspaceId],
           );
           if (wsLock.isEmpty) {

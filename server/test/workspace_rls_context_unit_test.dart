@@ -386,6 +386,11 @@ void main() {
             .any((q) => q.contains('public.accept_workspace_invitation')),
         isTrue,
       );
+      expect(
+        spyDb.userContextQueries
+            .any((q) => q.contains('public.record_invitation_acceptance_audit')),
+        isTrue,
+      );
 
       errorMode = 'not_found';
       final nfRes = await handler(
@@ -439,7 +444,7 @@ void main() {
         testConfig,
         onPoolExecute: (query, params) async {
           final q = query.toString();
-          if (q.contains('SELECT id FROM users')) {
+          if (q.contains('upsert_authenticated_user')) {
             return _fakeResult([
               [userId],
             ]);
@@ -491,24 +496,25 @@ void main() {
       expect(accessClaims.workspaces, equals({ws1: 'owner', ws2: 'editor'}));
       expect(spyDb.withUserContextUserIds, contains(userId));
       expect(
+        spyDb.directPoolQueries.any((q) => q.contains('upsert_authenticated_user')),
+        isTrue,
+      );
+      expect(
         spyDb.directPoolQueries.any((q) => q.contains('workspace_memberships')),
         isFalse,
       );
     });
 
-    test('POST /api/v1/auth/login does not persist or issue JWT with unverified Firebase email', () async {
+    test('POST /api/v1/auth/login passes verified=false and null email to upsert_authenticated_user on unverified Firebase email', () async {
       final userId = uuid.v4();
-      List<Object?>? insertedUserParams;
+      List<Object?>? upsertParams;
 
       final spyDb = _SpyDbService(
         testConfig,
         onPoolExecute: (query, params) async {
           final q = query.toString();
-          if (q.contains('SELECT id FROM users')) {
-            return _fakeResult(const []);
-          }
-          if (q.contains('INSERT INTO users')) {
-            insertedUserParams = params;
+          if (q.contains('upsert_authenticated_user')) {
+            upsertParams = params;
             return _fakeResult([
               [userId],
             ]);
@@ -542,8 +548,9 @@ void main() {
       final body = jsonDecode(await res.readAsString()) as Map<String, dynamic>;
       expect(body['user']['id'], equals(userId));
       expect(body['user']['email'], isNull);
-      expect(insertedUserParams, isNotNull);
-      expect(insertedUserParams![2], isNull);
+      expect(upsertParams, isNotNull);
+      expect(upsertParams![2], isNull);
+      expect(upsertParams![3], isFalse);
 
       final accessClaims = jwtService.verifyAccessToken(
         body['access_token'] as String,
@@ -551,19 +558,16 @@ void main() {
       expect(accessClaims.email, isNull);
     });
 
-    test('POST /api/v1/auth/login accepts phone-only user with null email', () async {
+    test('POST /api/v1/auth/login accepts phone-only user with null email and verified=false', () async {
       final userId = uuid.v4();
-      List<Object?>? insertedUserParams;
+      List<Object?>? upsertParams;
 
       final spyDb = _SpyDbService(
         testConfig,
         onPoolExecute: (query, params) async {
           final q = query.toString();
-          if (q.contains('SELECT id FROM users')) {
-            return _fakeResult(const []);
-          }
-          if (q.contains('INSERT INTO users')) {
-            insertedUserParams = params;
+          if (q.contains('upsert_authenticated_user')) {
+            upsertParams = params;
             return _fakeResult([
               [userId],
             ]);
@@ -597,9 +601,10 @@ void main() {
       final body = jsonDecode(await res.readAsString()) as Map<String, dynamic>;
       expect(body['user']['id'], equals(userId));
       expect(body['user']['email'], isNull);
-      expect(insertedUserParams, isNotNull);
-      expect(insertedUserParams![2], isNull);
-      expect(insertedUserParams![3], equals('+923001234567'));
+      expect(upsertParams, isNotNull);
+      expect(upsertParams![2], isNull);
+      expect(upsertParams![3], isFalse);
+      expect(upsertParams![4], equals('+923001234567'));
     });
   });
 }

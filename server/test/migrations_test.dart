@@ -2,11 +2,11 @@ import 'package:server/db/migration_runner.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Database Migrations (001 - 012)', () {
+  group('Database Migrations (001 - 013)', () {
     final runner = MigrationRunner();
 
-    test('all 12 bundled migration files exist on disk', () {
-      expect(MigrationRunner.bundledMigrations.length, equals(12));
+    test('all 13 bundled migration files exist on disk', () {
+      expect(MigrationRunner.bundledMigrations.length, equals(13));
 
       for (final migration in MigrationRunner.bundledMigrations) {
         final path = migration['path']!;
@@ -351,13 +351,36 @@ void main() {
       expect(sql, isNot(contains('IF NOT v_is_admin THEN')));
     });
 
+    test('Migration 013 defines role-based RLS, users isolation, invitation privilege preservation, and sync state', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/013_role_rls_users_isolation_and_sync_state.sql',
+      );
+      expect(sql, contains('public.user_can_write_workspace(ws_id UUID)'));
+      expect(sql, contains('public.users_share_active_workspace(target_user_id UUID)'));
+      expect(sql, contains('public.record_invitation_acceptance_audit('));
+      expect(sql, contains('public.upsert_authenticated_user('));
+      expect(sql, contains('public.accept_workspace_invitation('));
+      expect(sql, contains('CREATE TABLE IF NOT EXISTS public.workspace_sync_state'));
+      expect(sql, contains('public.lock_workspace_sync_state(ws_id UUID)'));
+      expect(sql, contains('public.init_workspace_sync_state()'));
+      expect(sql, contains('public.set_server_version()'));
+      expect(sql, contains('ALTER TABLE public.users ENABLE ROW LEVEL SECURITY'));
+      expect(sql, contains('ALTER TABLE public.audit_log NO FORCE ROW LEVEL SECURITY'));
+      expect(sql, contains('REVOKE ALL ON TABLE public.users FROM udharbook_app'));
+      expect(sql, contains('REVOKE ALL ON TABLE public.workspace_sync_state FROM udharbook_app'));
+      expect(sql, contains('SET search_path = pg_catalog, public, pg_temp'));
+      expect(sql, contains('GRANT EXECUTE ON FUNCTION public.upsert_authenticated_user(TEXT, TEXT, TEXT, BOOLEAN, TEXT, TEXT) TO udharbook_app'));
+      expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.set_server_version() FROM udharbook_app'));
+      expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.init_workspace_sync_state() FROM udharbook_app'));
+    });
+
     test('Migration runner identifies pending migrations when already at version 4', () {
       final alreadyApplied = [1, 2, 3, 4];
       final pending = MigrationRunner.bundledMigrations
           .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
           .map((m) => int.parse(m['version']!))
           .toList();
-      expect(pending, equals([5, 6, 7, 8, 9, 10, 11, 12]));
+      expect(pending, equals([5, 6, 7, 8, 9, 10, 11, 12, 13]));
     });
 
     test(
@@ -368,7 +391,7 @@ void main() {
             .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
             .map((m) => int.parse(m['version']!))
             .toList();
-        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
+        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]));
       },
     );
 
