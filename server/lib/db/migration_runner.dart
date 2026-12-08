@@ -99,6 +99,11 @@ class MigrationRunner {
       'name': '011_workspace_rls_and_invitation_security.sql',
       'path': 'lib/db/migrations/011_workspace_rls_and_invitation_security.sql',
     },
+    {
+      'version': '012',
+      'name': '012_fail_closed_authorization_helpers.sql',
+      'path': 'lib/db/migrations/012_fail_closed_authorization_helpers.sql',
+    },
   ];
 
   /// Initialize migration tracking table

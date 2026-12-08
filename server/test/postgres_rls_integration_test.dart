@@ -216,7 +216,7 @@ void main() {
     }
 
     test(
-      'verifies live PostgreSQL migrations 001-011 apply in transaction',
+      'verifies live PostgreSQL migrations 001-012 apply in transaction',
       () async {
         if (!isDbReachable) {
           reportBlocked('migrations');
@@ -227,7 +227,7 @@ void main() {
         final allApplied = await adminDbService.pool!.withConnection(
           (conn) => runner.getAppliedVersions(conn),
         );
-        expect(allApplied, containsAll([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]));
+        expect(allApplied, containsAll([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
 
         final repeatPending = await adminDbService.pool!.withConnection(
           (conn) => runner.runPending(conn),
@@ -2422,7 +2422,7 @@ void main() {
     });
 
     group('P0-4: Workspace RLS, Membership Escalation, Invitation Security & Auth Context (udharbook_app)', () {
-      test('fresh database applies migrations 001-011 cleanly and app role cannot bypass RLS', () async {
+      test('fresh database applies migrations 001-012 cleanly and app role cannot bypass RLS', () async {
         if (!isDbReachable) {
           reportBlocked('P0-4 fresh migrations & role check');
           return;
@@ -2474,12 +2474,12 @@ void main() {
           final applied = await freshDb.pool!.withConnection(
             (conn) => runner.runPending(conn),
           );
-          expect(applied.length, equals(11));
+          expect(applied.length, equals(12));
 
           final versions = await freshDb.pool!.withConnection(
             (conn) => runner.getAppliedVersions(conn),
           );
-          expect(versions, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]));
+          expect(versions, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
 
           final repeat = await freshDb.pool!.withConnection(
             (conn) => runner.runPending(conn),
@@ -3736,6 +3736,436 @@ void main() {
             jsonDecode(await verifiedAcceptRes.readAsString()) as Map<String, dynamic>;
         expect(verifiedAcceptBody['workspace_id'], equals(strictWsId));
         expect(verifiedAcceptBody['role'], equals('editor'));
+      });
+
+      test('authorization helpers return non-null booleans and non-member lookups/triggers fail closed under udharbook_app', () async {
+        if (!isDbReachable) {
+          reportBlocked('P0-4 non-null boolean helpers & non-member fail-closed');
+          return;
+        }
+
+        final ownerId = uuid.v4();
+        final adminId = uuid.v4();
+        final viewerId = uuid.v4();
+        final nonMemberEmailId = uuid.v4();
+        final nonMemberNullEmailId = uuid.v4();
+        final nonMemberPhoneId = uuid.v4();
+        final invitedEmailId = uuid.v4();
+        final invitedPhoneId = uuid.v4();
+
+        final ownerEmail = 'p04-3vl-own-${ownerId.substring(0, 8)}@udharbook.app';
+        final adminEmail = 'p04-3vl-adm-${adminId.substring(0, 8)}@udharbook.app';
+        final viewerEmail = 'p04-3vl-vwr-${viewerId.substring(0, 8)}@udharbook.app';
+        final otherEmail = 'p04-3vl-non-${nonMemberEmailId.substring(0, 8)}@udharbook.app';
+        final targetEmail = 'p04-3vl-tgt-${invitedEmailId.substring(0, 8)}@udharbook.app';
+        final targetPhone = '+92301${invitedPhoneId.replaceAll(RegExp(r'[^0-9]'), '').padRight(7, '3').substring(0, 7)}';
+        final wrongPhone = '+92302${nonMemberPhoneId.replaceAll(RegExp(r'[^0-9]'), '').padRight(7, '4').substring(0, 7)}';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email, phone)
+            VALUES (\$1, \$2, '3VL Owner', \$3, NULL),
+                   (\$4, \$5, '3VL Admin', \$6, NULL),
+                   (\$7, \$8, '3VL Viewer', \$9, NULL),
+                   (\$10, \$11, 'NonMember Email', \$12, NULL),
+                   (\$13, \$14, 'NonMember NullEmail', NULL, NULL),
+                   (\$15, \$16, 'NonMember WrongPhone', NULL, \$17),
+                   (\$18, \$19, 'Invited Email', \$20, NULL),
+                   (\$21, \$22, 'Invited Phone', NULL, \$23)
+            ''',
+            parameters: [
+              ownerId,
+              'auth-3vl-o-$ownerId',
+              ownerEmail,
+              adminId,
+              'auth-3vl-a-$adminId',
+              adminEmail,
+              viewerId,
+              'auth-3vl-v-$viewerId',
+              viewerEmail,
+              nonMemberEmailId,
+              'auth-3vl-ne-$nonMemberEmailId',
+              otherEmail,
+              nonMemberNullEmailId,
+              'auth-3vl-nn-$nonMemberNullEmailId',
+              nonMemberPhoneId,
+              'auth-3vl-np-$nonMemberPhoneId',
+              wrongPhone,
+              invitedEmailId,
+              'auth-3vl-ie-$invitedEmailId',
+              targetEmail,
+              invitedPhoneId,
+              'auth-3vl-ip-$invitedPhoneId',
+              targetPhone,
+            ],
+          );
+        });
+
+        String tokenFor(String id, {String? email}) => app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: id, email: email, workspaces: const {}),
+            )
+            .accessToken;
+
+        final ownerToken = tokenFor(ownerId, email: ownerEmail);
+        final adminToken = tokenFor(adminId, email: adminEmail);
+        final viewerToken = tokenFor(viewerId, email: viewerEmail);
+        final invitedEmailToken = tokenFor(invitedEmailId, email: targetEmail);
+        final invitedPhoneToken = tokenFor(invitedPhoneId);
+
+        final wsRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({'name': '3VL Guard Workspace'}),
+            headers: {
+              'authorization': 'Bearer $ownerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(wsRes.statusCode, equals(200));
+        final wsId =
+            (jsonDecode(await wsRes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        Future<String> createAndGetCode(String email, String role) async {
+          final invRes = await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+              body: jsonEncode({'email': email, 'role': role}),
+              headers: {
+                'authorization': 'Bearer $ownerToken',
+                'content-type': 'application/json',
+              },
+            ),
+          );
+          expect(invRes.statusCode, equals(200));
+          return (jsonDecode(await invRes.readAsString()) as Map<String, dynamic>)['invite_code']
+              as String;
+        }
+
+        // Onboard admin (via owner promotion) and viewer
+        final admCode = await createAndGetCode(adminEmail, 'editor');
+        expect(
+          (await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/invitations/accept'),
+              body: jsonEncode({'invite_code': admCode}),
+              headers: {
+                'authorization': 'Bearer $adminToken',
+                'content-type': 'application/json',
+              },
+            ),
+          )).statusCode,
+          equals(200),
+        );
+        expect(
+          (await app.handler(
+            Request(
+              'PUT',
+              Uri.parse('http://localhost/api/v1/workspaces/$wsId/members/$adminId/role'),
+              body: jsonEncode({'role': 'admin'}),
+              headers: {
+                'authorization': 'Bearer $ownerToken',
+                'content-type': 'application/json',
+              },
+            ),
+          )).statusCode,
+          equals(200),
+        );
+
+        final vwrCode = await createAndGetCode(viewerEmail, 'viewer');
+        expect(
+          (await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/invitations/accept'),
+              body: jsonEncode({'invite_code': vwrCode}),
+              headers: {
+                'authorization': 'Bearer $viewerToken',
+                'content-type': 'application/json',
+              },
+            ),
+          )).statusCode,
+          equals(200),
+        );
+
+        // 1. Assert authorization helpers return strict non-null BOOLEANs (never NULL)
+        for (final uid in [nonMemberEmailId, nonMemberNullEmailId, viewerId]) {
+          await appDbService.withUserContext(uid, (session) async {
+            final res = await session.execute(
+              '''
+              SELECT
+                public.user_is_workspace_admin(\$1) AS is_adm,
+                public.user_is_workspace_admin(NULL::uuid) AS null_adm,
+                public.user_has_workspace_access(\$1) AS has_acc,
+                public.workspace_has_memberships(\$1) AS has_mem,
+                public.workspace_has_memberships(NULL::uuid) AS null_mem,
+                public.can_bootstrap_workspace_owner(\$1, \$2, 'owner'::public.workspace_role) AS can_boot,
+                public.can_bootstrap_workspace_owner(NULL::uuid, NULL::uuid, NULL::public.workspace_role) AS null_boot
+              ''',
+              parameters: [wsId, uid],
+            );
+            expect(res.length, equals(1));
+            final row = res.first;
+            expect(row[0], isFalse);
+            expect(row[1], isFalse);
+            expect(row[2], equals(uid == viewerId));
+            expect(row[3], isTrue);
+            expect(row[4], isFalse);
+            expect(row[5], isFalse);
+            expect(row[6], isFalse);
+          });
+        }
+
+        // Empty user context also produces non-null FALSE (never NULL)
+        await appDbService.withUserContext('', (session) async {
+          final res = await session.execute(
+            '''
+            SELECT
+              public.user_is_workspace_admin(\$1),
+              public.user_has_workspace_access(\$1),
+              public.can_bootstrap_workspace_owner(\$1, \$2, 'owner'::public.workspace_role)
+            ''',
+            parameters: [wsId, ownerId],
+          );
+          expect(res.first[0], isFalse);
+          expect(res.first[1], isFalse);
+          expect(res.first[2], isFalse);
+        });
+
+        // Owner and admin produce explicit TRUE
+        for (final admUid in [ownerId, adminId]) {
+          await appDbService.withUserContext(admUid, (session) async {
+            final res = await session.execute(
+              'SELECT public.user_is_workspace_admin(\$1)',
+              parameters: [wsId],
+            );
+            expect(res.first[0], isTrue);
+          });
+        }
+
+        // 2. Non-member cannot bypass set_server_version() guard (caller_role IS NULL)
+        late int versionBeforeNonMember;
+        await adminDbService.pool!.withConnection((conn) async {
+          final vRow = await conn.execute(
+            'SELECT current_version FROM workspaces WHERE id = \$1',
+            parameters: [wsId],
+          );
+          versionBeforeNonMember = vRow.first[0] as int;
+        });
+
+        await expectLater(
+          appDbService.withUserContext(nonMemberEmailId, (session) async {
+            await session.execute(
+              '''
+              INSERT INTO persons (id, workspace_id, name, created_by)
+              VALUES (\$1, \$2, 'NonMember Person', \$3)
+              ''',
+              parameters: [uuid.v4(), wsId, nonMemberEmailId],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        await adminDbService.pool!.withConnection((conn) async {
+          final vRow = await conn.execute(
+            'SELECT current_version FROM workspaces WHERE id = \$1',
+            parameters: [wsId],
+          );
+          expect(vRow.first[0], equals(versionBeforeNonMember));
+        });
+
+        // 3. Admin creates email, phone, and revocable invitations; manages them
+        final emailInvRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+            body: jsonEncode({'email': targetEmail, 'role': 'editor'}),
+            headers: {
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(emailInvRes.statusCode, equals(200));
+        final emailCode =
+            (jsonDecode(await emailInvRes.readAsString()) as Map<String, dynamic>)['invite_code']
+                as String;
+
+        final phoneInvRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+            body: jsonEncode({'phone': targetPhone, 'role': 'viewer'}),
+            headers: {
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(phoneInvRes.statusCode, equals(200));
+        final phoneCode =
+            (jsonDecode(await phoneInvRes.readAsString()) as Map<String, dynamic>)['invite_code']
+                as String;
+
+        final revocableRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+            body: jsonEncode({'email': 'revoke-me@udharbook.app', 'role': 'viewer'}),
+            headers: {
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(revocableRes.statusCode, equals(200));
+        final revocableId =
+            (jsonDecode(await revocableRes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        // Admin can list invitations, look up via RPC, and revoke invitations
+        final listInvRes = await app.handler(
+          Request(
+            'GET',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+            headers: {'authorization': 'Bearer $adminToken'},
+          ),
+        );
+        expect(listInvRes.statusCode, equals(200));
+
+        await appDbService.withUserContext(adminId, (session) async {
+          final admLookup = await session.execute(
+            'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1)',
+            parameters: [emailCode],
+          );
+          expect(admLookup.length, equals(1));
+        });
+
+        final revokeRes = await app.handler(
+          Request(
+            'DELETE',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations/$revocableId'),
+            headers: {'authorization': 'Bearer $adminToken'},
+          ),
+        );
+        expect(revokeRes.statusCode, equals(200));
+
+        // 4. Non-member lookups MUST fail closed in all cases:
+        //    a) mismatched stored email (with or without p_verified_email)
+        await appDbService.withUserContext(nonMemberEmailId, (session) async {
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1)',
+              parameters: [emailCode],
+            ),
+            isEmpty,
+          );
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+              parameters: [emailCode, otherEmail],
+            ),
+            isEmpty,
+          );
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+              parameters: [emailCode, targetEmail],
+            ),
+            isEmpty,
+          );
+        });
+
+        //    b) no trusted email (users.email IS NULL)
+        await appDbService.withUserContext(nonMemberNullEmailId, (session) async {
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1)',
+              parameters: [emailCode],
+            ),
+            isEmpty,
+          );
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+              parameters: [emailCode, targetEmail],
+            ),
+            isEmpty,
+          );
+        });
+
+        //    c) mismatched phone (with or without supplied email)
+        await appDbService.withUserContext(nonMemberPhoneId, (session) async {
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1)',
+              parameters: [phoneCode],
+            ),
+            isEmpty,
+          );
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+              parameters: [phoneCode, targetEmail],
+            ),
+            isEmpty,
+          );
+        });
+
+        // 5. Legitimate invited email & phone recipients CAN look up and accept
+        await appDbService.withUserContext(invitedEmailId, (session) async {
+          final rows = await session.execute(
+            'SELECT out_workspace_id::text, out_role::text FROM public.lookup_workspace_invitation(\$1)',
+            parameters: [emailCode],
+          );
+          expect(rows.length, equals(1));
+          expect(rows.first[0], equals(wsId));
+          expect(rows.first[1], equals('editor'));
+        });
+
+        final emailAccRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': emailCode}),
+            headers: {
+              'authorization': 'Bearer $invitedEmailToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(emailAccRes.statusCode, equals(200));
+
+        await appDbService.withUserContext(invitedPhoneId, (session) async {
+          final rows = await session.execute(
+            'SELECT out_workspace_id::text, out_role::text FROM public.lookup_workspace_invitation(\$1)',
+            parameters: [phoneCode],
+          );
+          expect(rows.length, equals(1));
+          expect(rows.first[0], equals(wsId));
+          expect(rows.first[1], equals('viewer'));
+        });
+
+        final phoneAccRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': phoneCode}),
+            headers: {
+              'authorization': 'Bearer $invitedPhoneToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(phoneAccRes.statusCode, equals(200));
       });
     });
   });
