@@ -17,7 +17,6 @@ BEGIN
             SELECT EXISTS (
                 SELECT 1
                 FROM public.workspace_memberships wm
-                JOIN public.workspaces w ON w.id = wm.workspace_id
                 WHERE wm.workspace_id = ws_id
                   AND wm.user_id = public.current_app_user_id()
                   AND wm.is_active IS TRUE
@@ -26,7 +25,6 @@ BEGIN
                       'admin'::public.workspace_role,
                       'editor'::public.workspace_role
                   )
-                  AND w.deleted_at IS NULL
             )
         ),
         FALSE
@@ -48,13 +46,10 @@ BEGIN
                 FROM public.workspace_memberships my_wm
                 JOIN public.workspace_memberships target_wm
                   ON target_wm.workspace_id = my_wm.workspace_id
-                JOIN public.workspaces w
-                  ON w.id = my_wm.workspace_id
                 WHERE my_wm.user_id = public.current_app_user_id()
                   AND target_wm.user_id = target_user_id
                   AND my_wm.is_active IS TRUE
                   AND target_wm.is_active IS TRUE
-                  AND w.deleted_at IS NULL
             )
         ),
         FALSE
