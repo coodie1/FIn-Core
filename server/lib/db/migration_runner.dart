@@ -94,6 +94,21 @@ class MigrationRunner {
       'name': '010_audit_log_hardening.sql',
       'path': 'lib/db/migrations/010_audit_log_hardening.sql',
     },
+    {
+      'version': '011',
+      'name': '011_workspace_rls_and_invitation_security.sql',
+      'path': 'lib/db/migrations/011_workspace_rls_and_invitation_security.sql',
+    },
+    {
+      'version': '012',
+      'name': '012_fail_closed_authorization_helpers.sql',
+      'path': 'lib/db/migrations/012_fail_closed_authorization_helpers.sql',
+    },
+    {
+      'version': '013',
+      'name': '013_role_rls_users_isolation_and_sync_state.sql',
+      'path': 'lib/db/migrations/013_role_rls_users_isolation_and_sync_state.sql',
+    },
   ];
 
   /// Initialize migration tracking table

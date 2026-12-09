@@ -1229,9 +1229,9 @@ void main() {
       // Launch Transaction 1 on a dedicated connection
       final tx1Future = adminDbService.pool!.withConnection((conn1) async {
         await conn1.runTx((session1) async {
-          // Tx 1 locks workspace 1 and inserts entity 1
+          // Tx 1 locks workspace sync state and inserts entity 1
           final lockRes = await session1.execute(
-            'SELECT current_version FROM workspaces WHERE id = \$1 FOR UPDATE',
+            'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1 FOR UPDATE',
             parameters: [ws1Id],
           );
           expect(lockRes, isNotEmpty);
@@ -1260,9 +1260,9 @@ void main() {
       // Now launch Transaction 2 on another dedicated connection
       final tx2Future = adminDbService.pool!.withConnection((conn2) async {
         await conn2.runTx((session2) async {
-          // Tx 2 tries to acquire lock on workspace 1 -- MUST wait for Tx 1 to commit
+          // Tx 2 tries to acquire lock on workspace sync state 1 -- MUST wait for Tx 1 to commit
           final lockRes = await session2.execute(
-            'SELECT current_version FROM workspaces WHERE id = \$1 FOR UPDATE',
+            'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1 FOR UPDATE',
             parameters: [ws1Id],
           );
           expect(lockRes, isNotEmpty);
@@ -1345,7 +1345,7 @@ void main() {
       final txWs1Future = adminDbService.pool!.withConnection((conn1) async {
         await conn1.runTx((session1) async {
           await session1.execute(
-            'SELECT current_version FROM workspaces WHERE id = \$1 FOR UPDATE',
+            'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1 FOR UPDATE',
             parameters: [ws1Id],
           );
           ws1LockHeld.complete();
@@ -1366,7 +1366,7 @@ void main() {
       final txWs2Future = adminDbService.pool!.withConnection((conn2) async {
         await conn2.runTx((session2) async {
           await session2.execute(
-            'SELECT current_version FROM workspaces WHERE id = \$1 FOR UPDATE',
+            'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1 FOR UPDATE',
             parameters: [ws2Id],
           );
           await session2.execute(
@@ -1408,7 +1408,7 @@ void main() {
       int preVersion = 0;
       await adminDbService.pool!.withConnection((conn) async {
         final r = await conn.execute(
-          'SELECT current_version FROM workspaces WHERE id = \$1',
+          'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1',
           parameters: [ws1Id],
         );
         preVersion = r.first[0] as int;
@@ -1438,7 +1438,7 @@ void main() {
       // Verify current_version reverted back to preVersion
       await adminDbService.pool!.withConnection((conn) async {
         final r = await conn.execute(
-          'SELECT current_version FROM workspaces WHERE id = \$1',
+          'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1',
           parameters: [ws1Id],
         );
         final postVersion = r.first[0] as int;
@@ -1845,7 +1845,7 @@ void main() {
       int wsCurrentVersion = 0;
       await adminDbService.pool!.withConnection((conn) async {
         final r = await conn.execute(
-          'SELECT current_version FROM workspaces WHERE id = \$1',
+          'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1',
           parameters: [ws1Id],
         );
         wsCurrentVersion = r.first[0] as int;

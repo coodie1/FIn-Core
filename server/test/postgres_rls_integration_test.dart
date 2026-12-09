@@ -4,15 +4,68 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dart_jsonwebtoken/dart_jsonwebtoken.dart';
 import 'package:postgres/postgres.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 import 'package:uuid/uuid.dart';
+import 'package:server/auth/firebase_verifier.dart';
+import 'package:server/auth/google_key_store.dart';
 import 'package:server/auth/jwt_service.dart';
 import 'package:server/config/env_config.dart';
 import 'package:server/db/db_service.dart';
 import 'package:server/db/migration_runner.dart';
+import 'package:server/routes/auth_routes.dart';
 import 'package:server/server_app.dart';
+
+const _p04TestFirebasePrivPem = '''-----BEGIN PRIVATE KEY-----
+MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC1ABH75y1vtsjX
+VWPfVRAJKV3rWi9sFBZ7PAvImdwdENrnFkmc0V4hbmVXejzU++s2TZGv2njUaroK
+hKC7WyvLsW1wQE9cOekxkL5UimN1kT+HAFnd/gPaU7Y1+V+dzd5XiBwidKQUl8iP
+bsKa8/AxsWzb+xQW3TIvdq5kitj4MTw2YS3IndNbnjncJjMwu42Y4rjwshxVHXgs
+pmI3pvhzHdS9Hm7QOhEy0fEgDM8hjQ9gwFpM6OCp26GTEo9RpJWVn6BMEdh5XjzG
+uF63Eekd6zVubKHXvAPIqutPYZi1C6GWQtC0cNVw6kMNs2TGK5BIBhM4knMhQA5n
+vDMWVVOtAgMBAAECggEAQ54CGewUIk7TmvYweEdL1VBZ4MlxO9wJRgJ5mHg6LbWV
+QY0m9OmWU8DtJQ/qV9rA1SmHSn3AdAJm+/TuIu/9XXwsGSo9O4P65ORg5i5I16vq
+YqGz8OWrRM3PHTzLBqXY8TRM5mZSwcquRz8mfkKxMa9JrqiOqbf6vpaEsdTZF2aT
+GHrXFFyuu0nwQI2bR4EHH1BiOU5fdLVLuqiNI0oNfjlludcrUiamNM8eFQkH6EPo
+JMKh+tHcvgXYi8UVIOgFZHu+tVn6DpoV2uG/wsP7G0hOXv81NEC9a1PqcFYlDKlc
+5n0DR1hM1nFyXnZjJI3drwCvNDLaL30LK2uD3/xx1QKBgQD1LtOb+0wjdh895nyg
+eNRBwDUxWeYuSf0HqrL+RrwmsREUNVe4BYgHMIZqAr+acaKSxpkNSfnlMYdCbcbP
+QS0DfiCHuvnEj0j1LipXl1vZ8X5wuoymoDruwem4sIu3M5JeJ8xf6z5RtNl0S+4a
+lrZnjSbeVngOZdOrl4al7AnZzwKBgQC8/Fg3Sm4wl5Rh6ckcYk44jRLwZSeUzHRj
+VU9lnaGgxITE7hIXYhTGCeSxHZUtOpFNHQlbXPaetBoKdEaV/775IfjgsrbR8KCS
+pq9wcbOCYKjv6kMgD0zzZf88rTzxpvcmjYzJuRFYctEW3TMtsVhMItr1jQ/cK428
+CBHXHe6lwwKBgAIlvNi65LnSyQdDw4esRz+kLVMXVHrHTx4IErVDbVZxapLgvLnx
+4nUdqa+4AnGZ2TCr6J9DLJsjSen9CCa8jWZgbmyB6Lod/yeWlexaeQV5pf/awmyb
+Lqj0rdVeRnr+SqPkeVfFubABg34PRDCbbVGO3O5Jl5eYsLfqBdXiMVvlAoGBAJMM
+fs+22Hpy14BAWr39OAQEsUHgU6YSWFWaYccdmk/v2acp32XWaXeW5x1xeUvSEJFC
+EK/IbBUc6k5MH0hD0SMk7fRY2qwMYcT6cfQ6ZIUEFS9oxoZBoYyaRrm9ynf1hMW4
+yl2D5R0/abYys8nP/nZvgJQkCL02Hni6hrctkS3lAoGAAzHNYe1o1HnmyTqIPkww
+m3zsM/Drz1oSEBL1ClJHzV7TmWdp5qmb2yIpUZ2Ed7hcVZH0hgy3+11c0COfu94w
+WBX6BVKZFFpIL1q3nBIBeZMWV6yZppSckjVYakXJFGqPVvG1cO8W4q7bRz90vQxU
+Q7iNH+L0rCug56ZpFBk83rI=
+-----END PRIVATE KEY-----''';
+
+const _p04TestFirebaseCertPem = '''-----BEGIN CERTIFICATE-----
+MIIC/zCCAeegAwIBAgIUcbinTMqpPTW3ltocDh1LBuuRqJcwDQYJKoZIhvcNAQEL
+BQAwDzENMAsGA1UEAwwEa2V5QTAeFw0yNjEwMjEyMTA3MjNaFw0zNjEwMTgyMTA3
+MjNaMA8xDTALBgNVBAMMBGtleUEwggEiMA0GCSqGSIb3DQEBAQUAA4IBDwAwggEK
+AoIBAQC1ABH75y1vtsjXVWPfVRAJKV3rWi9sFBZ7PAvImdwdENrnFkmc0V4hbmVX
+ejzU++s2TZGv2njUaroKhKC7WyvLsW1wQE9cOekxkL5UimN1kT+HAFnd/gPaU7Y1
++V+dzd5XiBwidKQUl8iPbsKa8/AxsWzb+xQW3TIvdq5kitj4MTw2YS3IndNbnjnc
+JjMwu42Y4rjwshxVHXgspmI3pvhzHdS9Hm7QOhEy0fEgDM8hjQ9gwFpM6OCp26GT
+Eo9RpJWVn6BMEdh5XjzGuF63Eekd6zVubKHXvAPIqutPYZi1C6GWQtC0cNVw6kMN
+s2TGK5BIBhM4knMhQA5nvDMWVVOtAgMBAAGjUzBRMB0GA1UdDgQWBBRJCIcKr23R
+OCbtA6gOntSAkTZMLzAfBgNVHSMEGDAWgBRJCIcKr23ROCbtA6gOntSAkTZMLzAP
+BgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3DQEBCwUAA4IBAQBXXKrAUz//1BeqbaVc
+fvVNuZAVcY1Zu7YvuGXQD7wEWeSH4MXzBjJG7Ru3U5e57DdMuF/z4yIpPh2Feex0
+WtFjws5BAVMGr45/t4gYwohV+H0mu/WW8Y0biVvn/MB1n+vIzeK/rEKZ2iIkLKy0
+eZsHm9/JmYwh/gwOHM43UBTJHrvYVupICUfDbzbNvQm9BAVNj29gd4jmd28fCP9g
+wFLBdA73hznPIkUBYXaMJ27zyfJoK/iGZnZlmz1dfPpzwIos/cCKM6d7Yyxzx3f6
+2pasq181KSqInVxgJHSVH95Z/m93GQPXvTc4QOL/qb2DZ0j9yoMTn0x3kYs+eO5y
+PQZi
+-----END CERTIFICATE-----''';
 
 void main() {
   group('Live PostgreSQL RLS & Schema Migrations Integration Suite', () {
@@ -61,8 +114,9 @@ void main() {
           // Seed test users and workspaces
           await adminDbService.pool!.withConnection((conn) async {
             await conn.execute('''
-            INSERT INTO users (id, auth_provider_id, display_name)
-            VALUES ('$user1', 'auth-user-1', 'User 1'), ('$user2', 'auth-user-2', 'User 2')
+            INSERT INTO users (id, auth_provider_id, display_name, email)
+            VALUES ('$user1', 'auth-user-1', 'User 1', 'user1@udharbook.app'),
+                   ('$user2', 'auth-user-2', 'User 2', 'user2@udharbook.app')
             ON CONFLICT (id) DO NOTHING;
             ''');
             await conn.execute('''
@@ -162,7 +216,7 @@ void main() {
     }
 
     test(
-      'verifies live PostgreSQL migrations 001-006 apply in transaction',
+      'verifies live PostgreSQL migrations 001-012 apply in transaction',
       () async {
         if (!isDbReachable) {
           reportBlocked('migrations');
@@ -173,7 +227,12 @@ void main() {
         final allApplied = await adminDbService.pool!.withConnection(
           (conn) => runner.getAppliedVersions(conn),
         );
-        expect(allApplied, containsAll([1, 2, 3, 4, 5, 6]));
+        expect(allApplied, containsAll([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]));
+
+        final repeatPending = await adminDbService.pool!.withConnection(
+          (conn) => runner.runPending(conn),
+        );
+        expect(repeatPending, isEmpty);
       },
     );
 
@@ -188,8 +247,9 @@ void main() {
         // Seed fixture records using privileged admin connection
         await adminDbService.pool!.withConnection((conn) async {
           await conn.execute('''
-          INSERT INTO users (id, auth_provider_id, display_name)
-          VALUES ('$user1', 'auth-user-1', 'User 1'), ('$user2', 'auth-user-2', 'User 2')
+          INSERT INTO users (id, auth_provider_id, display_name, email)
+          VALUES ('$user1', 'auth-user-1', 'User 1', 'user1@udharbook.app'),
+                 ('$user2', 'auth-user-2', 'User 2', 'user2@udharbook.app')
           ON CONFLICT (id) DO NOTHING;
           ''');
           await conn.execute('''
@@ -1724,7 +1784,21 @@ void main() {
 
         final testWs = uuid.v4();
         final testCode = 'code-${uuid.v4().substring(0, 8)}';
+        final targetRecipientId = uuid.v4();
+        const targetRecipientEmail = 'target-recipient@udharbook.app';
         await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email)
+            VALUES (\$1, \$2, 'Target Recipient', \$3)
+            ON CONFLICT (id) DO NOTHING
+            ''',
+            parameters: [
+              targetRecipientId,
+              'auth-target-$targetRecipientId',
+              targetRecipientEmail,
+            ],
+          );
           await conn.execute('''
           INSERT INTO workspaces (id, name, owner_id)
           VALUES ('$testWs', 'Binding WS', '$user1')
@@ -1736,7 +1810,7 @@ void main() {
           await conn.execute('''
           INSERT INTO workspace_invitations 
           (workspace_id, invited_email, invite_code, role, invited_by)
-          VALUES ('$testWs', 'target-recipient@udharbook.app', '$testCode', 'editor'::workspace_role, '$user1')
+          VALUES ('$testWs', '$targetRecipientEmail', '$testCode', 'editor'::workspace_role, '$user1')
           ''');
         });
 
@@ -1775,11 +1849,11 @@ void main() {
           expect(memberRow.first[0], equals(0));
         });
 
-        // 2. Legitimate recipient accepts
+        // 2. Legitimate recipient accepts (trusted DB email matches invited_email)
         final legitToken = app.jwtService.generateTokenPair(
           JwtUserClaims(
-            userId: user2,
-            email: 'target-recipient@udharbook.app',
+            userId: targetRecipientId,
+            email: targetRecipientEmail,
             workspaces: {},
           ),
         ).accessToken;
@@ -1802,10 +1876,10 @@ void main() {
             "SELECT accepted_at, accepted_by FROM workspace_invitations WHERE invite_code = '$testCode'",
           );
           expect(invRow.first[0], isNotNull);
-          expect(invRow.first[1].toString(), equals(user2));
+          expect(invRow.first[1].toString(), equals(targetRecipientId));
 
           final memberRow = await conn.execute(
-            "SELECT role::text, is_active FROM workspace_memberships WHERE workspace_id = '$testWs' AND user_id = '$user2'",
+            "SELECT role::text, is_active FROM workspace_memberships WHERE workspace_id = '$testWs' AND user_id = '$targetRecipientId'",
           );
           expect(memberRow.isNotEmpty, isTrue);
           expect(memberRow.first[0], equals('editor'));
@@ -1835,7 +1909,21 @@ void main() {
         final testWs = uuid.v4();
         final testCode = 'code-rev-${uuid.v4().substring(0, 8)}';
         final invId = uuid.v4();
+        final revokedRecipientId = uuid.v4();
+        const revokedRecipientEmail = 'recipient@udharbook.app';
         await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email)
+            VALUES (\$1, \$2, 'Revoked Test Recipient', \$3)
+            ON CONFLICT (id) DO NOTHING
+            ''',
+            parameters: [
+              revokedRecipientId,
+              'auth-rev-$revokedRecipientId',
+              revokedRecipientEmail,
+            ],
+          );
           await conn.execute('''
           INSERT INTO workspaces (id, name, owner_id)
           VALUES ('$testWs', 'Revoke Live WS', '$user1')
@@ -1847,7 +1935,7 @@ void main() {
           await conn.execute('''
           INSERT INTO workspace_invitations 
           (id, workspace_id, invited_email, invite_code, role, invited_by)
-          VALUES ('$invId', '$testWs', 'recipient@udharbook.app', '$testCode', 'viewer'::workspace_role, '$user1')
+          VALUES ('$invId', '$testWs', '$revokedRecipientEmail', '$testCode', 'viewer'::workspace_role, '$user1')
           ''');
         });
 
@@ -1881,8 +1969,8 @@ void main() {
         // Recipient attempts acceptance -> rejected with 400
         final recipientToken = app.jwtService.generateTokenPair(
           JwtUserClaims(
-            userId: user2,
-            email: 'recipient@udharbook.app',
+            userId: revokedRecipientId,
+            email: revokedRecipientEmail,
             workspaces: {},
           ),
         ).accessToken;
@@ -2330,6 +2418,2769 @@ void main() {
           );
           expect(rows.isEmpty, isTrue, reason: 'User2 must not view User1 session security audit entry');
         });
+      });
+    });
+
+    group('P0-4: Workspace RLS, Membership Escalation, Invitation Security & Auth Context (udharbook_app)', () {
+      test('fresh database applies migrations 001-013 cleanly and app role cannot bypass RLS', () async {
+        if (!isDbReachable) {
+          reportBlocked('P0-4 fresh migrations & role check');
+          return;
+        }
+
+        // 1. Verify udharbook_app role is unprivileged (NOSUPERUSER, NOBYPASSRLS)
+        await appDbService.withUserContext(user1, (session) async {
+          final roleRes = await session.execute(
+            'SELECT current_user::text, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
+          );
+          expect(roleRes.length, equals(1));
+          expect(roleRes.first[0], equals(config.appDbUser));
+          expect(roleRes.first[1], isFalse);
+          expect(roleRes.first[2], isFalse);
+        });
+
+        // 2. Verify fresh database migration from 001 through 011
+        final freshDbName =
+            'udharbook_p04_fresh_${DateTime.now().millisecondsSinceEpoch}';
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute('CREATE DATABASE "$freshDbName"');
+        });
+
+        final freshConfig = EnvConfig(
+          host: config.host,
+          port: config.port,
+          dbHost: config.dbHost,
+          dbPort: config.dbPort,
+          dbName: freshDbName,
+          dbUser: config.dbUser,
+          dbPassword: config.dbPassword,
+          dbSsl: config.dbSsl,
+          jwtSecret: config.jwtSecret,
+          refreshSecret: config.refreshSecret,
+          firebaseProjectId: config.firebaseProjectId,
+          enableMockAuth: config.enableMockAuth,
+          environment: config.environment,
+          appDbUser: config.appDbUser,
+          appDbPassword: config.appDbPassword,
+          corsAllowedOrigins: config.corsAllowedOrigins,
+        );
+        final freshDb = DbService(freshConfig);
+
+        try {
+          final initialized = await freshDb.initialize();
+          expect(initialized, isTrue);
+
+          final runner = MigrationRunner();
+          final applied = await freshDb.pool!.withConnection(
+            (conn) => runner.runPending(conn),
+          );
+          expect(applied.length, equals(13));
+
+          final versions = await freshDb.pool!.withConnection(
+            (conn) => runner.getAppliedVersions(conn),
+          );
+          expect(versions, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]));
+
+          final repeat = await freshDb.pool!.withConnection(
+            (conn) => runner.runPending(conn),
+          );
+          expect(repeat, isEmpty);
+        } finally {
+          await freshDb.close();
+          await adminDbService.pool!.withConnection((conn) async {
+            await conn.execute('DROP DATABASE IF EXISTS "$freshDbName"');
+          });
+        }
+      });
+
+      test('authenticated workspace creation, owner membership bootstrap, and auth login membership retrieval succeed under udharbook_app', () async {
+        if (!isDbReachable) {
+          reportBlocked('P0-4 workspace creation & auth memberships');
+          return;
+        }
+
+        final userA = uuid.v4();
+        final userB = uuid.v4();
+        final authSubA = 'firebase-p04-a-$userA';
+        final authSubB = 'firebase-p04-b-$userB';
+        final emailA = 'p04-owner-a-${userA.substring(0, 8)}@udharbook.app';
+        final emailB = 'p04-owner-b-${userB.substring(0, 8)}@udharbook.app';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email)
+            VALUES (\$1, \$2, 'P04 User A', \$3),
+                   (\$4, \$5, 'P04 User B', \$6)
+            ''',
+            parameters: [userA, authSubA, emailA, userB, authSubB, emailB],
+          );
+        });
+
+        final tokenA = app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: userA, email: emailA, workspaces: const {}),
+            )
+            .accessToken;
+
+        // 1. Authenticated POST /api/v1/workspaces runs under udharbook_app via withUserContext
+        final wsCreateRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({
+              'name': 'P04 Created Workspace',
+              'type': 'household',
+            }),
+            headers: {
+              'authorization': 'Bearer $tokenA',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(wsCreateRes.statusCode, equals(200));
+        final wsData =
+            jsonDecode(await wsCreateRes.readAsString()) as Map<String, dynamic>;
+        final createdWsId = wsData['id'] as String;
+        expect(wsData['role'], equals('owner'));
+
+        // Verify workspace, owner membership, and audit entry persisted under udharbook_app
+        await appDbService.withUserContext(userA, (session) async {
+          final wsRows = await session.execute(
+            'SELECT owner_id::text, name FROM workspaces WHERE id = \$1',
+            parameters: [createdWsId],
+          );
+          expect(wsRows.length, equals(1));
+          expect(wsRows.first[0], equals(userA));
+
+          final memRows = await session.execute(
+            'SELECT role::text, is_active FROM workspace_memberships WHERE workspace_id = \$1 AND user_id = \$2',
+            parameters: [createdWsId, userA],
+          );
+          expect(memRows.length, equals(1));
+          expect(memRows.first[0], equals('owner'));
+          expect(memRows.first[1], isTrue);
+        });
+
+        // 2. Negative RLS: userA cannot insert a workspace claiming userB as owner_id
+        await expectLater(
+          appDbService.withUserContext(userA, (session) async {
+            await session.execute(
+              '''
+              INSERT INTO workspaces (id, name, owner_id)
+              VALUES (\$1, 'Spoofed Owner WS', \$2)
+              ''',
+              parameters: [uuid.v4(), userB],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        // Negative RLS: empty user context cannot insert workspace
+        await expectLater(
+          appDbService.withUserContext('', (session) async {
+            await session.execute(
+              '''
+              INSERT INTO workspaces (id, name, owner_id)
+              VALUES (\$1, 'No Context WS', \$2)
+              ''',
+              parameters: [uuid.v4(), userA],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        // 3. Authentication login correctly retrieves authorized memberships under udharbook_app
+        final mockAuthConfig = EnvConfig(
+          host: config.host,
+          port: config.port,
+          dbHost: config.dbHost,
+          dbPort: config.dbPort,
+          dbName: config.dbName,
+          dbUser: config.appDbUser,
+          dbPassword: config.appDbPassword,
+          dbSsl: config.dbSsl,
+          jwtSecret: config.jwtSecret,
+          refreshSecret: config.refreshSecret,
+          firebaseProjectId: config.firebaseProjectId,
+          enableMockAuth: true,
+          environment: 'test',
+          appDbUser: config.appDbUser,
+          appDbPassword: config.appDbPassword,
+        );
+        final loginAuthRoutes = AuthRoutes(
+          firebaseVerifier: FirebaseVerifier(mockAuthConfig),
+          jwtService: app.jwtService,
+          dbService: app.dbService,
+        );
+
+        final loginRes = await loginAuthRoutes.router.call(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/auth/login'),
+            body: jsonEncode({
+              'idToken': '$authSubA:$emailA:P04 User A',
+            }),
+            headers: {'content-type': 'application/json'},
+          ),
+        );
+        expect(loginRes.statusCode, equals(200));
+        final loginBody =
+            jsonDecode(await loginRes.readAsString()) as Map<String, dynamic>;
+        expect(loginBody['user']['id'], equals(userA));
+        expect(
+          (loginBody['user']['workspaces'] as Map<String, dynamic>)[createdWsId],
+          equals('owner'),
+        );
+        final verifiedClaims = app.jwtService.verifyAccessToken(
+          loginBody['access_token'] as String,
+        );
+        expect(verifiedClaims.workspaces[createdWsId], equals('owner'));
+
+        // 4. Existing legitimate workspace read/write works using the logged-in token
+        final listWsRes = await app.handler(
+          Request(
+            'GET',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            headers: {
+              'authorization': 'Bearer ${loginBody['access_token']}',
+            },
+          ),
+        );
+        expect(listWsRes.statusCode, equals(200));
+        final wsList =
+            (jsonDecode(await listWsRes.readAsString()) as Map<String, dynamic>)['workspaces']
+                as List;
+        expect(wsList.any((w) => w['id'] == createdWsId && w['role'] == 'owner'), isTrue);
+      });
+
+      test('prevents cross-tenant invitation reads/updates while permitting legitimate lookup and acceptance under udharbook_app', () async {
+        if (!isDbReachable) {
+          reportBlocked('P0-4 invitation cross-tenant isolation');
+          return;
+        }
+
+        final userA = uuid.v4();
+        final userB = uuid.v4();
+        final emailA = 'p04-inva-${userA.substring(0, 8)}@udharbook.app';
+        final emailB = 'p04-invb-${userB.substring(0, 8)}@udharbook.app';
+        final outsiderEmail = 'p04-other-${uuid.v4().substring(0, 8)}@udharbook.app';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email)
+            VALUES (\$1, \$2, 'Inviter A', \$3),
+                   (\$4, \$5, 'Invitee B', \$6)
+            ''',
+            parameters: [
+              userA,
+              'auth-inva-$userA',
+              emailA,
+              userB,
+              'auth-invb-$userB',
+              emailB,
+            ],
+          );
+        });
+
+        final tokenA = app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: userA, email: emailA, workspaces: const {}),
+            )
+            .accessToken;
+        final tokenB = app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: userB, email: emailB, workspaces: const {}),
+            )
+            .accessToken;
+
+        // Create wsA (owned by A) and wsB (owned by B) via API
+        final wsARes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({'name': 'Tenant A WS'}),
+            headers: {
+              'authorization': 'Bearer $tokenA',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        final wsAId =
+            (jsonDecode(await wsARes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        final wsBRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({'name': 'Tenant B WS'}),
+            headers: {
+              'authorization': 'Bearer $tokenB',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        final wsBId =
+            (jsonDecode(await wsBRes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        // userA invites userB into wsA; userB creates an invitation in wsB for outsiderEmail
+        final invARes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsAId/invitations'),
+            body: jsonEncode({'email': emailB, 'role': 'editor'}),
+            headers: {
+              'authorization': 'Bearer $tokenA',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(invARes.statusCode, equals(200));
+        final invAData =
+            jsonDecode(await invARes.readAsString()) as Map<String, dynamic>;
+        final codeA = invAData['invite_code'] as String;
+
+        final invBRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsBId/invitations'),
+            body: jsonEncode({'email': outsiderEmail, 'role': 'viewer'}),
+            headers: {
+              'authorization': 'Bearer $tokenB',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(invBRes.statusCode, equals(200));
+        final invBData =
+            jsonDecode(await invBRes.readAsString()) as Map<String, dynamic>;
+        final invBId = invBData['id'] as String;
+        final codeB = invBData['invite_code'] as String;
+
+        // 1. Negative: User A cannot read User B's invitation directly or via lookup RPC
+        await appDbService.withUserContext(userA, (session) async {
+          final directRead = await session.execute(
+            'SELECT id::text FROM workspace_invitations WHERE id = \$1 OR invite_code = \$2',
+            parameters: [invBId, codeB],
+          );
+          expect(
+            directRead,
+            isEmpty,
+            reason: 'User A must not read User B invitation via table RLS',
+          );
+
+          final rpcLookup = await session.execute(
+            'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1)',
+            parameters: [codeB],
+          );
+          expect(rpcLookup, isEmpty);
+
+          final spoofedLookup = await session.execute(
+            'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+            parameters: [codeB, outsiderEmail],
+          );
+          expect(
+            spoofedLookup,
+            isEmpty,
+            reason: 'DB email mismatch must block spoofed lookup claim',
+          );
+
+          // 2. Negative: User A cannot update User B's invitation
+          final directUpdate = await session.execute(
+            '''
+            UPDATE workspace_invitations
+            SET accepted_by = \$1, accepted_at = now()
+            WHERE id = \$2 OR invite_code = \$3
+            RETURNING id::text
+            ''',
+            parameters: [userA, invBId, codeB],
+          );
+          expect(
+            directUpdate,
+            isEmpty,
+            reason: 'User A must not update User B invitation',
+          );
+        });
+
+        await expectLater(
+          appDbService.withUserContext(userA, (session) async {
+            await session.execute(
+              'SELECT * FROM public.accept_workspace_invitation(\$1)',
+              parameters: [codeB],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        // Verify empty context cannot read invitations either
+        await appDbService.withUserContext('', (session) async {
+          final anonRead = await session.execute(
+            'SELECT id::text FROM workspace_invitations',
+          );
+          expect(anonRead, isEmpty);
+        });
+
+        // Verify invB remained untouched in PostgreSQL
+        await adminDbService.pool!.withConnection((conn) async {
+          final row = await conn.execute(
+            'SELECT accepted_at, accepted_by FROM workspace_invitations WHERE id = \$1',
+            parameters: [invBId],
+          );
+          expect(row.first[0], isNull);
+          expect(row.first[1], isNull);
+        });
+
+        // 3. Positive: Invited userB cannot SELECT table directly before joining,
+        //    but CAN look up their own invitation and accept it legitimately
+        await appDbService.withUserContext(userB, (session) async {
+          final rawTable = await session.execute(
+            'SELECT id::text FROM workspace_invitations WHERE invite_code = \$1',
+            parameters: [codeA],
+          );
+          expect(rawTable, isEmpty);
+
+          final legitimateLookup = await session.execute(
+            'SELECT out_workspace_id::text, out_role::text FROM public.lookup_workspace_invitation(\$1)',
+            parameters: [codeA],
+          );
+          expect(legitimateLookup.length, equals(1));
+          expect(legitimateLookup.first[0], equals(wsAId));
+          expect(legitimateLookup.first[1], equals('editor'));
+        });
+
+        final acceptRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': codeA}),
+            headers: {
+              'authorization': 'Bearer $tokenB',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(acceptRes.statusCode, equals(200));
+        final acceptBody =
+            jsonDecode(await acceptRes.readAsString()) as Map<String, dynamic>;
+        expect(acceptBody['workspace_id'], equals(wsAId));
+        expect(acceptBody['role'], equals('editor'));
+      });
+
+      test('prevents viewer self-promotion, unauthorized role mutations, and cross-workspace membership writes under udharbook_app', () async {
+        if (!isDbReachable) {
+          reportBlocked('P0-4 membership escalation & cross-workspace writes');
+          return;
+        }
+
+        final ownerId = uuid.v4();
+        final adminId = uuid.v4();
+        final editorId = uuid.v4();
+        final viewerId = uuid.v4();
+        final outsiderId = uuid.v4();
+
+        final ownerEmail = 'p04-own-${ownerId.substring(0, 8)}@udharbook.app';
+        final adminEmail = 'p04-adm-${adminId.substring(0, 8)}@udharbook.app';
+        final editorEmail = 'p04-edt-${editorId.substring(0, 8)}@udharbook.app';
+        final viewerEmail = 'p04-vwr-${viewerId.substring(0, 8)}@udharbook.app';
+        final outsiderEmail = 'p04-out-${outsiderId.substring(0, 8)}@udharbook.app';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email)
+            VALUES (\$1, \$2, 'Owner', \$3),
+                   (\$4, \$5, 'Admin', \$6),
+                   (\$7, \$8, 'Editor', \$9),
+                   (\$10, \$11, 'Viewer', \$12),
+                   (\$13, \$14, 'Outsider', \$15)
+            ''',
+            parameters: [
+              ownerId,
+              'auth-o-$ownerId',
+              ownerEmail,
+              adminId,
+              'auth-a-$adminId',
+              adminEmail,
+              editorId,
+              'auth-e-$editorId',
+              editorEmail,
+              viewerId,
+              'auth-v-$viewerId',
+              viewerEmail,
+              outsiderId,
+              'auth-x-$outsiderId',
+              outsiderEmail,
+            ],
+          );
+        });
+
+        String tokenFor(String id, String email) => app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: id, email: email, workspaces: const {}),
+            )
+            .accessToken;
+
+        final ownerToken = tokenFor(ownerId, ownerEmail);
+        final adminToken = tokenFor(adminId, adminEmail);
+        final editorToken = tokenFor(editorId, editorEmail);
+        final viewerToken = tokenFor(viewerId, viewerEmail);
+        final outsiderToken = tokenFor(outsiderId, outsiderEmail);
+
+        // Create workspace A (ownerId) and workspace B (outsiderId)
+        final wsARes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({'name': 'RBAC Isolation WS'}),
+            headers: {
+              'authorization': 'Bearer $ownerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(wsARes.statusCode, equals(200));
+        final wsA =
+            (jsonDecode(await wsARes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        final wsBRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({'name': 'Outsider WS'}),
+            headers: {
+              'authorization': 'Bearer $outsiderToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(wsBRes.statusCode, equals(200));
+        final wsB =
+            (jsonDecode(await wsBRes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        Future<void> inviteAndAccept(
+          String email,
+          String token,
+          String role,
+        ) async {
+          final invRes = await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/workspaces/$wsA/invitations'),
+              body: jsonEncode({'email': email, 'role': role}),
+              headers: {
+                'authorization': 'Bearer $ownerToken',
+                'content-type': 'application/json',
+              },
+            ),
+          );
+          expect(invRes.statusCode, equals(200));
+          final code =
+              (jsonDecode(await invRes.readAsString()) as Map<String, dynamic>)['invite_code']
+                  as String;
+
+          final accRes = await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/invitations/accept'),
+              body: jsonEncode({'invite_code': code}),
+              headers: {
+                'authorization': 'Bearer $token',
+                'content-type': 'application/json',
+              },
+            ),
+          );
+          expect(accRes.statusCode, equals(200));
+        }
+
+        await inviteAndAccept(viewerEmail, viewerToken, 'viewer');
+        await inviteAndAccept(editorEmail, editorToken, 'editor');
+        await inviteAndAccept(adminEmail, adminToken, 'editor');
+
+        // Owner promotes adminId -> admin via API
+        final promoteAdminRes = await app.handler(
+          Request(
+            'PUT',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsA/members/$adminId/role'),
+            body: jsonEncode({'role': 'admin'}),
+            headers: {
+              'authorization': 'Bearer $ownerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(promoteAdminRes.statusCode, equals(200));
+
+        // 1. Viewer cannot promote self to owner or modify another member or read invitations
+        await appDbService.withUserContext(viewerId, (session) async {
+          final selfPromote = await session.execute(
+            '''
+            UPDATE workspace_memberships
+            SET role = 'owner'::workspace_role
+            WHERE workspace_id = \$1 AND user_id = \$2
+            RETURNING id::text
+            ''',
+            parameters: [wsA, viewerId],
+          );
+          expect(selfPromote, isEmpty);
+
+          final otherUpdate = await session.execute(
+            '''
+            UPDATE workspace_memberships
+            SET role = 'viewer'::workspace_role
+            WHERE workspace_id = \$1 AND user_id = \$2
+            RETURNING id::text
+            ''',
+            parameters: [wsA, editorId],
+          );
+          expect(otherUpdate, isEmpty);
+
+          final viewerInvReads = await session.execute(
+            'SELECT id::text FROM workspace_invitations WHERE workspace_id = \$1',
+            parameters: [wsA],
+          );
+          expect(viewerInvReads, isEmpty);
+
+          final wsUpdate = await session.execute(
+            'UPDATE workspaces SET owner_id = \$1 WHERE id = \$2 RETURNING id::text',
+            parameters: [viewerId, wsA],
+          );
+          expect(wsUpdate, isEmpty);
+
+          final wsDelete = await session.execute(
+            'DELETE FROM workspaces WHERE id = \$1 RETURNING id::text',
+            parameters: [wsA],
+          );
+          expect(wsDelete, isEmpty);
+        });
+
+        await expectLater(
+          appDbService.withUserContext(viewerId, (session) async {
+            await session.execute(
+              '''
+              INSERT INTO workspace_memberships (workspace_id, user_id, role)
+              VALUES (\$1, \$2, 'owner'::workspace_role)
+              ''',
+              parameters: [wsA, outsiderId],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        // 2. Editor cannot modify another member's role or directly update ANY workspaces column
+        //    (owner_id, metadata, current_version, created_at, id), while legitimate synced writes
+        //    still increment workspaces.current_version and owner/admin can still update metadata.
+        late int initialVersion;
+        late DateTime initialCreatedAt;
+        await adminDbService.pool!.withConnection((conn) async {
+          final verState = await conn.execute(
+            'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1',
+            parameters: [wsA],
+          );
+          final wsState = await conn.execute(
+            'SELECT created_at FROM workspaces WHERE id = \$1',
+            parameters: [wsA],
+          );
+          initialVersion = verState.first[0] as int;
+          initialCreatedAt = wsState.first[0] as DateTime;
+        });
+
+        await appDbService.withUserContext(editorId, (session) async {
+          final editorMemUpdate = await session.execute(
+            '''
+            UPDATE workspace_memberships
+            SET role = 'admin'::workspace_role
+            WHERE workspace_id = \$1 AND user_id = \$2
+            RETURNING id::text
+            ''',
+            parameters: [wsA, viewerId],
+          );
+          expect(editorMemUpdate, isEmpty);
+
+          final editorOwnerHijack = await session.execute(
+            'UPDATE workspaces SET owner_id = \$1 WHERE id = \$2 RETURNING id::text',
+            parameters: [editorId, wsA],
+          );
+          expect(editorOwnerHijack, isEmpty);
+
+          final editorNameHijack = await session.execute(
+            "UPDATE workspaces SET name = 'Hijacked Name' WHERE id = \$1 RETURNING id::text",
+            parameters: [wsA],
+          );
+          expect(editorNameHijack, isEmpty);
+
+          final editorVersionInflate = await session.execute(
+            'UPDATE workspaces SET current_version = 999999 WHERE id = \$1 RETURNING id::text',
+            parameters: [wsA],
+          );
+          expect(editorVersionInflate, isEmpty);
+
+          final editorVersionReset = await session.execute(
+            'UPDATE workspaces SET current_version = 0 WHERE id = \$1 RETURNING id::text',
+            parameters: [wsA],
+          );
+          expect(editorVersionReset, isEmpty);
+
+          final editorCreatedAtTamper = await session.execute(
+            "UPDATE workspaces SET created_at = '2000-01-01T00:00:00Z'::timestamptz WHERE id = \$1 RETURNING id::text",
+            parameters: [wsA],
+          );
+          expect(editorCreatedAtTamper, isEmpty);
+
+          final editorIdTamper = await session.execute(
+            'UPDATE workspaces SET id = \$1 WHERE id = \$2 RETURNING id::text',
+            parameters: [uuid.v4(), wsA],
+          );
+          expect(editorIdTamper, isEmpty);
+        });
+
+        // Even admins and owners cannot directly tamper with current_version, created_at, or id
+        for (final privilegedUserId in [adminId, ownerId]) {
+          await expectLater(
+            appDbService.withUserContext(privilegedUserId, (session) async {
+              await session.execute(
+                'UPDATE workspaces SET current_version = 999999 WHERE id = \$1',
+                parameters: [wsA],
+              );
+            }),
+            throwsA(
+              isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+            ),
+          );
+
+          await expectLater(
+            appDbService.withUserContext(privilegedUserId, (session) async {
+              await session.execute(
+                "UPDATE workspaces SET created_at = '2000-01-01T00:00:00Z'::timestamptz WHERE id = \$1",
+                parameters: [wsA],
+              );
+            }),
+            throwsA(
+              isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+            ),
+          );
+
+          await expectLater(
+            appDbService.withUserContext(privilegedUserId, (session) async {
+              await session.execute(
+                'UPDATE workspaces SET id = \$1 WHERE id = \$2',
+                parameters: [uuid.v4(), wsA],
+              );
+            }),
+            throwsA(
+              isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+            ),
+          );
+        }
+
+        // Verify untouched workspace metadata and workspace_sync_state prior to synced write
+        await adminDbService.pool!.withConnection((conn) async {
+          final verState = await conn.execute(
+            'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1',
+            parameters: [wsA],
+          );
+          final wsState = await conn.execute(
+            'SELECT id::text, name, owner_id::text, created_at FROM workspaces WHERE id = \$1',
+            parameters: [wsA],
+          );
+          expect(wsState.length, equals(1));
+          expect(wsState.first[0], equals(wsA));
+          expect(wsState.first[1], equals('RBAC Isolation WS'));
+          expect(wsState.first[2], equals(ownerId));
+          expect(verState.first[0], equals(initialVersion));
+          expect(wsState.first[3], equals(initialCreatedAt));
+        });
+
+        final editorTxRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsA/transactions'),
+            body: jsonEncode({
+              'id': uuid.v4(),
+              'type': 'expense',
+              'description': 'Legitimate Editor Transaction',
+              'amount_paisa': 12500,
+              'date': DateTime.now().toUtc().toIso8601String(),
+            }),
+            headers: {
+              'authorization': 'Bearer $editorToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(editorTxRes.statusCode, equals(200));
+
+        // Direct synced entity insert under editor context also increments current_version
+        await appDbService.withUserContext(editorId, (session) async {
+          await session.execute(
+            '''
+            INSERT INTO persons (id, workspace_id, name, created_by)
+            VALUES (\$1, \$2, 'Synced By Editor', \$3)
+            ''',
+            parameters: [uuid.v4(), wsA, editorId],
+          );
+        });
+
+        await adminDbService.pool!.withConnection((conn) async {
+          final wsState = await conn.execute(
+            'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1',
+            parameters: [wsA],
+          );
+          expect(wsState.first[0] as int, greaterThanOrEqualTo(initialVersion + 2));
+        });
+
+        // Owner and admin can still legitimately update workspace metadata under udharbook_app
+        await appDbService.withUserContext(adminId, (session) async {
+          final renamed = await session.execute(
+            "UPDATE workspaces SET name = 'Renamed By Admin' WHERE id = \$1 RETURNING name",
+            parameters: [wsA],
+          );
+          expect(renamed.length, equals(1));
+          expect(renamed.first[0], equals('Renamed By Admin'));
+        });
+
+        await appDbService.withUserContext(ownerId, (session) async {
+          final renamed = await session.execute(
+            "UPDATE workspaces SET name = 'Renamed By Owner' WHERE id = \$1 RETURNING name",
+            parameters: [wsA],
+          );
+          expect(renamed.length, equals(1));
+          expect(renamed.first[0], equals('Renamed By Owner'));
+        });
+
+        // 3. Admin cannot promote to owner/admin or demote the workspace owner
+        await expectLater(
+          appDbService.withUserContext(adminId, (session) async {
+            await session.execute(
+              '''
+              UPDATE workspace_memberships
+              SET role = 'owner'::workspace_role
+              WHERE workspace_id = \$1 AND user_id = \$2
+              ''',
+              parameters: [wsA, adminId],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        await appDbService.withUserContext(adminId, (session) async {
+          final demoteOwner = await session.execute(
+            '''
+            UPDATE workspace_memberships
+            SET role = 'viewer'::workspace_role
+            WHERE workspace_id = \$1 AND user_id = \$2
+            RETURNING id::text
+            ''',
+            parameters: [wsA, ownerId],
+          );
+          expect(demoteOwner, isEmpty);
+        });
+
+        await expectLater(
+          appDbService.withUserContext(adminId, (session) async {
+            await session.execute(
+              '''
+              INSERT INTO workspace_memberships (workspace_id, user_id, role)
+              VALUES (\$1, \$2, 'admin'::workspace_role)
+              ''',
+              parameters: [wsA, outsiderId],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        // 4. Cross-workspace membership writes fail (owner of wsA cannot write wsB memberships)
+        await expectLater(
+          appDbService.withUserContext(ownerId, (session) async {
+            await session.execute(
+              '''
+              INSERT INTO workspace_memberships (workspace_id, user_id, role)
+              VALUES (\$1, \$2, 'owner'::workspace_role)
+              ''',
+              parameters: [wsB, ownerId],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        await expectLater(
+          appDbService.withUserContext(ownerId, (session) async {
+            await session.execute(
+              '''
+              INSERT INTO workspace_memberships (workspace_id, user_id, role)
+              VALUES (\$1, \$2, 'viewer'::workspace_role)
+              ''',
+              parameters: [wsB, ownerId],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        await appDbService.withUserContext(ownerId, (session) async {
+          final crossUpdate = await session.execute(
+            '''
+            UPDATE workspace_memberships
+            SET role = 'viewer'::workspace_role
+            WHERE workspace_id = \$1
+            RETURNING id::text
+            ''',
+            parameters: [wsB],
+          );
+          expect(crossUpdate, isEmpty);
+        });
+
+        // 5. Positive authorized membership role update via API works under udharbook_app
+        final upgradeViewerRes = await app.handler(
+          Request(
+            'PUT',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsA/members/$viewerId/role'),
+            body: jsonEncode({'role': 'editor'}),
+            headers: {
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(upgradeViewerRes.statusCode, equals(200));
+
+        // Verify final authoritative DB roles remain intact
+        await adminDbService.pool!.withConnection((conn) async {
+          final rows = await conn.execute(
+            'SELECT user_id::text, role::text FROM workspace_memberships WHERE workspace_id = \$1',
+            parameters: [wsA],
+          );
+          final roleMap = {
+            for (final r in rows) r[0].toString(): r[1].toString(),
+          };
+          expect(roleMap[ownerId], equals('owner'));
+          expect(roleMap[adminId], equals('admin'));
+          expect(roleMap[editorId], equals('editor'));
+          expect(roleMap[viewerId], equals('editor'));
+          expect(roleMap.containsKey(outsiderId), isFalse);
+        });
+      });
+
+      test('blocks NULL-email fallback, email mismatch, unverified Firebase email, and email-for-phone substitution while preserving phone & verified-email invitations under udharbook_app', () async {
+        if (!isDbReachable) {
+          reportBlocked('P0-4 strict invitation identity & Firebase email_verified');
+          return;
+        }
+
+        final ownerId = uuid.v4();
+        final phoneUserId = uuid.v4();
+        final wrongPhoneUserId = uuid.v4();
+        final otherEmailUserId = uuid.v4();
+
+        final ownerEmail = 'p04-strict-own-${ownerId.substring(0, 8)}@udharbook.app';
+        final victimEmail = 'p04-victim-${uuid.v4().substring(0, 8)}@udharbook.app';
+        final otherEmail = 'p04-other-${otherEmailUserId.substring(0, 8)}@udharbook.app';
+        final targetPhone = '+92300${phoneUserId.replaceAll(RegExp(r'[^0-9]'), '').padRight(7, '1').substring(0, 7)}';
+        final wrongPhone = '+92311${wrongPhoneUserId.replaceAll(RegExp(r'[^0-9]'), '').padRight(7, '2').substring(0, 7)}';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email, phone)
+            VALUES (\$1, \$2, 'Strict Owner', \$3, NULL),
+                   (\$4, \$5, 'Phone Only User', NULL, \$6),
+                   (\$7, \$8, 'Wrong Phone User', NULL, \$9),
+                   (\$10, \$11, 'Other Email User', \$12, NULL)
+            ''',
+            parameters: [
+              ownerId,
+              'auth-so-$ownerId',
+              ownerEmail,
+              phoneUserId,
+              'auth-pu-$phoneUserId',
+              targetPhone,
+              wrongPhoneUserId,
+              'auth-wp-$wrongPhoneUserId',
+              wrongPhone,
+              otherEmailUserId,
+              'auth-oe-$otherEmailUserId',
+              otherEmail,
+            ],
+          );
+        });
+
+        final ownerToken = app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: ownerId, email: ownerEmail, workspaces: const {}),
+            )
+            .accessToken;
+
+        final wsRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({'name': 'Strict Identity WS'}),
+            headers: {
+              'authorization': 'Bearer $ownerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(wsRes.statusCode, equals(200));
+        final strictWsId =
+            (jsonDecode(await wsRes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        // Owner creates an email-addressed invite (for victimEmail) and a phone-addressed invite
+        final emailInvRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$strictWsId/invitations'),
+            body: jsonEncode({'email': victimEmail, 'role': 'editor'}),
+            headers: {
+              'authorization': 'Bearer $ownerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(emailInvRes.statusCode, equals(200));
+        final emailInviteCode =
+            (jsonDecode(await emailInvRes.readAsString()) as Map<String, dynamic>)['invite_code']
+                as String;
+
+        final phoneInvRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$strictWsId/invitations'),
+            body: jsonEncode({'phone': targetPhone, 'role': 'viewer'}),
+            headers: {
+              'authorization': 'Bearer $ownerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(phoneInvRes.statusCode, equals(200));
+        final phoneInviteCode =
+            (jsonDecode(await phoneInvRes.readAsString()) as Map<String, dynamic>)['invite_code']
+                as String;
+
+        // 1 & 2. User with users.email IS NULL cannot look up or accept an email invitation
+        //        by passing another person's email in p_verified_email or a minted JWT claim
+        await appDbService.withUserContext(phoneUserId, (session) async {
+          final lookupRows = await session.execute(
+            'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+            parameters: [emailInviteCode, victimEmail],
+          );
+          expect(lookupRows, isEmpty);
+        });
+
+        await expectLater(
+          appDbService.withUserContext(phoneUserId, (session) async {
+            await session.execute(
+              'SELECT * FROM public.accept_workspace_invitation(\$1, \$2)',
+              parameters: [emailInviteCode, victimEmail],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        final spoofedJwtForNullEmailUser = app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(
+                userId: phoneUserId,
+                email: victimEmail,
+                workspaces: const {},
+              ),
+            )
+            .accessToken;
+        final httpSpoofRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': emailInviteCode}),
+            headers: {
+              'authorization': 'Bearer $spoofedJwtForNullEmailUser',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(httpSpoofRes.statusCode, equals(403));
+
+        // 3. User with a different stored DB email cannot use a supplied victim email
+        await appDbService.withUserContext(otherEmailUserId, (session) async {
+          final lookupRows = await session.execute(
+            'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+            parameters: [emailInviteCode, victimEmail],
+          );
+          expect(lookupRows, isEmpty);
+        });
+
+        await expectLater(
+          appDbService.withUserContext(otherEmailUserId, (session) async {
+            await session.execute(
+              'SELECT * FROM public.accept_workspace_invitation(\$1, \$2)',
+              parameters: [emailInviteCode, victimEmail],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        // Email-matched user cannot substitute an email claim for a phone-addressed invite
+        await expectLater(
+          appDbService.withUserContext(otherEmailUserId, (session) async {
+            await session.execute(
+              'SELECT * FROM public.accept_workspace_invitation(\$1, \$2)',
+              parameters: [phoneInviteCode, otherEmail],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        // Wrong-phone user supplying an email claim also cannot accept phone invitation
+        await expectLater(
+          appDbService.withUserContext(wrongPhoneUserId, (session) async {
+            await session.execute(
+              'SELECT * FROM public.accept_workspace_invitation(\$1, \$2)',
+              parameters: [phoneInviteCode, victimEmail],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        // 4. Legitimate phone-only user CAN accept a phone-addressed invitation when DB phone matches
+        final phoneUserToken = app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: phoneUserId, email: null, workspaces: const {}),
+            )
+            .accessToken;
+        final phoneAcceptRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': phoneInviteCode}),
+            headers: {
+              'authorization': 'Bearer $phoneUserToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(phoneAcceptRes.statusCode, equals(200));
+        final phoneAcceptBody =
+            jsonDecode(await phoneAcceptRes.readAsString()) as Map<String, dynamic>;
+        expect(phoneAcceptBody['workspace_id'], equals(strictWsId));
+        expect(phoneAcceptBody['role'], equals('viewer'));
+
+        // 5. Real cryptographic Firebase RS256 token with email_verified: false cannot
+        //    persist email in public.users or obtain trusted email in JWT to claim victimEmail
+        const fbProjectId = 'udharbook-p04-live';
+        final realFirebaseConfig = EnvConfig(
+          host: config.host,
+          port: config.port,
+          dbHost: config.dbHost,
+          dbPort: config.dbPort,
+          dbName: config.dbName,
+          dbUser: config.appDbUser,
+          dbPassword: config.appDbPassword,
+          dbSsl: config.dbSsl,
+          jwtSecret: config.jwtSecret,
+          refreshSecret: config.refreshSecret,
+          firebaseProjectId: fbProjectId,
+          enableMockAuth: false,
+          environment: 'test',
+          appDbUser: config.appDbUser,
+          appDbPassword: config.appDbPassword,
+        );
+        final keyStore = InMemoryGoogleKeyStore({'key-a-id': _p04TestFirebaseCertPem});
+        final strictAuthRoutes = AuthRoutes(
+          firebaseVerifier: FirebaseVerifier(realFirebaseConfig, keyStore),
+          jwtService: app.jwtService,
+          dbService: app.dbService,
+        );
+        final privKey = RSAPrivateKey(_p04TestFirebasePrivPem);
+        final nowSeconds = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+
+        String signFirebaseIdToken({
+          required String sub,
+          required String email,
+          required bool emailVerified,
+        }) {
+          final jwt = JWT(
+            {
+              'sub': sub,
+              'user_id': sub,
+              'email': email,
+              'email_verified': emailVerified,
+              'name': 'Firebase Test User',
+              'iat': nowSeconds - 10,
+              'auth_time': nowSeconds - 10,
+            },
+            issuer: 'https://securetoken.google.com/$fbProjectId',
+            audience: Audience([fbProjectId]),
+            header: {'kid': 'key-a-id', 'alg': 'RS256'},
+          );
+          return jwt.sign(
+            privKey,
+            algorithm: JWTAlgorithm.RS256,
+            expiresIn: const Duration(hours: 1),
+            noIssueAt: true,
+          );
+        }
+
+        final unverifiedFbSub = 'fb-unverified-${uuid.v4()}';
+        final unverifiedLoginRes = await strictAuthRoutes.router.call(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/auth/login'),
+            body: jsonEncode({
+              'idToken': signFirebaseIdToken(
+                sub: unverifiedFbSub,
+                email: victimEmail,
+                emailVerified: false,
+              ),
+            }),
+            headers: {'content-type': 'application/json'},
+          ),
+        );
+        expect(unverifiedLoginRes.statusCode, equals(200));
+        final unverifiedLoginBody =
+            jsonDecode(await unverifiedLoginRes.readAsString()) as Map<String, dynamic>;
+        final unverifiedUserId = unverifiedLoginBody['user']['id'] as String;
+        expect(unverifiedLoginBody['user']['email'], isNull);
+        expect(
+          app.jwtService
+              .verifyAccessToken(unverifiedLoginBody['access_token'] as String)
+              .email,
+          isNull,
+        );
+
+        await adminDbService.pool!.withConnection((conn) async {
+          final dbRow = await conn.execute(
+            'SELECT email FROM users WHERE id = \$1',
+            parameters: [unverifiedUserId],
+          );
+          expect(dbRow.first[0], isNull);
+        });
+
+        final unverifiedAcceptRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': emailInviteCode}),
+            headers: {
+              'authorization': 'Bearer ${unverifiedLoginBody['access_token']}',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(unverifiedAcceptRes.statusCode, equals(403));
+
+        // 6. Verified-email Firebase RS256 token establishes trusted DB/JWT email & succeeds
+        final verifiedFbSub = 'fb-verified-${uuid.v4()}';
+        final verifiedLoginRes = await strictAuthRoutes.router.call(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/auth/login'),
+            body: jsonEncode({
+              'idToken': signFirebaseIdToken(
+                sub: verifiedFbSub,
+                email: victimEmail,
+                emailVerified: true,
+              ),
+            }),
+            headers: {'content-type': 'application/json'},
+          ),
+        );
+        expect(verifiedLoginRes.statusCode, equals(200));
+        final verifiedLoginBody =
+            jsonDecode(await verifiedLoginRes.readAsString()) as Map<String, dynamic>;
+        final verifiedUserId = verifiedLoginBody['user']['id'] as String;
+        expect(verifiedLoginBody['user']['email'], equals(victimEmail));
+
+        await appDbService.withUserContext(verifiedUserId, (session) async {
+          final lookupRows = await session.execute(
+            'SELECT out_workspace_id::text, out_role::text FROM public.lookup_workspace_invitation(\$1)',
+            parameters: [emailInviteCode],
+          );
+          expect(lookupRows.length, equals(1));
+          expect(lookupRows.first[0], equals(strictWsId));
+          expect(lookupRows.first[1], equals('editor'));
+        });
+
+        final verifiedAcceptRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': emailInviteCode}),
+            headers: {
+              'authorization': 'Bearer ${verifiedLoginBody['access_token']}',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(verifiedAcceptRes.statusCode, equals(200));
+        final verifiedAcceptBody =
+            jsonDecode(await verifiedAcceptRes.readAsString()) as Map<String, dynamic>;
+        expect(verifiedAcceptBody['workspace_id'], equals(strictWsId));
+        expect(verifiedAcceptBody['role'], equals('editor'));
+      });
+
+      test('authorization helpers return non-null booleans and non-member lookups/triggers fail closed under udharbook_app', () async {
+        if (!isDbReachable) {
+          reportBlocked('P0-4 non-null boolean helpers & non-member fail-closed');
+          return;
+        }
+
+        final ownerId = uuid.v4();
+        final adminId = uuid.v4();
+        final viewerId = uuid.v4();
+        final nonMemberEmailId = uuid.v4();
+        final nonMemberNullEmailId = uuid.v4();
+        final nonMemberPhoneId = uuid.v4();
+        final invitedEmailId = uuid.v4();
+        final invitedPhoneId = uuid.v4();
+
+        final ownerEmail = 'p04-3vl-own-${ownerId.substring(0, 8)}@udharbook.app';
+        final adminEmail = 'p04-3vl-adm-${adminId.substring(0, 8)}@udharbook.app';
+        final viewerEmail = 'p04-3vl-vwr-${viewerId.substring(0, 8)}@udharbook.app';
+        final otherEmail = 'p04-3vl-non-${nonMemberEmailId.substring(0, 8)}@udharbook.app';
+        final targetEmail = 'p04-3vl-tgt-${invitedEmailId.substring(0, 8)}@udharbook.app';
+        final targetPhone = '+92301${invitedPhoneId.replaceAll(RegExp(r'[^0-9]'), '').padRight(7, '3').substring(0, 7)}';
+        final wrongPhone = '+92302${nonMemberPhoneId.replaceAll(RegExp(r'[^0-9]'), '').padRight(7, '4').substring(0, 7)}';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email, phone)
+            VALUES (\$1, \$2, '3VL Owner', \$3, NULL),
+                   (\$4, \$5, '3VL Admin', \$6, NULL),
+                   (\$7, \$8, '3VL Viewer', \$9, NULL),
+                   (\$10, \$11, 'NonMember Email', \$12, NULL),
+                   (\$13, \$14, 'NonMember NullEmail', NULL, NULL),
+                   (\$15, \$16, 'NonMember WrongPhone', NULL, \$17),
+                   (\$18, \$19, 'Invited Email', \$20, NULL),
+                   (\$21, \$22, 'Invited Phone', NULL, \$23)
+            ''',
+            parameters: [
+              ownerId,
+              'auth-3vl-o-$ownerId',
+              ownerEmail,
+              adminId,
+              'auth-3vl-a-$adminId',
+              adminEmail,
+              viewerId,
+              'auth-3vl-v-$viewerId',
+              viewerEmail,
+              nonMemberEmailId,
+              'auth-3vl-ne-$nonMemberEmailId',
+              otherEmail,
+              nonMemberNullEmailId,
+              'auth-3vl-nn-$nonMemberNullEmailId',
+              nonMemberPhoneId,
+              'auth-3vl-np-$nonMemberPhoneId',
+              wrongPhone,
+              invitedEmailId,
+              'auth-3vl-ie-$invitedEmailId',
+              targetEmail,
+              invitedPhoneId,
+              'auth-3vl-ip-$invitedPhoneId',
+              targetPhone,
+            ],
+          );
+        });
+
+        String tokenFor(String id, {String? email}) => app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: id, email: email, workspaces: const {}),
+            )
+            .accessToken;
+
+        final ownerToken = tokenFor(ownerId, email: ownerEmail);
+        final adminToken = tokenFor(adminId, email: adminEmail);
+        final viewerToken = tokenFor(viewerId, email: viewerEmail);
+        final invitedEmailToken = tokenFor(invitedEmailId, email: targetEmail);
+        final invitedPhoneToken = tokenFor(invitedPhoneId);
+
+        final wsRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({'name': '3VL Guard Workspace'}),
+            headers: {
+              'authorization': 'Bearer $ownerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(wsRes.statusCode, equals(200));
+        final wsId =
+            (jsonDecode(await wsRes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        Future<String> createAndGetCode(String email, String role) async {
+          final invRes = await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+              body: jsonEncode({'email': email, 'role': role}),
+              headers: {
+                'authorization': 'Bearer $ownerToken',
+                'content-type': 'application/json',
+              },
+            ),
+          );
+          expect(invRes.statusCode, equals(200));
+          return (jsonDecode(await invRes.readAsString()) as Map<String, dynamic>)['invite_code']
+              as String;
+        }
+
+        // Onboard admin (via owner promotion) and viewer
+        final admCode = await createAndGetCode(adminEmail, 'editor');
+        expect(
+          (await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/invitations/accept'),
+              body: jsonEncode({'invite_code': admCode}),
+              headers: {
+                'authorization': 'Bearer $adminToken',
+                'content-type': 'application/json',
+              },
+            ),
+          )).statusCode,
+          equals(200),
+        );
+        expect(
+          (await app.handler(
+            Request(
+              'PUT',
+              Uri.parse('http://localhost/api/v1/workspaces/$wsId/members/$adminId/role'),
+              body: jsonEncode({'role': 'admin'}),
+              headers: {
+                'authorization': 'Bearer $ownerToken',
+                'content-type': 'application/json',
+              },
+            ),
+          )).statusCode,
+          equals(200),
+        );
+
+        final vwrCode = await createAndGetCode(viewerEmail, 'viewer');
+        expect(
+          (await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/invitations/accept'),
+              body: jsonEncode({'invite_code': vwrCode}),
+              headers: {
+                'authorization': 'Bearer $viewerToken',
+                'content-type': 'application/json',
+              },
+            ),
+          )).statusCode,
+          equals(200),
+        );
+
+        // 1. Assert authorization helpers return strict non-null BOOLEANs (never NULL)
+        for (final uid in [nonMemberEmailId, nonMemberNullEmailId, viewerId]) {
+          await appDbService.withUserContext(uid, (session) async {
+            final res = await session.execute(
+              '''
+              SELECT
+                public.user_is_workspace_admin(\$1) AS is_adm,
+                public.user_is_workspace_admin(NULL::uuid) AS null_adm,
+                public.user_has_workspace_access(\$1) AS has_acc,
+                public.workspace_has_memberships(\$1) AS has_mem,
+                public.workspace_has_memberships(NULL::uuid) AS null_mem,
+                public.can_bootstrap_workspace_owner(\$1, \$2, 'owner'::public.workspace_role) AS can_boot,
+                public.can_bootstrap_workspace_owner(NULL::uuid, NULL::uuid, NULL::public.workspace_role) AS null_boot
+              ''',
+              parameters: [wsId, uid],
+            );
+            expect(res.length, equals(1));
+            final row = res.first;
+            expect(row[0], isFalse);
+            expect(row[1], isFalse);
+            expect(row[2], equals(uid == viewerId));
+            expect(row[3], isTrue);
+            expect(row[4], isFalse);
+            expect(row[5], isFalse);
+            expect(row[6], isFalse);
+          });
+        }
+
+        // Empty user context also produces non-null FALSE (never NULL)
+        await appDbService.withUserContext('', (session) async {
+          final res = await session.execute(
+            '''
+            SELECT
+              public.user_is_workspace_admin(\$1),
+              public.user_has_workspace_access(\$1),
+              public.can_bootstrap_workspace_owner(\$1, \$2, 'owner'::public.workspace_role)
+            ''',
+            parameters: [wsId, ownerId],
+          );
+          expect(res.first[0], isFalse);
+          expect(res.first[1], isFalse);
+          expect(res.first[2], isFalse);
+        });
+
+        // Owner and admin produce explicit TRUE
+        for (final admUid in [ownerId, adminId]) {
+          await appDbService.withUserContext(admUid, (session) async {
+            final res = await session.execute(
+              'SELECT public.user_is_workspace_admin(\$1)',
+              parameters: [wsId],
+            );
+            expect(res.first[0], isTrue);
+          });
+        }
+
+        // 2. Non-member cannot bypass set_server_version() guard (caller_role IS NULL)
+        late int versionBeforeNonMember;
+        await adminDbService.pool!.withConnection((conn) async {
+          final vRow = await conn.execute(
+            'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1',
+            parameters: [wsId],
+          );
+          versionBeforeNonMember = vRow.first[0] as int;
+        });
+
+        await expectLater(
+          appDbService.withUserContext(nonMemberEmailId, (session) async {
+            await session.execute(
+              '''
+              INSERT INTO persons (id, workspace_id, name, created_by)
+              VALUES (\$1, \$2, 'NonMember Person', \$3)
+              ''',
+              parameters: [uuid.v4(), wsId, nonMemberEmailId],
+            );
+          }),
+          throwsA(
+            isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+          ),
+        );
+
+        await adminDbService.pool!.withConnection((conn) async {
+          final vRow = await conn.execute(
+            'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1',
+            parameters: [wsId],
+          );
+          expect(vRow.first[0], equals(versionBeforeNonMember));
+        });
+
+        // 3. Admin creates email, phone, and revocable invitations; manages them
+        final emailInvRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+            body: jsonEncode({'email': targetEmail, 'role': 'editor'}),
+            headers: {
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(emailInvRes.statusCode, equals(200));
+        final emailCode =
+            (jsonDecode(await emailInvRes.readAsString()) as Map<String, dynamic>)['invite_code']
+                as String;
+
+        final phoneInvRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+            body: jsonEncode({'phone': targetPhone, 'role': 'viewer'}),
+            headers: {
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(phoneInvRes.statusCode, equals(200));
+        final phoneCode =
+            (jsonDecode(await phoneInvRes.readAsString()) as Map<String, dynamic>)['invite_code']
+                as String;
+
+        final revocableRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+            body: jsonEncode({'email': 'revoke-me@udharbook.app', 'role': 'viewer'}),
+            headers: {
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(revocableRes.statusCode, equals(200));
+        final revocableId =
+            (jsonDecode(await revocableRes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        // Admin can list invitations, look up via RPC, and revoke invitations
+        final listInvRes = await app.handler(
+          Request(
+            'GET',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+            headers: {'authorization': 'Bearer $adminToken'},
+          ),
+        );
+        expect(listInvRes.statusCode, equals(200));
+
+        await appDbService.withUserContext(adminId, (session) async {
+          final admLookup = await session.execute(
+            'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1)',
+            parameters: [emailCode],
+          );
+          expect(admLookup.length, equals(1));
+        });
+
+        final revokeRes = await app.handler(
+          Request(
+            'DELETE',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations/$revocableId'),
+            headers: {'authorization': 'Bearer $adminToken'},
+          ),
+        );
+        expect(revokeRes.statusCode, equals(200));
+
+        // 4. Non-member lookups MUST fail closed in all cases:
+        //    a) mismatched stored email (with or without p_verified_email)
+        await appDbService.withUserContext(nonMemberEmailId, (session) async {
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1)',
+              parameters: [emailCode],
+            ),
+            isEmpty,
+          );
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+              parameters: [emailCode, otherEmail],
+            ),
+            isEmpty,
+          );
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+              parameters: [emailCode, targetEmail],
+            ),
+            isEmpty,
+          );
+        });
+
+        //    b) no trusted email (users.email IS NULL)
+        await appDbService.withUserContext(nonMemberNullEmailId, (session) async {
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1)',
+              parameters: [emailCode],
+            ),
+            isEmpty,
+          );
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+              parameters: [emailCode, targetEmail],
+            ),
+            isEmpty,
+          );
+        });
+
+        //    c) mismatched phone (with or without supplied email)
+        await appDbService.withUserContext(nonMemberPhoneId, (session) async {
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1)',
+              parameters: [phoneCode],
+            ),
+            isEmpty,
+          );
+          expect(
+            await session.execute(
+              'SELECT out_invitation_id::text FROM public.lookup_workspace_invitation(\$1, \$2)',
+              parameters: [phoneCode, targetEmail],
+            ),
+            isEmpty,
+          );
+        });
+
+        // 5. Legitimate invited email & phone recipients CAN look up and accept
+        await appDbService.withUserContext(invitedEmailId, (session) async {
+          final rows = await session.execute(
+            'SELECT out_workspace_id::text, out_role::text FROM public.lookup_workspace_invitation(\$1)',
+            parameters: [emailCode],
+          );
+          expect(rows.length, equals(1));
+          expect(rows.first[0], equals(wsId));
+          expect(rows.first[1], equals('editor'));
+        });
+
+        final emailAccRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': emailCode}),
+            headers: {
+              'authorization': 'Bearer $invitedEmailToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(emailAccRes.statusCode, equals(200));
+
+        await appDbService.withUserContext(invitedPhoneId, (session) async {
+          final rows = await session.execute(
+            'SELECT out_workspace_id::text, out_role::text FROM public.lookup_workspace_invitation(\$1)',
+            parameters: [phoneCode],
+          );
+          expect(rows.length, equals(1));
+          expect(rows.first[0], equals(wsId));
+          expect(rows.first[1], equals('viewer'));
+        });
+
+        final phoneAccRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': phoneCode}),
+            headers: {
+              'authorization': 'Bearer $invitedPhoneToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(phoneAccRes.statusCode, equals(200));
+      });
+
+      test('enforces least-privilege viewer vs editor RLS across all 11 financial/child/audit tables and onboarding audit', () async {
+        if (!isDbReachable) {
+          reportBlocked('Viewer/Editor 11-table RLS & onboarding audit');
+          return;
+        }
+
+        final ownerId = uuid.v4();
+        final editorId = uuid.v4();
+        final viewerId = uuid.v4();
+        final ownerEmail = 'rbac-own-${ownerId.substring(0, 8)}@udharbook.app';
+        final editorEmail = 'rbac-edt-${editorId.substring(0, 8)}@udharbook.app';
+        final viewerEmail = 'rbac-vwr-${viewerId.substring(0, 8)}@udharbook.app';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email)
+            VALUES (\$1, \$2, 'RBAC Owner', \$3),
+                   (\$4, \$5, 'RBAC Editor', \$6),
+                   (\$7, \$8, 'RBAC Viewer', \$9)
+            ''',
+            parameters: [
+              ownerId,
+              'auth-rb-o-$ownerId',
+              ownerEmail,
+              editorId,
+              'auth-rb-e-$editorId',
+              editorEmail,
+              viewerId,
+              'auth-rb-v-$viewerId',
+              viewerEmail,
+            ],
+          );
+        });
+
+        String tokenFor(String id, String email) => app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: id, email: email, workspaces: const {}),
+            )
+            .accessToken;
+
+        final ownerToken = tokenFor(ownerId, ownerEmail);
+        final editorToken = tokenFor(editorId, editorEmail);
+        final viewerToken = tokenFor(viewerId, viewerEmail);
+
+        final wsRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({'name': '11-Table RBAC Workspace'}),
+            headers: {
+              'authorization': 'Bearer $ownerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(wsRes.statusCode, equals(200));
+        final wsId =
+            (jsonDecode(await wsRes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        Future<void> onboard(String email, String token, String role) async {
+          final invRes = await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+              body: jsonEncode({'email': email, 'role': role}),
+              headers: {
+                'authorization': 'Bearer $ownerToken',
+                'content-type': 'application/json',
+              },
+            ),
+          );
+          expect(invRes.statusCode, equals(200));
+          final code =
+              (jsonDecode(await invRes.readAsString())
+                  as Map<String, dynamic>)['invite_code'] as String;
+
+          final accRes = await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/invitations/accept'),
+              body: jsonEncode({'invite_code': code}),
+              headers: {
+                'authorization': 'Bearer $token',
+                'content-type': 'application/json',
+              },
+            ),
+          );
+          expect(accRes.statusCode, equals(200));
+        }
+
+        await onboard(editorEmail, editorToken, 'editor');
+        await onboard(viewerEmail, viewerToken, 'viewer');
+
+        // Viewer onboarding audit MUST have been recorded by record_invitation_acceptance_audit
+        await adminDbService.pool!.withConnection((conn) async {
+          final viewerAudit = await conn.execute(
+            '''
+            SELECT entity_type, action
+            FROM audit_log
+            WHERE workspace_id = \$1 AND actor_id = \$2
+            ''',
+            parameters: [wsId, viewerId],
+          );
+          expect(viewerAudit.length, equals(2));
+          expect(
+            viewerAudit.map((r) => '${r[0]}:${r[1]}').toSet(),
+            equals({'workspace_invitation:UPDATE', 'workspace_membership:CREATE'}),
+          );
+        });
+
+        // Editor seeds baseline rows across all 7 parent + 3 child tables + workspace audit_log under udharbook_app
+        final person1Id = uuid.v4();
+        final person2Id = uuid.v4();
+        final txnId = uuid.v4();
+        final expId = uuid.v4();
+        final settleId = uuid.v4();
+        final remId = uuid.v4();
+        final billId = uuid.v4();
+        final budgetId = uuid.v4();
+        final partyId = uuid.v4();
+        final participantId = uuid.v4();
+        final billMemberId = uuid.v4();
+
+        await appDbService.withUserContext(editorId, (session) async {
+          await session.execute(
+            "INSERT INTO persons (id, workspace_id, name, created_by) VALUES (\$1, \$2, 'Person A', \$3), (\$4, \$2, 'Person B', \$3)",
+            parameters: [person1Id, wsId, editorId, person2Id],
+          );
+          await session.execute(
+            "INSERT INTO ledger_transactions (id, workspace_id, type, description, amount_paisa, date, created_by) VALUES (\$1, \$2, 'expense', 'Team Lunch', 5000, now(), \$3)",
+            parameters: [txnId, wsId, editorId],
+          );
+          await session.execute(
+            "INSERT INTO transaction_parties (id, transaction_id, person_id, role, amount_paisa) VALUES (\$1, \$2, \$3, 'payer', 5000)",
+            parameters: [partyId, txnId, person1Id],
+          );
+          await session.execute(
+            "INSERT INTO shared_expenses (id, workspace_id, description, total_paisa, split_method, date, created_by) VALUES (\$1, \$2, 'Utility Split', 4000, 'equal', now(), \$3)",
+            parameters: [expId, wsId, editorId],
+          );
+          await session.execute(
+            "INSERT INTO expense_participants (id, shared_expense_id, person_id, assigned_share_paisa, actual_contribution_paisa) VALUES (\$1, \$2, \$3, 2000, 4000)",
+            parameters: [participantId, expId, person1Id],
+          );
+          await session.execute(
+            "INSERT INTO settlements (id, workspace_id, from_person_id, to_person_id, amount_paisa, created_by) VALUES (\$1, \$2, \$3, \$4, 1500, \$5)",
+            parameters: [settleId, wsId, person1Id, person2Id, editorId],
+          );
+          await session.execute(
+            "INSERT INTO reminders (id, workspace_id, recipient_name, amount_paisa, reason, scheduled_date, interval_label, reference_id, created_by) VALUES (\$1, \$2, 'Person A', 1000, 'Rent', now(), '3d', 'ref-1', \$3)",
+            parameters: [remId, wsId, editorId],
+          );
+          await session.execute(
+            "INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, due_day, next_due_date, created_by) VALUES (\$1, \$2, 'Office Fiber', 'internet', 6000, 10, CURRENT_DATE, \$3)",
+            parameters: [billId, wsId, editorId],
+          );
+          await session.execute(
+            "INSERT INTO recurring_bill_members (id, bill_id, person_id, share_paisa) VALUES (\$1, \$2, \$3, 3000)",
+            parameters: [billMemberId, billId, person1Id],
+          );
+          await session.execute(
+            "INSERT INTO category_budgets (id, workspace_id, category, month, year, limit_paisa, created_by) VALUES (\$1, \$2, 'food', 6, 2026, 50000, \$3)",
+            parameters: [budgetId, wsId, editorId],
+          );
+          await session.execute(
+            "INSERT INTO audit_log (entity_type, entity_id, workspace_id, action, actor_id, snapshot, server_version) VALUES ('person', \$1, \$2, 'CREATE', \$3, '{\"name\":\"Person A\"}', 1)",
+            parameters: [person1Id, wsId, editorId],
+          );
+        });
+
+        // Helper asserting 42501 (insufficient_privilege / RLS check violation)
+        Future<void> expectViewerInsertDenied(
+          String sql,
+          List<Object?> params,
+        ) async {
+          await expectLater(
+            appDbService.withUserContext(viewerId, (session) async {
+              await session.execute(sql, parameters: params);
+            }),
+            throwsA(
+              isA<ServerException>().having((e) => e.code, 'code', equals('42501')),
+            ),
+          );
+        }
+
+        // Viewer CAN SELECT all 10 synced/child tables, CANNOT SELECT workspace audit_log
+        await appDbService.withUserContext(viewerId, (session) async {
+          expect(await session.execute('SELECT id FROM persons WHERE workspace_id = \$1', parameters: [wsId]), isNotEmpty);
+          expect(await session.execute('SELECT id FROM ledger_transactions WHERE workspace_id = \$1', parameters: [wsId]), isNotEmpty);
+          expect(await session.execute('SELECT id FROM shared_expenses WHERE workspace_id = \$1', parameters: [wsId]), isNotEmpty);
+          expect(await session.execute('SELECT id FROM settlements WHERE workspace_id = \$1', parameters: [wsId]), isNotEmpty);
+          expect(await session.execute('SELECT id FROM reminders WHERE workspace_id = \$1', parameters: [wsId]), isNotEmpty);
+          expect(await session.execute('SELECT id FROM recurring_bills WHERE workspace_id = \$1', parameters: [wsId]), isNotEmpty);
+          expect(await session.execute('SELECT id FROM category_budgets WHERE workspace_id = \$1', parameters: [wsId]), isNotEmpty);
+          expect(await session.execute('SELECT id FROM transaction_parties WHERE id = \$1', parameters: [partyId]), isNotEmpty);
+          expect(await session.execute('SELECT id FROM expense_participants WHERE id = \$1', parameters: [participantId]), isNotEmpty);
+          expect(await session.execute('SELECT id FROM recurring_bill_members WHERE id = \$1', parameters: [billMemberId]), isNotEmpty);
+          expect(await session.execute('SELECT id FROM audit_log WHERE workspace_id = \$1', parameters: [wsId]), isEmpty);
+
+          // Viewer UPDATE & DELETE on all 10 tables produce 0 affected rows
+          expect(await session.execute("UPDATE persons SET name = 'Tamper' WHERE id = \$1 RETURNING id::text", parameters: [person1Id]), isEmpty);
+          expect(await session.execute('DELETE FROM persons WHERE id = \$1 RETURNING id::text', parameters: [person1Id]), isEmpty);
+          expect(await session.execute("UPDATE ledger_transactions SET description = 'Tamper' WHERE id = \$1 RETURNING id::text", parameters: [txnId]), isEmpty);
+          expect(await session.execute('DELETE FROM ledger_transactions WHERE id = \$1 RETURNING id::text', parameters: [txnId]), isEmpty);
+          expect(await session.execute("UPDATE shared_expenses SET description = 'Tamper' WHERE id = \$1 RETURNING id::text", parameters: [expId]), isEmpty);
+          expect(await session.execute('DELETE FROM shared_expenses WHERE id = \$1 RETURNING id::text', parameters: [expId]), isEmpty);
+          expect(await session.execute('UPDATE settlements SET amount_paisa = 9999 WHERE id = \$1 RETURNING id::text', parameters: [settleId]), isEmpty);
+          expect(await session.execute('DELETE FROM settlements WHERE id = \$1 RETURNING id::text', parameters: [settleId]), isEmpty);
+          expect(await session.execute('UPDATE reminders SET amount_paisa = 9999 WHERE id = \$1 RETURNING id::text', parameters: [remId]), isEmpty);
+          expect(await session.execute('DELETE FROM reminders WHERE id = \$1 RETURNING id::text', parameters: [remId]), isEmpty);
+          expect(await session.execute("UPDATE recurring_bills SET title = 'Tamper' WHERE id = \$1 RETURNING id::text", parameters: [billId]), isEmpty);
+          expect(await session.execute('DELETE FROM recurring_bills WHERE id = \$1 RETURNING id::text', parameters: [billId]), isEmpty);
+          expect(await session.execute('UPDATE category_budgets SET limit_paisa = 1 WHERE id = \$1 RETURNING id::text', parameters: [budgetId]), isEmpty);
+          expect(await session.execute('DELETE FROM category_budgets WHERE id = \$1 RETURNING id::text', parameters: [budgetId]), isEmpty);
+          expect(await session.execute('UPDATE transaction_parties SET amount_paisa = 1 WHERE id = \$1 RETURNING id::text', parameters: [partyId]), isEmpty);
+          expect(await session.execute('DELETE FROM transaction_parties WHERE id = \$1 RETURNING id::text', parameters: [partyId]), isEmpty);
+          expect(await session.execute('UPDATE expense_participants SET assigned_share_paisa = 1 WHERE id = \$1 RETURNING id::text', parameters: [participantId]), isEmpty);
+          expect(await session.execute('DELETE FROM expense_participants WHERE id = \$1 RETURNING id::text', parameters: [participantId]), isEmpty);
+          expect(await session.execute('UPDATE recurring_bill_members SET share_paisa = 1 WHERE id = \$1 RETURNING id::text', parameters: [billMemberId]), isEmpty);
+          expect(await session.execute('DELETE FROM recurring_bill_members WHERE id = \$1 RETURNING id::text', parameters: [billMemberId]), isEmpty);
+        });
+
+        // Viewer INSERT on all 10 tables + direct workspace audit_log + lock_workspace_sync_state MUST fail 42501
+        await expectViewerInsertDenied("INSERT INTO persons (id, workspace_id, name, created_by) VALUES (\$1, \$2, 'V', \$3)", [uuid.v4(), wsId, viewerId]);
+        await expectViewerInsertDenied("INSERT INTO ledger_transactions (id, workspace_id, type, description, amount_paisa, date, created_by) VALUES (\$1, \$2, 'expense', 'V', 100, now(), \$3)", [uuid.v4(), wsId, viewerId]);
+        await expectViewerInsertDenied("INSERT INTO shared_expenses (id, workspace_id, description, total_paisa, split_method, date, created_by) VALUES (\$1, \$2, 'V', 100, 'equal', now(), \$3)", [uuid.v4(), wsId, viewerId]);
+        await expectViewerInsertDenied('INSERT INTO settlements (id, workspace_id, from_person_id, to_person_id, amount_paisa, created_by) VALUES (\$1, \$2, \$3, \$4, 100, \$5)', [uuid.v4(), wsId, person1Id, person2Id, viewerId]);
+        await expectViewerInsertDenied("INSERT INTO reminders (id, workspace_id, recipient_name, amount_paisa, reason, scheduled_date, interval_label, reference_id, created_by) VALUES (\$1, \$2, 'V', 100, 'R', now(), '1d', 'r2', \$3)", [uuid.v4(), wsId, viewerId]);
+        await expectViewerInsertDenied("INSERT INTO recurring_bills (id, workspace_id, title, category, total_paisa, due_day, next_due_date, created_by) VALUES (\$1, \$2, 'V', 'rent', 100, 1, CURRENT_DATE, \$3)", [uuid.v4(), wsId, viewerId]);
+        await expectViewerInsertDenied("INSERT INTO category_budgets (id, workspace_id, category, month, year, limit_paisa, created_by) VALUES (\$1, \$2, 'misc', 7, 2026, 100, \$3)", [uuid.v4(), wsId, viewerId]);
+        await expectViewerInsertDenied("INSERT INTO transaction_parties (id, transaction_id, person_id, role) VALUES (\$1, \$2, \$3, 'recipient')", [uuid.v4(), txnId, person2Id]);
+        await expectViewerInsertDenied('INSERT INTO expense_participants (id, shared_expense_id, person_id, assigned_share_paisa) VALUES (\$1, \$2, \$3, 2000)', [uuid.v4(), expId, person2Id]);
+        await expectViewerInsertDenied('INSERT INTO recurring_bill_members (id, bill_id, person_id, share_paisa) VALUES (\$1, \$2, \$3, 3000)', [uuid.v4(), billId, person2Id]);
+        await expectViewerInsertDenied("INSERT INTO audit_log (entity_type, entity_id, workspace_id, action, actor_id, snapshot, server_version) VALUES ('person', \$1, \$2, 'CREATE', \$3, '{}', 1)", [person1Id, wsId, viewerId]);
+        await expectViewerInsertDenied('SELECT public.lock_workspace_sync_state(\$1)', [wsId]);
+
+        // Forged invitation audit calls fail closed
+        await expectViewerInsertDenied(
+          'SELECT public.record_invitation_acceptance_audit(\$1::uuid, \$2::uuid, \$3::public.workspace_role, NULL, NULL)',
+          [uuid.v4(), wsId, 'viewer'],
+        );
+
+        // Editor retains update/delete/lock capability on seeded entities
+        await appDbService.withUserContext(editorId, (session) async {
+          final lockedVer = await session.execute('SELECT public.lock_workspace_sync_state(\$1)', parameters: [wsId]);
+          expect(lockedVer.first[0] as int, greaterThan(0));
+          final updated = await session.execute(
+            "UPDATE persons SET name = 'Person A Updated' WHERE id = \$1 RETURNING name",
+            parameters: [person1Id],
+          );
+          expect(updated.first[0], equals('Person A Updated'));
+        });
+      });
+
+      test('isolates public.users and enforces full verified-email lifecycle across login and refresh under udharbook_app', () async {
+        if (!isDbReachable) {
+          reportBlocked('public.users isolation & verified email lifecycle');
+          return;
+        }
+
+        final aliceId = uuid.v4();
+        final coworkerId = uuid.v4();
+        final outsiderId = uuid.v4();
+        final aliceEmail = 'iso-alice-${aliceId.substring(0, 8)}@udharbook.app';
+        final coworkerEmail = 'iso-cow-${coworkerId.substring(0, 8)}@udharbook.app';
+        final outsiderEmail = 'iso-out-${outsiderId.substring(0, 8)}@udharbook.app';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email, phone)
+            VALUES (\$1, \$2, 'Iso Alice', \$3, '+923001112233'),
+                   (\$4, \$5, 'Iso Coworker', \$6, '+923004445566'),
+                   (\$7, \$8, 'Iso Outsider', \$9, '+923007778899')
+            ''',
+            parameters: [
+              aliceId,
+              'auth-iso-a-$aliceId',
+              aliceEmail,
+              coworkerId,
+              'auth-iso-c-$coworkerId',
+              coworkerEmail,
+              outsiderId,
+              'auth-iso-o-$outsiderId',
+              outsiderEmail,
+            ],
+          );
+        });
+
+        String tokenFor(String id, {String? email}) => app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: id, email: email, workspaces: const {}),
+            )
+            .accessToken;
+
+        final aliceToken = tokenFor(aliceId, email: aliceEmail);
+        final coworkerToken = tokenFor(coworkerId, email: coworkerEmail);
+
+        final wsRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({'name': 'Users Isolation WS'}),
+            headers: {
+              'authorization': 'Bearer $aliceToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(wsRes.statusCode, equals(200));
+        final wsId =
+            (jsonDecode(await wsRes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        final invRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+            body: jsonEncode({'email': coworkerEmail, 'role': 'viewer'}),
+            headers: {
+              'authorization': 'Bearer $aliceToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(invRes.statusCode, equals(200));
+        final invCode =
+            (jsonDecode(await invRes.readAsString())
+                as Map<String, dynamic>)['invite_code'] as String;
+
+        final accRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': invCode}),
+            headers: {
+              'authorization': 'Bearer $coworkerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(accRes.statusCode, equals(200));
+
+        // 1. Coworker can list members and read own + coworker display profile, NOT outsider or auth_provider_id/phone
+        final membersRes = await app.handler(
+          Request(
+            'GET',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/members'),
+            headers: {'authorization': 'Bearer $coworkerToken'},
+          ),
+        );
+        expect(membersRes.statusCode, equals(200));
+        final memberIds = ((jsonDecode(await membersRes.readAsString())['members']) as List)
+            .map((m) => (m as Map<String, dynamic>)['id'])
+            .toSet();
+        expect(memberIds, equals({aliceId, coworkerId}));
+
+        await appDbService.withUserContext(coworkerId, (session) async {
+          final visible = await session.execute(
+            'SELECT id::text, email FROM users WHERE id IN (\$1, \$2, \$3) ORDER BY id',
+            parameters: [aliceId, coworkerId, outsiderId],
+          );
+          expect(visible.map((r) => r[0]).toSet(), equals({aliceId, coworkerId}));
+        });
+
+        // Direct SQL reads of phone or auth_provider_id AND direct INSERT/UPDATE/DELETE on users fail 42501
+        for (final sql in [
+          'SELECT auth_provider_id FROM users WHERE id = \$1',
+          'SELECT phone FROM users WHERE id = \$1',
+        ]) {
+          await expectLater(
+            appDbService.withUserContext(coworkerId, (s) => s.execute(sql, parameters: [coworkerId])),
+            throwsA(isA<ServerException>().having((e) => e.code, 'code', equals('42501'))),
+          );
+        }
+        for (final sql in [
+          "UPDATE users SET email = 'hacked@udharbook.app' WHERE id = \$1",
+          'DELETE FROM users WHERE id = \$1',
+        ]) {
+          await expectLater(
+            appDbService.withUserContext(coworkerId, (s) => s.execute(sql, parameters: [aliceId])),
+            throwsA(isA<ServerException>().having((e) => e.code, 'code', equals('42501'))),
+          );
+        }
+
+        // 2. Real RS256 Firebase verified-email lifecycle through AuthRoutes under udharbook_app pool
+        const fbProject = 'udharbook-email-lifecycle';
+        final lifecycleAppConfig = EnvConfig(
+          host: config.host,
+          port: config.port,
+          dbHost: config.dbHost,
+          dbPort: config.dbPort,
+          dbName: config.dbName,
+          dbUser: config.appDbUser,
+          dbPassword: config.appDbPassword,
+          dbSsl: config.dbSsl,
+          jwtSecret: config.jwtSecret,
+          refreshSecret: config.refreshSecret,
+          firebaseProjectId: fbProject,
+          enableMockAuth: false,
+          environment: 'test',
+          appDbUser: config.appDbUser,
+          appDbPassword: config.appDbPassword,
+        );
+        final keyStore = InMemoryGoogleKeyStore({'key-life-id': _p04TestFirebaseCertPem});
+        final lifecycleAuthRoutes = AuthRoutes(
+          firebaseVerifier: FirebaseVerifier(lifecycleAppConfig, keyStore),
+          jwtService: app.jwtService,
+          dbService: app.dbService,
+        );
+        final privKey = RSAPrivateKey(_p04TestFirebasePrivPem);
+        final nowSec = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+
+        String signToken({
+          required String sub,
+          String? email,
+          bool? emailVerified,
+          String? phone,
+        }) {
+          final claims = <String, dynamic>{
+            'sub': sub,
+            'user_id': sub,
+            'name': 'Lifecycle User',
+            'iat': nowSec - 5,
+            'auth_time': nowSec - 5,
+          };
+          if (email != null) claims['email'] = email;
+          if (emailVerified != null) claims['email_verified'] = emailVerified;
+          if (phone != null) claims['phone_number'] = phone;
+
+          return JWT(
+            claims,
+            issuer: 'https://securetoken.google.com/$fbProject',
+            audience: Audience([fbProject]),
+            header: {'kid': 'key-life-id', 'alg': 'RS256'},
+          ).sign(
+            privKey,
+            algorithm: JWTAlgorithm.RS256,
+            expiresIn: const Duration(minutes: 10),
+          );
+        }
+
+        final lifeSub = 'fb-life-${uuid.v4().substring(0, 8)}';
+        final initialEmail = 'life-1-${uuid.v4().substring(0, 6)}@udharbook.app';
+        final changedEmail = 'life-2-${uuid.v4().substring(0, 6)}@udharbook.app';
+        final recoveredEmail = 'life-3-${uuid.v4().substring(0, 6)}@udharbook.app';
+        final lifePhone = '+92300${DateTime.now().microsecondsSinceEpoch.toString().substring(0, 7)}';
+
+        Future<Map<String, dynamic>> loginWithToken(String fbToken) async {
+          final res = await lifecycleAuthRoutes.router.call(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/auth/login'),
+              body: jsonEncode({'idToken': fbToken}),
+              headers: {'content-type': 'application/json'},
+            ),
+          );
+          expect(res.statusCode, equals(200));
+          return jsonDecode(await res.readAsString()) as Map<String, dynamic>;
+        }
+
+        Future<Map<String, dynamic>> refreshWith(String refreshTok) async {
+          final res = await lifecycleAuthRoutes.router.call(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/auth/refresh'),
+              body: jsonEncode({'refresh_token': refreshTok}),
+              headers: {'content-type': 'application/json'},
+            ),
+          );
+          expect(res.statusCode, equals(200));
+          return jsonDecode(await res.readAsString()) as Map<String, dynamic>;
+        }
+
+        // a) Verified initial login
+        final step1 = await loginWithToken(
+          signToken(sub: lifeSub, email: initialEmail, emailVerified: true, phone: lifePhone),
+        );
+        final stableUserId = step1['user']['id'] as String;
+        expect(step1['user']['email'], equals(initialEmail));
+
+        // Add workspace membership so we verify membership/phone survival across email state transitions
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            "INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active) VALUES (\$1, \$2, 'editor'::workspace_role, TRUE)",
+            parameters: [wsId, stableUserId],
+          );
+        });
+
+        // Create an email invitation for initialEmail to test revocation when email becomes unverified
+        final oldInvRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+            body: jsonEncode({'email': initialEmail, 'role': 'viewer'}),
+            headers: {
+              'authorization': 'Bearer $aliceToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(oldInvRes.statusCode, equals(200));
+        final oldInvCode =
+            (jsonDecode(await oldInvRes.readAsString())
+                as Map<String, dynamic>)['invite_code'] as String;
+
+        // b) Verified -> Different verified email updates cleanly
+        final step2 = await loginWithToken(
+          signToken(sub: lifeSub, email: changedEmail, emailVerified: true, phone: lifePhone),
+        );
+        expect(step2['user']['id'], equals(stableUserId));
+        expect(step2['user']['email'], equals(changedEmail));
+
+        // c) Verified -> Unverified MUST clear DB email (no stale COALESCE retention)
+        final step3 = await loginWithToken(
+          signToken(sub: lifeSub, email: initialEmail, emailVerified: false, phone: lifePhone),
+        );
+        expect(step3['user']['id'], equals(stableUserId));
+        expect(step3['user']['email'], isNull);
+
+        final refreshAfterUnverified = await refreshWith(step3['refresh_token'] as String);
+        final refreshedClaims = app.jwtService.verifyAccessToken(
+          refreshAfterUnverified['access_token'] as String,
+        );
+        expect(refreshedClaims.email, isNull);
+        expect(refreshedClaims.workspaces[wsId], equals('editor'));
+
+        // Old email invitation cannot be accepted with unverified / cleared email
+        final staleInvAttempt = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': oldInvCode}),
+            headers: {
+              'authorization': 'Bearer ${refreshAfterUnverified['access_token']}',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(staleInvAttempt.statusCode, equals(403));
+
+        // d) Re-verify recoveredEmail, then switch to phone-only login (missing email claim)
+        await loginWithToken(
+          signToken(sub: lifeSub, email: recoveredEmail, emailVerified: true, phone: lifePhone),
+        );
+        final phoneOnlyStep = await loginWithToken(
+          signToken(sub: lifeSub, phone: lifePhone),
+        );
+        expect(phoneOnlyStep['user']['id'], equals(stableUserId));
+        expect(phoneOnlyStep['user']['email'], isNull);
+
+        await adminDbService.pool!.withConnection((conn) async {
+          final row = await conn.execute(
+            'SELECT email, phone FROM users WHERE id = \$1',
+            parameters: [stableUserId],
+          );
+          expect(row.first[0], isNull);
+          expect(row.first[1], equals(lifePhone));
+        });
+
+        // e) Account recovery: phone-only -> newly verified email preserves same user & memberships
+        final recoveryStep = await loginWithToken(
+          signToken(sub: lifeSub, email: recoveredEmail, emailVerified: true, phone: lifePhone),
+        );
+        expect(recoveryStep['user']['id'], equals(stableUserId));
+        expect(recoveryStep['user']['email'], equals(recoveredEmail));
+        expect(recoveryStep['user']['workspaces'][wsId], equals('editor'));
+      });
+
+      test('preserves owner/admin/editor privileges across live PostgreSQL invitation acceptance', () async {
+        if (!isDbReachable) {
+          reportBlocked('PostgreSQL invitation privilege preservation');
+          return;
+        }
+
+        final ownerId = uuid.v4();
+        final adminId = uuid.v4();
+        final editorId = uuid.v4();
+        final viewerId = uuid.v4();
+        final removedAdminId = uuid.v4();
+
+        final ownerEmail = 'priv-own-${ownerId.substring(0, 8)}@udharbook.app';
+        final adminEmail = 'priv-adm-${adminId.substring(0, 8)}@udharbook.app';
+        final editorEmail = 'priv-edt-${editorId.substring(0, 8)}@udharbook.app';
+        final viewerEmail = 'priv-vwr-${viewerId.substring(0, 8)}@udharbook.app';
+        final removedAdminEmail = 'priv-rem-${removedAdminId.substring(0, 8)}@udharbook.app';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, display_name, email)
+            VALUES (\$1, \$2, 'Priv Owner', \$3),
+                   (\$4, \$5, 'Priv Admin', \$6),
+                   (\$7, \$8, 'Priv Editor', \$9),
+                   (\$10, \$11, 'Priv Viewer', \$12),
+                   (\$13, \$14, 'Removed Admin', \$15)
+            ''',
+            parameters: [
+              ownerId,
+              'auth-pr-o-$ownerId',
+              ownerEmail,
+              adminId,
+              'auth-pr-a-$adminId',
+              adminEmail,
+              editorId,
+              'auth-pr-e-$editorId',
+              editorEmail,
+              viewerId,
+              'auth-pr-v-$viewerId',
+              viewerEmail,
+              removedAdminId,
+              'auth-pr-r-$removedAdminId',
+              removedAdminEmail,
+            ],
+          );
+        });
+
+        String tokenFor(String id, String email) => app.jwtService
+            .generateTokenPair(
+              JwtUserClaims(userId: id, email: email, workspaces: const {}),
+            )
+            .accessToken;
+
+        final ownerToken = tokenFor(ownerId, ownerEmail);
+        final adminToken = tokenFor(adminId, adminEmail);
+        final editorToken = tokenFor(editorId, editorEmail);
+        final viewerToken = tokenFor(viewerId, viewerEmail);
+        final removedAdminToken = tokenFor(removedAdminId, removedAdminEmail);
+
+        final wsRes = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/workspaces'),
+            body: jsonEncode({'name': 'Privilege Preservation WS'}),
+            headers: {
+              'authorization': 'Bearer $ownerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(wsRes.statusCode, equals(200));
+        final wsId =
+            (jsonDecode(await wsRes.readAsString()) as Map<String, dynamic>)['id']
+                as String;
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
+            VALUES (\$1, \$2, 'admin'::workspace_role, TRUE),
+                   (\$1, \$3, 'editor'::workspace_role, TRUE),
+                   (\$1, \$4, 'viewer'::workspace_role, TRUE),
+                   (\$1, \$5, 'admin'::workspace_role, FALSE)
+            ''',
+            parameters: [wsId, adminId, editorId, viewerId, removedAdminId],
+          );
+        });
+
+        Future<String> invite(String email, String role) async {
+          final r = await app.handler(
+            Request(
+              'POST',
+              Uri.parse('http://localhost/api/v1/workspaces/$wsId/invitations'),
+              body: jsonEncode({'email': email, 'role': role}),
+              headers: {
+                'authorization': 'Bearer $ownerToken',
+                'content-type': 'application/json',
+              },
+            ),
+          );
+          expect(r.statusCode, equals(200));
+          return (jsonDecode(await r.readAsString())
+              as Map<String, dynamic>)['invite_code'] as String;
+        }
+
+        // 1. Owner cannot accept viewer invite -> 409 and invitation stays open
+        final ownerCode = await invite(ownerEmail, 'viewer');
+        final ownerAcc = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': ownerCode}),
+            headers: {
+              'authorization': 'Bearer $ownerToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(ownerAcc.statusCode, equals(409));
+
+        // 2. Active admin cannot be downgraded -> 409 and invitation stays open
+        final adminCode = await invite(adminEmail, 'editor');
+        final adminAcc = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': adminCode}),
+            headers: {
+              'authorization': 'Bearer $adminToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(adminAcc.statusCode, equals(409));
+
+        // 3. Active editor accepting viewer invite retains editor (non-downgrading)
+        final editorCode = await invite(editorEmail, 'viewer');
+        final editorAcc = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': editorCode}),
+            headers: {
+              'authorization': 'Bearer $editorToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(editorAcc.statusCode, equals(200));
+        expect(jsonDecode(await editorAcc.readAsString())['role'], equals('editor'));
+
+        // 4. Active viewer accepting editor invite upgrades concurrently without duplicate or downgrade
+        final viewerCode = await invite(viewerEmail, 'editor');
+        final viewerRace = await Future.wait([
+          Future<Response>.value(
+            app.handler(
+              Request(
+                'POST',
+                Uri.parse('http://localhost/api/v1/invitations/accept'),
+                body: jsonEncode({'invite_code': viewerCode}),
+                headers: {
+                  'authorization': 'Bearer $viewerToken',
+                  'content-type': 'application/json',
+                },
+              ),
+            ),
+          ),
+          Future<Response>.value(
+            app.handler(
+              Request(
+                'POST',
+                Uri.parse('http://localhost/api/v1/invitations/accept'),
+                body: jsonEncode({'invite_code': viewerCode}),
+                headers: {
+                  'authorization': 'Bearer $viewerToken',
+                  'content-type': 'application/json',
+                },
+              ),
+            ),
+          ),
+        ]);
+        expect(viewerRace.map((r) => r.statusCode).toSet(), equals({200, 409}));
+
+        // 5. Previously removed admin accepting viewer invite reactivates as viewer (not admin)
+        final remCode = await invite(removedAdminEmail, 'viewer');
+        final remAcc = await app.handler(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/invitations/accept'),
+            body: jsonEncode({'invite_code': remCode}),
+            headers: {
+              'authorization': 'Bearer $removedAdminToken',
+              'content-type': 'application/json',
+            },
+          ),
+        );
+        expect(remAcc.statusCode, equals(200));
+        expect(jsonDecode(await remAcc.readAsString())['role'], equals('viewer'));
+
+        await adminDbService.pool!.withConnection((conn) async {
+          final rows = await conn.execute(
+            'SELECT user_id::text, role::text, is_active FROM workspace_memberships WHERE workspace_id = \$1',
+            parameters: [wsId],
+          );
+          final roles = {for (final r in rows) r[0] as String: '${r[1]}:${r[2]}'};
+          expect(roles[ownerId], equals('owner:true'));
+          expect(roles[adminId], equals('admin:true'));
+          expect(roles[editorId], equals('editor:true'));
+          expect(roles[viewerId], equals('editor:true'));
+          expect(roles[removedAdminId], equals('viewer:true'));
+
+          final unaccepted = await conn.execute(
+            'SELECT invite_code, accepted_at FROM workspace_invitations WHERE invite_code IN (\$1, \$2)',
+            parameters: [ownerCode, adminCode],
+          );
+          expect(unaccepted.length, equals(2));
+          for (final row in unaccepted) {
+            expect(row[1], isNull);
+          }
+        });
+      });
+
+      test('supports managed PostgreSQL with NOSUPERUSER NOBYPASSRLS migration/function owner and protected workspace_sync_state', () async {
+        if (!isDbReachable) {
+          reportBlocked('Managed PG NOSUPERUSER NOBYPASSRLS portability');
+          return;
+        }
+
+        // 1. Live public-schema protection checks for udharbook_app on workspace_sync_state & internal triggers
+        await expectLater(
+          appDbService.withUserContext(user1, (s) => s.execute('SELECT * FROM public.workspace_sync_state LIMIT 1')),
+          throwsA(isA<ServerException>().having((e) => e.code, 'code', equals('42501'))),
+        );
+        await expectLater(
+          appDbService.withUserContext(user1, (s) => s.execute('SELECT public.init_workspace_sync_state()')),
+          throwsA(isA<ServerException>().having((e) => e.code, 'code', equals('42501'))),
+        );
+
+        // 2. End-to-end portability test in a fresh DB owned & migrated by a NOSUPERUSER NOBYPASSRLS role
+        final suffix = DateTime.now().millisecondsSinceEpoch;
+        final managedDbName = 'udharbook_mgr_$suffix';
+        final mgrOwnerRole = 'udharbook_mgr_owner_$suffix';
+        const mgrOwnerPass = 'mgr_owner_pass_2026!';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            "CREATE ROLE \"$mgrOwnerRole\" WITH LOGIN PASSWORD '$mgrOwnerPass' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS",
+          );
+          await conn.execute('CREATE DATABASE "$managedDbName" OWNER "$mgrOwnerRole"');
+        });
+
+        final adminOnManaged = DbService(
+          EnvConfig(
+            host: config.host,
+            port: config.port,
+            dbHost: config.dbHost,
+            dbPort: config.dbPort,
+            dbName: managedDbName,
+            dbUser: config.dbUser,
+            dbPassword: config.dbPassword,
+            dbSsl: config.dbSsl,
+            jwtSecret: config.jwtSecret,
+            refreshSecret: config.refreshSecret,
+            firebaseProjectId: config.firebaseProjectId,
+            enableMockAuth: config.enableMockAuth,
+            environment: config.environment,
+          ),
+        );
+
+        final ownerDb = DbService(
+          EnvConfig(
+            host: config.host,
+            port: config.port,
+            dbHost: config.dbHost,
+            dbPort: config.dbPort,
+            dbName: managedDbName,
+            dbUser: mgrOwnerRole,
+            dbPassword: mgrOwnerPass,
+            dbSsl: config.dbSsl,
+            jwtSecret: config.jwtSecret,
+            refreshSecret: config.refreshSecret,
+            firebaseProjectId: config.firebaseProjectId,
+            enableMockAuth: config.enableMockAuth,
+            environment: config.environment,
+          ),
+        );
+
+        final appOnManaged = DbService(
+          EnvConfig(
+            host: config.host,
+            port: config.port,
+            dbHost: config.dbHost,
+            dbPort: config.dbPort,
+            dbName: managedDbName,
+            dbUser: config.appDbUser,
+            dbPassword: config.appDbPassword,
+            dbSsl: config.dbSsl,
+            jwtSecret: config.jwtSecret,
+            refreshSecret: config.refreshSecret,
+            firebaseProjectId: config.firebaseProjectId,
+            enableMockAuth: config.enableMockAuth,
+            environment: config.environment,
+            appDbUser: config.appDbUser,
+            appDbPassword: config.appDbPassword,
+          ),
+        );
+
+        try {
+          expect(await adminOnManaged.initialize(), isTrue);
+          await adminOnManaged.pool!.withConnection((conn) async {
+            await conn.execute('CREATE EXTENSION IF NOT EXISTS "pgcrypto"');
+            await conn.execute('CREATE EXTENSION IF NOT EXISTS "uuid-ossp"');
+            await conn.execute('GRANT ALL ON SCHEMA public TO "$mgrOwnerRole"');
+            await conn.execute('GRANT CONNECT ON DATABASE "$managedDbName" TO "${config.appDbUser}"');
+          });
+          await adminOnManaged.close();
+
+          expect(await ownerDb.initialize(), isTrue);
+          await ownerDb.pool!.withConnection((conn) async {
+            final roleFlags = await conn.execute(
+              'SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user',
+            );
+            expect(roleFlags.first[0], isFalse);
+            expect(roleFlags.first[1], isFalse);
+
+            final applied = await MigrationRunner().runPending(conn);
+            expect(applied.length, equals(13));
+          });
+
+          expect(await appOnManaged.initialize(), isTrue);
+
+          // Exercise full app workflow as udharbook_app backed by NOSUPERUSER NOBYPASSRLS function owner
+          final mgrOwnerUserId = (await appOnManaged.pool!.execute(
+            "SELECT public.upsert_authenticated_user('mgr-owner', 'Mgr Owner', 'mgrowner@udharbook.app', TRUE, '+923009990001', NULL)::text",
+          ))
+              .first[0]
+              .toString();
+          final mgrEditorUserId = (await appOnManaged.pool!.execute(
+            "SELECT public.upsert_authenticated_user('mgr-editor', 'Mgr Editor', 'mgreditor@udharbook.app', TRUE, '+923009990002', NULL)::text",
+          ))
+              .first[0]
+              .toString();
+          final mgrViewerUserId = (await appOnManaged.pool!.execute(
+            "SELECT public.upsert_authenticated_user('mgr-viewer', 'Mgr Viewer', 'mgrviewer@udharbook.app', TRUE, '+923009990003', NULL)::text",
+          ))
+              .first[0]
+              .toString();
+
+          final mgrWsId = uuid.v4();
+          await appOnManaged.withUserContext(mgrOwnerUserId, (session) async {
+            await session.execute(
+              "INSERT INTO workspaces (id, name, type, owner_id) VALUES (\$1, 'Managed PG WS', 'business', \$2)",
+              parameters: [mgrWsId, mgrOwnerUserId],
+            );
+            await session.execute(
+              "INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active) VALUES (\$1, \$2, 'owner'::workspace_role, TRUE)",
+              parameters: [mgrWsId, mgrOwnerUserId],
+            );
+            await session.execute(
+              "INSERT INTO workspace_invitations (workspace_id, invited_email, invite_code, role, invited_by, expires_at) VALUES (\$1, 'mgreditor@udharbook.app', 'mgr-edt-code', 'editor'::workspace_role, \$2, now() + interval '1 day'), (\$1, 'mgrviewer@udharbook.app', 'mgr-vwr-code', 'viewer'::workspace_role, \$2, now() + interval '1 day')",
+              parameters: [mgrWsId, mgrOwnerUserId],
+            );
+          });
+
+          // Accept both editor & viewer invitations + onboarding audit under NOSUPERUSER NOBYPASSRLS owner
+          await appOnManaged.withUserContext(mgrEditorUserId, (session) async {
+            final acc = await session.execute(
+              "SELECT out_invitation_id::text, out_workspace_id::text, out_role::text FROM public.accept_workspace_invitation('mgr-edt-code', 'mgreditor@udharbook.app')",
+            );
+            await session.execute(
+              'SELECT public.record_invitation_acceptance_audit(\$1::uuid, \$2::uuid, \$3::public.workspace_role, NULL, NULL)',
+              parameters: [acc.first[0], acc.first[1], acc.first[2]],
+            );
+          });
+
+          await appOnManaged.withUserContext(mgrViewerUserId, (session) async {
+            final acc = await session.execute(
+              "SELECT out_invitation_id::text, out_workspace_id::text, out_role::text FROM public.accept_workspace_invitation('mgr-vwr-code', 'mgrviewer@udharbook.app')",
+            );
+            await session.execute(
+              'SELECT public.record_invitation_acceptance_audit(\$1::uuid, \$2::uuid, \$3::public.workspace_role, NULL, NULL)',
+              parameters: [acc.first[0], acc.first[1], acc.first[2]],
+            );
+          });
+
+          // Editor synced write increments workspace_sync_state cleanly without hitting FORCE RLS on workspaces
+          final personId = uuid.v4();
+          await appOnManaged.withUserContext(mgrEditorUserId, (session) async {
+            final lockedVer = await session.execute(
+              'SELECT public.lock_workspace_sync_state(\$1)',
+              parameters: [mgrWsId],
+            );
+            expect(lockedVer.first[0], equals(0));
+
+            final ins = await session.execute(
+              "INSERT INTO persons (id, workspace_id, name, created_by) VALUES (\$1, \$2, 'Managed PG Person', \$3) RETURNING server_version",
+              parameters: [personId, mgrWsId, mgrEditorUserId],
+            );
+            expect(ins.first[0], equals(1));
+          });
+
+          // Viewer still cannot insert into persons in the managed-PG DB
+          await expectLater(
+            appOnManaged.withUserContext(mgrViewerUserId, (session) async {
+              await session.execute(
+                "INSERT INTO persons (id, workspace_id, name, created_by) VALUES (\$1, \$2, 'Viewer Fail', \$3)",
+                parameters: [uuid.v4(), mgrWsId, mgrViewerUserId],
+              );
+            }),
+            throwsA(isA<ServerException>().having((e) => e.code, 'code', equals('42501'))),
+          );
+
+          // Owner reads sync state version = 1 via ownerDb
+          await ownerDb.pool!.withConnection((conn) async {
+            final verRow = await conn.execute(
+              'SELECT current_version FROM workspace_sync_state WHERE workspace_id = \$1',
+              parameters: [mgrWsId],
+            );
+            expect(verRow.first[0], equals(1));
+          });
+        } finally {
+          await appOnManaged.close();
+          await ownerDb.close();
+          await adminOnManaged.close();
+          await adminDbService.pool!.withConnection((conn) async {
+            await conn.execute(
+              'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = \$1 AND pid <> pg_backend_pid()',
+              parameters: [managedDbName],
+            );
+            await conn.execute('DROP DATABASE IF EXISTS "$managedDbName"');
+            await conn.execute('DROP ROLE IF EXISTS "$mgrOwnerRole"');
+          });
+        }
       });
     });
   });

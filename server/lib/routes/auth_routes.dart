@@ -171,55 +171,39 @@ class AuthRoutes {
       try {
         String userId;
         Map<String, String> userWorkspaces = {};
+        final trustedEmail = firebaseUser.verifiedEmail;
 
         // 2. Query / Upsert user in Postgres if connected
         if (dbService.isAvailable && dbService.pool != null) {
-          final existing = await dbService.pool!.execute(
-            'SELECT id FROM users WHERE auth_provider_id = \$1',
-            parameters: [firebaseUser.uid],
-          );
-
-          if (existing.isNotEmpty) {
-            userId = existing.first[0].toString();
-            // Update timestamp & name/email
-            await dbService.pool!.execute(
-              '''
-              UPDATE users 
-              SET display_name = \$1, email = COALESCE(\$2, email), updated_at = now() 
-              WHERE id = \$3
-              ''',
-              parameters: [
-                firebaseUser.displayName ?? 'User',
-                firebaseUser.email,
-                userId,
-              ],
-            );
-          } else {
-            final insertResult = await dbService.pool!.execute(
-              '''
-              INSERT INTO users (auth_provider_id, display_name, email, phone, avatar_url)
-              VALUES (\$1, \$2, \$3, \$4, \$5)
-              RETURNING id
-              ''',
-              parameters: [
-                firebaseUser.uid,
-                firebaseUser.displayName ?? 'User',
-                firebaseUser.email,
-                firebaseUser.phone,
-                firebaseUser.photoUrl,
-              ],
-            );
-            userId = insertResult.first[0].toString();
-          }
-
-          // Fetch active memberships
-          final memberships = await dbService.pool!.execute(
+          final upsertResult = await dbService.pool!.execute(
             '''
-            SELECT workspace_id, role FROM workspace_memberships
-            WHERE user_id = \$1 AND is_active = TRUE
+            SELECT public.upsert_authenticated_user(
+              \$1, \$2, \$3, \$4, \$5, \$6
+            )::text
             ''',
-            parameters: [userId],
+            parameters: [
+              firebaseUser.uid,
+              firebaseUser.displayName ?? 'User',
+              trustedEmail,
+              firebaseUser.emailVerified,
+              firebaseUser.phone,
+              firebaseUser.photoUrl,
+            ],
           );
+          userId = upsertResult.first[0].toString();
+
+          // Fetch active memberships inside authenticated user RLS context
+          final memberships = await dbService.withUserContext(userId, (
+            session,
+          ) async {
+            return await session.execute(
+              '''
+              SELECT workspace_id::text, role::text FROM workspace_memberships
+              WHERE user_id = \$1 AND is_active = TRUE
+              ''',
+              parameters: [userId],
+            );
+          });
 
           for (final row in memberships) {
             final wsId = row[0].toString();
@@ -235,7 +219,7 @@ class AuthRoutes {
         // 3. Issue JWT Token Pair with Session & Token Tracking
         final claims = JwtUserClaims(
           userId: userId,
-          email: firebaseUser.email,
+          email: trustedEmail,
           workspaces: userWorkspaces,
           deviceId: deviceId,
         );
@@ -266,7 +250,7 @@ class AuthRoutes {
           'user': {
             'id': userId,
             'auth_provider_id': firebaseUser.uid,
-            'email': firebaseUser.email,
+            'email': trustedEmail,
             'display_name': firebaseUser.displayName ?? 'User',
             'workspaces': userWorkspaces,
           },
@@ -425,7 +409,7 @@ class AuthRoutes {
 
               final memberships = await session.execute(
                 '''
-                SELECT workspace_id, role FROM workspace_memberships
+                SELECT workspace_id::text, role::text FROM workspace_memberships
                 WHERE user_id = \$1 AND is_active = TRUE
                 ''',
                 parameters: [userId],

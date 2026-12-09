@@ -2,11 +2,11 @@ import 'package:server/db/migration_runner.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Database Migrations (001 - 010)', () {
+  group('Database Migrations (001 - 013)', () {
     final runner = MigrationRunner();
 
-    test('all 10 bundled migration files exist on disk', () {
-      expect(MigrationRunner.bundledMigrations.length, equals(10));
+    test('all 13 bundled migration files exist on disk', () {
+      expect(MigrationRunner.bundledMigrations.length, equals(13));
 
       for (final migration in MigrationRunner.bundledMigrations) {
         final path = migration['path']!;
@@ -237,6 +237,34 @@ void main() {
       final stmts10 = MigrationRunner.splitSqlStatements(sql10);
       expect(stmts10.length, equals(9));
       expect(stmts10.first, contains('ALTER TABLE audit_log ALTER COLUMN workspace_id DROP NOT NULL'));
+
+      final sql11 = runner.readMigrationSql(
+        'lib/db/migrations/011_workspace_rls_and_invitation_security.sql',
+      );
+      final stmts11 = MigrationRunner.splitSqlStatements(sql11);
+      expect(stmts11.length, equals(60));
+      expect(
+        stmts11.firstWhere((s) => s.contains('accept_workspace_invitation')),
+        contains('SECURITY DEFINER'),
+      );
+      expect(
+        stmts11.firstWhere((s) => s.contains('public.set_server_version()')),
+        contains('SECURITY DEFINER'),
+      );
+
+      final sql12 = runner.readMigrationSql(
+        'lib/db/migrations/012_fail_closed_authorization_helpers.sql',
+      );
+      final stmts12 = MigrationRunner.splitSqlStatements(sql12);
+      expect(stmts12.length, equals(11));
+      expect(
+        stmts12.firstWhere((s) => s.contains('public.user_is_workspace_admin')),
+        contains('SECURITY DEFINER'),
+      );
+      expect(
+        stmts12.firstWhere((s) => s.contains('public.lookup_workspace_invitation')),
+        contains('IS NOT TRUE'),
+      );
     });
 
     test('Migration 008 defines invitation role governance and revocation', () {
@@ -274,13 +302,85 @@ void main() {
       expect(sql, contains('REVOKE UPDATE, DELETE ON audit_log FROM udharbook_app'));
     });
 
+    test('Migration 011 hardens workspace creation, membership RLS, and invitation security', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/011_workspace_rls_and_invitation_security.sql',
+      );
+      expect(sql, contains('user_workspace_role(ws_id UUID)'));
+      expect(sql, contains('user_is_workspace_admin(ws_id UUID)'));
+      expect(sql, contains('can_bootstrap_workspace_owner('));
+      expect(sql, contains('public.set_server_version()'));
+      expect(sql, contains('guard_workspace_update()'));
+      expect(sql, contains('guard_workspace_membership_update()'));
+      expect(sql, contains('workspaces_insert_rls'));
+      expect(sql, contains('workspaces_update_rls'));
+      expect(sql, contains('workspace_memberships_insert_rls'));
+      expect(sql, contains('workspace_memberships_update_rls'));
+      expect(sql, contains('workspace_memberships_delete_rls'));
+      expect(sql, contains('DROP POLICY IF EXISTS workspace_memberships_write_rls'));
+      expect(sql, contains('DROP POLICY IF EXISTS workspace_invitations_lookup_policy'));
+      expect(sql, contains('DROP POLICY IF EXISTS workspace_invitations_accept_policy'));
+      expect(sql, contains('workspace_invitations_select_rls'));
+      expect(sql, contains('lookup_workspace_invitation('));
+      expect(sql, contains('accept_workspace_invitation('));
+      expect(sql, contains('SET search_path = pg_catalog, public, pg_temp'));
+      expect(sql, isNot(contains('SET search_path = pg_catalog, public;')));
+      expect(sql, contains('REVOKE ALL ON FUNCTION public.set_server_version() FROM PUBLIC'));
+      expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.set_server_version() FROM udharbook_app'));
+      expect(sql, contains('REVOKE ALL ON FUNCTION public.accept_workspace_invitation(TEXT, TEXT) FROM PUBLIC'));
+      expect(sql, contains('GRANT EXECUTE ON FUNCTION public.accept_workspace_invitation(TEXT, TEXT) TO udharbook_app'));
+      expect(sql, isNot(contains('invite_code IS NOT NULL')));
+      expect(sql, isNot(contains('COALESCE(v_db_email, v_claimed_email)')));
+    });
+
+    test('Migration 012 replaces nullable authorization branches with fail-closed 3VL-safe checks', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/012_fail_closed_authorization_helpers.sql',
+      );
+      expect(sql, contains('public.user_is_workspace_admin(ws_id UUID)'));
+      expect(sql, contains('public.set_server_version()'));
+      expect(sql, contains('public.guard_workspace_update()'));
+      expect(sql, contains('public.lookup_workspace_invitation('));
+      expect(sql, contains('public.accept_workspace_invitation('));
+      expect(sql, contains('SET search_path = pg_catalog, public, pg_temp'));
+      expect(sql, contains('IS NOT TRUE'));
+      expect(sql, contains('caller_role IS NULL OR caller_role NOT IN'));
+      expect(sql, contains('REVOKE ALL ON FUNCTION public.user_is_workspace_admin(UUID) FROM PUBLIC'));
+      expect(sql, contains('GRANT EXECUTE ON FUNCTION public.user_is_workspace_admin(UUID) TO udharbook_app'));
+      expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.set_server_version() FROM udharbook_app'));
+      expect(sql, isNot(contains('IF NOT v_is_admin THEN')));
+    });
+
+    test('Migration 013 defines role-based RLS, users isolation, invitation privilege preservation, and sync state', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/013_role_rls_users_isolation_and_sync_state.sql',
+      );
+      expect(sql, contains('public.user_can_write_workspace(ws_id UUID)'));
+      expect(sql, contains('public.users_share_active_workspace(target_user_id UUID)'));
+      expect(sql, contains('public.record_invitation_acceptance_audit('));
+      expect(sql, contains('public.upsert_authenticated_user('));
+      expect(sql, contains('public.accept_workspace_invitation('));
+      expect(sql, contains('CREATE TABLE IF NOT EXISTS public.workspace_sync_state'));
+      expect(sql, contains('public.lock_workspace_sync_state(ws_id UUID)'));
+      expect(sql, contains('public.init_workspace_sync_state()'));
+      expect(sql, contains('public.set_server_version()'));
+      expect(sql, contains('ALTER TABLE public.users ENABLE ROW LEVEL SECURITY'));
+      expect(sql, contains('ALTER TABLE public.audit_log NO FORCE ROW LEVEL SECURITY'));
+      expect(sql, contains('REVOKE ALL ON TABLE public.users FROM udharbook_app'));
+      expect(sql, contains('REVOKE ALL ON TABLE public.workspace_sync_state FROM udharbook_app'));
+      expect(sql, contains('SET search_path = pg_catalog, public, pg_temp'));
+      expect(sql, contains('GRANT EXECUTE ON FUNCTION public.upsert_authenticated_user(TEXT, TEXT, TEXT, BOOLEAN, TEXT, TEXT) TO udharbook_app'));
+      expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.set_server_version() FROM udharbook_app'));
+      expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.init_workspace_sync_state() FROM udharbook_app'));
+    });
+
     test('Migration runner identifies pending migrations when already at version 4', () {
       final alreadyApplied = [1, 2, 3, 4];
       final pending = MigrationRunner.bundledMigrations
           .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
           .map((m) => int.parse(m['version']!))
           .toList();
-      expect(pending, equals([5, 6, 7, 8, 9, 10]));
+      expect(pending, equals([5, 6, 7, 8, 9, 10, 11, 12, 13]));
     });
 
     test(
@@ -291,7 +391,7 @@ void main() {
             .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
             .map((m) => int.parse(m['version']!))
             .toList();
-        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]));
+        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]));
       },
     );
 

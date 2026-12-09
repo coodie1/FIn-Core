@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:postgres/postgres.dart';
 import 'package:shelf/shelf.dart';
 import 'package:shelf_router/shelf_router.dart';
 import 'package:uuid/uuid.dart';
@@ -12,6 +13,7 @@ import '../models/api_error.dart';
 import '../rbac/rbac_middleware.dart';
 import '../rbac/roles.dart';
 import '../sync/sync_service.dart';
+import '../validation/validator.dart';
 
 class WorkspaceRoutes {
   final DbService dbService;
@@ -134,8 +136,23 @@ class WorkspaceRoutes {
         return ApiError.unauthorized('Authentication required.');
       }
 
-      final bodyStr = await request.readAsString();
-      final body = jsonDecode(bodyStr) as Map<String, dynamic>;
+      final String bodyStr;
+      try {
+        bodyStr = await request.readAsString();
+      } catch (_) {
+        return ApiError.badRequest('Failed to read request body.');
+      }
+
+      final Map<String, dynamic> body;
+      try {
+        final decoded = jsonDecode(bodyStr);
+        if (decoded is! Map<String, dynamic>) {
+          return ApiError.badRequest('Expected JSON object body.');
+        }
+        body = decoded;
+      } catch (_) {
+        return ApiError.badRequest('Malformed JSON body.');
+      }
 
       final name = (body['name'] as String?)?.trim() ?? '';
       if (name.isEmpty) {
@@ -148,49 +165,72 @@ class WorkspaceRoutes {
       final workspaceId = const Uuid().v4();
 
       if (dbService.isAvailable && dbService.pool != null) {
-        await dbService.pool!.runTx((session) async {
-          await session.execute(
-            '''
-            INSERT INTO workspaces (id, name, type, color, description, owner_id)
-            VALUES (\$1, \$2, \$3, \$4, \$5, \$6)
-            ''',
-            parameters: [
-              workspaceId,
-              name,
-              type,
-              color,
-              description,
-              auth.userId,
-            ],
-          );
+        if (!Validator.isValidUuid(auth.userId)) {
+          return ApiError.unauthorized('Invalid user identifier.');
+        }
+        try {
+          await dbService.withUserContext(auth.userId, (session) async {
+            await session.execute(
+              '''
+              INSERT INTO workspaces (id, name, type, color, description, owner_id)
+              VALUES (\$1, \$2, \$3, \$4, \$5, \$6)
+              ''',
+              parameters: [
+                workspaceId,
+                name,
+                type,
+                color,
+                description,
+                auth.userId,
+              ],
+            );
 
-          await session.execute(
-            '''
-            INSERT INTO workspace_memberships (workspace_id, user_id, role, accepted_at)
-            VALUES (\$1, \$2, 'owner', now())
-            ''',
-            parameters: [workspaceId, auth.userId],
-          );
+            await session.execute(
+              '''
+              INSERT INTO workspace_memberships (workspace_id, user_id, role, accepted_at)
+              VALUES (\$1, \$2, 'owner', now())
+              ''',
+              parameters: [workspaceId, auth.userId],
+            );
 
-          await auditService.record(
-            workspaceId: workspaceId,
-            entityType: 'workspace',
-            entityId: workspaceId,
-            action: 'CREATE',
-            actorId: auth.userId,
-            actorIp: AuditService.extractClientIp(request),
-            actorUserAgent: AuditService.extractUserAgent(request),
-            snapshot: {
-              'id': workspaceId,
-              'name': name,
-              'type': type,
-              'color': color,
-              'description': description,
-              'owner_id': auth.userId,
-            },
-            session: session,
+            await auditService.record(
+              workspaceId: workspaceId,
+              entityType: 'workspace',
+              entityId: workspaceId,
+              action: 'CREATE',
+              actorId: auth.userId,
+              actorIp: AuditService.extractClientIp(request),
+              actorUserAgent: AuditService.extractUserAgent(request),
+              snapshot: {
+                'id': workspaceId,
+                'name': name,
+                'type': type,
+                'color': color,
+                'description': description,
+                'owner_id': auth.userId,
+              },
+              session: session,
+            );
+          });
+        } on ServerException catch (e) {
+          if (e.code == '23514') {
+            return ApiError.badRequest('Invalid workspace parameters.');
+          }
+          if (e.code == '42501') {
+            return ApiError.forbidden(
+              'Workspace creation denied by security policy.',
+            );
+          }
+          stderr.writeln(
+            '[WorkspaceRoutes] DB error creating workspace: ${e.code} ${e.message}',
           );
-        });
+          return ApiError.internal('Failed to create workspace.');
+        } catch (e, st) {
+          stderr.writeln(
+            '[WorkspaceRoutes] Unexpected error creating workspace: $e\n$st',
+          );
+          return ApiError.internal('Failed to create workspace.');
+        }
       } else {
         await auditService.record(
           workspaceId: workspaceId,
@@ -443,166 +483,47 @@ class WorkspaceRoutes {
       }
 
       if (dbService.isAvailable && dbService.pool != null) {
+        if (!Validator.isValidUuid(auth.userId)) {
+          return ApiError.unauthorized('Invalid user identifier.');
+        }
         try {
           final result = await dbService.withUserContext(auth.userId, (
             session,
           ) async {
-            // 1. Lock and fetch invitation row atomically
-            final inviteResult = await session.execute(
+            final acceptResult = await session.execute(
               '''
-              SELECT id, workspace_id, role::text, expires_at, accepted_at, revoked_at, invited_email, invited_phone
-              FROM workspace_invitations
-              WHERE invite_code = \$1
-              FOR UPDATE
+              SELECT out_invitation_id::text, out_workspace_id::text, out_role::text
+              FROM public.accept_workspace_invitation(\$1, \$2)
               ''',
-              parameters: [inviteCode],
+              parameters: [inviteCode, auth.email],
             );
 
-            if (inviteResult.isEmpty) {
-              throw _InvitationException(404, 'Invalid invitation code.');
+            if (acceptResult.isEmpty) {
+              throw _InvitationException(
+                500,
+                'Failed to process invitation acceptance.',
+              );
             }
 
-            final row = inviteResult.first;
+            final row = acceptResult.first;
             final invitationId = row[0].toString();
             final workspaceId = row[1].toString();
-            final roleStr = row[2].toString();
-            final expiresAt = row[3] as DateTime;
-            final acceptedAt = row[4];
-            final revokedAt = row[5];
-            final invitedEmail = (row[6] as String?)?.trim().toLowerCase();
-            final invitedPhone = (row[7] as String?)?.trim();
+            final roleName = row[2].toString();
 
-            if (revokedAt != null) {
-              throw _InvitationException(400, 'Invitation has been revoked.');
-            }
-
-            if (acceptedAt != null) {
-              throw _InvitationException(409, 'Invitation has already been accepted.');
-            }
-
-            if (DateTime.now().isAfter(expiresAt)) {
-              throw _InvitationException(400, 'Invitation has expired.');
-            }
-
-            // Role governance check: ensure role is allowed and not privileged
-            final role = WorkspaceRole.fromString(roleStr);
-            if (role == null || role.isPrivileged || !role.canBeAssignedViaInvitation) {
-              throw _InvitationException(
-                403,
-                'Privileged or invalid roles cannot be accepted via invitations.',
-              );
-            }
-
-            // 2. Fetch authenticated user's verified identity from users table
-            final userResult = await session.execute(
-              'SELECT email, phone FROM users WHERE id = \$1',
-              parameters: [auth.userId],
-            );
-
-            String? dbEmail;
-            String? dbPhone;
-            if (userResult.isNotEmpty) {
-              dbEmail = (userResult.first[0] as String?)?.trim().toLowerCase();
-              dbPhone = (userResult.first[1] as String?)?.trim();
-            }
-            final userEmail = dbEmail ?? auth.email?.trim().toLowerCase();
-            final userPhone = dbPhone;
-
-            // 3. Recipient identity verification
-            if ((invitedEmail == null || invitedEmail.isEmpty) &&
-                (invitedPhone == null || invitedPhone.isEmpty)) {
-              throw _InvitationException(
-                403,
-                'Invitation lacks verified recipient binding.',
-              );
-            }
-
-            bool matched = false;
-            if (invitedEmail != null && invitedEmail.isNotEmpty) {
-              if (userEmail != null && userEmail == invitedEmail) {
-                matched = true;
-              }
-            }
-            if (!matched && invitedPhone != null && invitedPhone.isNotEmpty) {
-              if (userPhone != null && userPhone == invitedPhone) {
-                matched = true;
-              }
-            }
-
-            if (!matched) {
-              throw _InvitationException(
-                403,
-                'Invitation recipient mismatch: authenticated user does not match the invited recipient.',
-              );
-            }
-
-            // 4. Atomic conditional update of workspace_invitations
-            final updateResult = await session.execute(
-              '''
-              UPDATE workspace_invitations
-              SET accepted_by = \$1, accepted_at = now()
-              WHERE id = \$2 AND accepted_at IS NULL AND revoked_at IS NULL
-              RETURNING id
-              ''',
-              parameters: [auth.userId, invitationId],
-            );
-
-            if (updateResult.isEmpty) {
-              throw _InvitationException(
-                409,
-                'Invitation was concurrently accepted or revoked.',
-              );
-            }
-
-            // 5. Add or activate membership
-            await session.execute(
-              '''
-              INSERT INTO workspace_memberships (workspace_id, user_id, role, accepted_at)
-              VALUES (\$1, \$2, \$3::workspace_role, now())
-              ON CONFLICT (workspace_id, user_id) 
-              DO UPDATE SET role = EXCLUDED.role, is_active = TRUE, accepted_at = now()
-              ''',
-              parameters: [workspaceId, auth.userId, role.name],
-            );
-
-            // Record audit for invitation acceptance (UPDATE)
-            await auditService.record(
+            // Record validated onboarding audit events via SECURITY DEFINER RPC
+            await auditService.recordInvitationAcceptance(
+              session: session,
+              invitationId: invitationId,
               workspaceId: workspaceId,
-              entityType: 'workspace_invitation',
-              entityId: invitationId,
-              action: 'UPDATE',
               actorId: auth.userId,
+              effectiveRole: roleName,
               actorIp: AuditService.extractClientIp(request),
               actorUserAgent: AuditService.extractUserAgent(request),
-              changes: {'status': 'pending'},
-              snapshot: {
-                'id': invitationId,
-                'status': 'accepted',
-                'accepted_by': auth.userId,
-              },
-              session: session,
-            );
-
-            // Record audit for membership creation/activation (CREATE)
-            await auditService.record(
-              workspaceId: workspaceId,
-              entityType: 'workspace_membership',
-              entityId: auth.userId,
-              action: 'CREATE',
-              actorId: auth.userId,
-              actorIp: AuditService.extractClientIp(request),
-              actorUserAgent: AuditService.extractUserAgent(request),
-              snapshot: {
-                'workspace_id': workspaceId,
-                'user_id': auth.userId,
-                'role': role.name,
-              },
-              session: session,
             );
 
             return {
               'workspace_id': workspaceId,
-              'role': role.name,
+              'role': roleName,
             };
           });
 
@@ -614,19 +535,17 @@ class WorkspaceRoutes {
             }),
             headers: {'content-type': 'application/json'},
           );
-        } on _InvitationException catch (e) {
-          switch (e.statusCode) {
-            case 400:
-              return ApiError.badRequest(e.message);
-            case 403:
-              return ApiError.forbidden(e.message);
-            case 404:
-              return ApiError.notFound(e.message);
-            case 409:
-              return ApiError.conflict(e.message);
-            default:
-              return ApiError.badRequest(e.message);
+        } on ServerException catch (e) {
+          final mapped = _mapInvitationServerException(e);
+          if (mapped != null) {
+            return mapped;
           }
+          stderr.writeln(
+            '[WorkspaceRoutes] DB error accepting invitation: ${e.code} ${e.message}',
+          );
+          return ApiError.internal('Failed to process invitation acceptance.');
+        } on _InvitationException catch (e) {
+          return _respondInvitationException(e);
         } catch (e, st) {
           stderr.writeln('[WorkspaceRoutes] Error accepting invitation: $e\n$st');
           return ApiError.internal('Failed to process invitation acceptance.');
@@ -678,55 +597,49 @@ class WorkspaceRoutes {
           );
         }
 
+        final existingRole = rbacGuard.getMembership(wsId, auth.userId);
+        if (existingRole == WorkspaceRole.owner) {
+          return ApiError.conflict('User is already the workspace owner.');
+        }
+        if (existingRole == WorkspaceRole.admin) {
+          return ApiError.conflict(
+            'User is already a workspace administrator and cannot be downgraded via invitation.',
+          );
+        }
+
+        final effectiveRole = existingRole == WorkspaceRole.editor
+            ? WorkspaceRole.editor
+            : role;
+
         inv['accepted_at'] = DateTime.now().toIso8601String();
         inv['accepted_by'] = auth.userId;
 
-        rbacGuard.addMembership(wsId, auth.userId, role);
-        _inMemoryMembers.putIfAbsent(wsId, () => []).add({
+        rbacGuard.addMembership(wsId, auth.userId, effectiveRole);
+        final wsMembers = _inMemoryMembers.putIfAbsent(wsId, () => []);
+        wsMembers.removeWhere((m) => m['id'] == auth.userId);
+        wsMembers.add({
           'id': auth.userId,
           'display_name': auth.email?.split('@').first ?? 'User',
           'email': auth.email ?? 'user@udharbook.app',
-          'role': role.name,
+          'role': effectiveRole.name,
           'is_active': true,
           'accepted_at': DateTime.now().toIso8601String(),
         });
 
-        await auditService.record(
+        await auditService.recordInvitationAcceptance(
+          invitationId: inv['id'].toString(),
           workspaceId: wsId,
-          entityType: 'workspace_invitation',
-          entityId: inv['id'],
-          action: 'UPDATE',
           actorId: auth.userId,
+          effectiveRole: effectiveRole.name,
           actorIp: AuditService.extractClientIp(request),
           actorUserAgent: AuditService.extractUserAgent(request),
-          changes: {'status': 'pending'},
-          snapshot: {
-            'id': inv['id'],
-            'status': 'accepted',
-            'accepted_by': auth.userId,
-          },
-        );
-
-        await auditService.record(
-          workspaceId: wsId,
-          entityType: 'workspace_membership',
-          entityId: auth.userId,
-          action: 'CREATE',
-          actorId: auth.userId,
-          actorIp: AuditService.extractClientIp(request),
-          actorUserAgent: AuditService.extractUserAgent(request),
-          snapshot: {
-            'workspace_id': wsId,
-            'user_id': auth.userId,
-            'role': role.name,
-          },
         );
 
         return Response.ok(
           jsonEncode({
             'status': 'accepted',
             'workspace_id': wsId,
-            'role': role.name,
+            'role': effectiveRole.name,
           }),
           headers: {'content-type': 'application/json'},
         );
@@ -1645,6 +1558,40 @@ class WorkspaceRoutes {
         }),
         headers: {'content-type': 'application/json'},
       );
+    }
+  }
+  static Response? _mapInvitationServerException(ServerException e) {
+    final msg = e.message;
+    const prefixMap = <String, int>{
+      'INV_BAD_REQUEST:': 400,
+      'INV_FORBIDDEN:': 403,
+      'INV_NOT_FOUND:': 404,
+      'INV_CONFLICT:': 409,
+    };
+    for (final entry in prefixMap.entries) {
+      final idx = msg.indexOf(entry.key);
+      if (idx != -1) {
+        final detail = msg.substring(idx + entry.key.length).trim();
+        return _respondInvitationException(
+          _InvitationException(entry.value, detail),
+        );
+      }
+    }
+    return null;
+  }
+
+  static Response _respondInvitationException(_InvitationException e) {
+    switch (e.statusCode) {
+      case 400:
+        return ApiError.badRequest(e.message);
+      case 403:
+        return ApiError.forbidden(e.message);
+      case 404:
+        return ApiError.notFound(e.message);
+      case 409:
+        return ApiError.conflict(e.message);
+      default:
+        return ApiError.internal('Failed to process invitation acceptance.');
     }
   }
 }

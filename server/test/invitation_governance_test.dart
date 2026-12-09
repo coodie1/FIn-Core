@@ -603,5 +603,100 @@ void main() {
       );
       expect(legitRes.statusCode, equals(200));
     });
+
+    test('12. Non-downgrading privilege preservation: active owner/admin rejected with 409, editor retained, viewer upgraded, revoked admin re-onboarded at invited role', () async {
+      Future<String> inviteUser(String email, String role) async {
+        final invRes = await client.post(
+          Uri.parse('$serverUrl/api/v1/workspaces/$wsId/invitations'),
+          headers: {
+            'authorization': 'Bearer $ownerToken',
+            'content-type': 'application/json',
+          },
+          body: jsonEncode({'email': email, 'role': role}),
+        );
+        expect(invRes.statusCode, equals(200));
+        return jsonDecode(invRes.body)['invite_code'] as String;
+      }
+
+      // a) Active owner cannot be downgraded via viewer or editor invite
+      final ownerCode = await inviteUser('owner@udharbook.app', 'viewer');
+      final ownerAccept = await client.post(
+        Uri.parse('$serverUrl/api/v1/invitations/accept'),
+        headers: {
+          'authorization': 'Bearer $ownerToken',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode({'invite_code': ownerCode}),
+      );
+      expect(ownerAccept.statusCode, equals(409));
+      expect(app.rbacGuard.getMembership(wsId, ownerId), equals(WorkspaceRole.owner));
+      expect(app.workspaceRoutes.inMemoryInvitations[ownerCode]!['accepted_at'], isNull);
+
+      // b) Active admin cannot be downgraded via editor/viewer invite
+      final adminId = uuid.v4();
+      final adminToken = createToken(userId: adminId, email: 'admin-keep@udharbook.app');
+      app.rbacGuard.addMembership(wsId, adminId, WorkspaceRole.admin);
+      final adminCode = await inviteUser('admin-keep@udharbook.app', 'editor');
+      final adminAccept = await client.post(
+        Uri.parse('$serverUrl/api/v1/invitations/accept'),
+        headers: {
+          'authorization': 'Bearer $adminToken',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode({'invite_code': adminCode}),
+      );
+      expect(adminAccept.statusCode, equals(409));
+      expect(app.rbacGuard.getMembership(wsId, adminId), equals(WorkspaceRole.admin));
+      expect(app.workspaceRoutes.inMemoryInvitations[adminCode]!['accepted_at'], isNull);
+
+      // c) Active editor accepting viewer invite retains editor
+      final editorId = uuid.v4();
+      final editorToken = createToken(userId: editorId, email: 'editor-keep@udharbook.app');
+      app.rbacGuard.addMembership(wsId, editorId, WorkspaceRole.editor);
+      final editorCode = await inviteUser('editor-keep@udharbook.app', 'viewer');
+      final editorAccept = await client.post(
+        Uri.parse('$serverUrl/api/v1/invitations/accept'),
+        headers: {
+          'authorization': 'Bearer $editorToken',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode({'invite_code': editorCode}),
+      );
+      expect(editorAccept.statusCode, equals(200));
+      expect(jsonDecode(editorAccept.body)['role'], equals('editor'));
+      expect(app.rbacGuard.getMembership(wsId, editorId), equals(WorkspaceRole.editor));
+
+      // d) Active viewer accepting editor invite upgrades to editor
+      final viewerId = uuid.v4();
+      final viewerToken = createToken(userId: viewerId, email: 'viewer-up@udharbook.app');
+      app.rbacGuard.addMembership(wsId, viewerId, WorkspaceRole.viewer);
+      final viewerCode = await inviteUser('viewer-up@udharbook.app', 'editor');
+      final viewerAccept = await client.post(
+        Uri.parse('$serverUrl/api/v1/invitations/accept'),
+        headers: {
+          'authorization': 'Bearer $viewerToken',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode({'invite_code': viewerCode}),
+      );
+      expect(viewerAccept.statusCode, equals(200));
+      expect(jsonDecode(viewerAccept.body)['role'], equals('editor'));
+      expect(app.rbacGuard.getMembership(wsId, viewerId), equals(WorkspaceRole.editor));
+
+      // e) Revoked former admin accepting viewer invite receives viewer (never regains admin)
+      app.rbacGuard.revokeMembership(wsId, adminId);
+      final reInviteCode = await inviteUser('admin-keep@udharbook.app', 'viewer');
+      final reAccept = await client.post(
+        Uri.parse('$serverUrl/api/v1/invitations/accept'),
+        headers: {
+          'authorization': 'Bearer $adminToken',
+          'content-type': 'application/json',
+        },
+        body: jsonEncode({'invite_code': reInviteCode}),
+      );
+      expect(reAccept.statusCode, equals(200));
+      expect(jsonDecode(reAccept.body)['role'], equals('viewer'));
+      expect(app.rbacGuard.getMembership(wsId, adminId), equals(WorkspaceRole.viewer));
+    });
   });
 }

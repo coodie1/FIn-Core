@@ -147,7 +147,9 @@ void main() {
       String iss = 'https://securetoken.google.com/$projectId',
       String aud = projectId,
       String sub = 'firebase-user-999',
-      String email = 'verified@udharbook.app',
+      String? email = 'verified@udharbook.app',
+      bool? emailVerified = true,
+      String? phone,
       String name = 'Verified Tester',
       Duration expiresIn = const Duration(hours: 1),
       Duration? issuedAgo,
@@ -158,10 +160,12 @@ void main() {
       final iatSeconds = nowSeconds - (issuedAgo?.inSeconds ?? 60);
       final authTimeSeconds = nowSeconds - (authTimeAgo?.inSeconds ?? 60);
 
-      final payload = {
+      final payload = <String, dynamic>{
         'sub': sub,
         'user_id': sub,
-        'email': email,
+        'email': ?email,
+        'email_verified': ?emailVerified,
+        'phone_number': ?phone,
         'name': name,
         'iat': iatSeconds,
         'auth_time': authTimeSeconds,
@@ -187,13 +191,63 @@ void main() {
       final token = createToken(
         sub: 'valid-firebase-uid-123',
         email: 'ahmed@udharbook.app',
+        emailVerified: true,
         name: 'Ahmed Khan',
       );
 
       final user = await verifier.verifyIdToken(token);
       expect(user.uid, equals('valid-firebase-uid-123'));
       expect(user.email, equals('ahmed@udharbook.app'));
+      expect(user.emailVerified, isTrue);
+      expect(user.verifiedEmail, equals('ahmed@udharbook.app'));
       expect(user.displayName, equals('Ahmed Khan'));
+    });
+
+    test('refuses unverified email when email_verified is false without rejecting valid user auth', () async {
+      final token = createToken(
+        sub: 'unverified-email-uid',
+        email: 'victim@udharbook.app',
+        emailVerified: false,
+        name: 'Unverified Email User',
+      );
+
+      final user = await verifier.verifyIdToken(token);
+      expect(user.uid, equals('unverified-email-uid'));
+      expect(user.email, isNull);
+      expect(user.emailVerified, isFalse);
+      expect(user.verifiedEmail, isNull);
+    });
+
+    test('refuses email identity when email_verified claim is omitted', () async {
+      final token = createToken(
+        sub: 'missing-verified-flag-uid',
+        email: 'victim@udharbook.app',
+        emailVerified: null,
+        name: 'No Verified Claim User',
+      );
+
+      final user = await verifier.verifyIdToken(token);
+      expect(user.uid, equals('missing-verified-flag-uid'));
+      expect(user.email, isNull);
+      expect(user.emailVerified, isFalse);
+      expect(user.verifiedEmail, isNull);
+    });
+
+    test('accepts legitimate phone-only Firebase ID token without email', () async {
+      final token = createToken(
+        sub: 'phone-only-uid-789',
+        email: null,
+        emailVerified: null,
+        phone: '+923001234567',
+        name: 'Phone User',
+      );
+
+      final user = await verifier.verifyIdToken(token);
+      expect(user.uid, equals('phone-only-uid-789'));
+      expect(user.email, isNull);
+      expect(user.emailVerified, isFalse);
+      expect(user.verifiedEmail, isNull);
+      expect(user.phone, equals('+923001234567'));
     });
 
     test('rejects unsigned token with alg: none', () async {
