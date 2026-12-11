@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:developer' as developer;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:provider/provider.dart';
@@ -12,6 +13,8 @@ import 'data/repositories/hybrid_repositories.dart';
 import 'data/seed_data.dart';
 import 'domain/repositories/repositories.dart';
 import 'features/auth/auth_session_service.dart';
+import 'features/auth/firebase_auth_gateway.dart';
+import 'features/auth/secure_session_store.dart';
 import 'features/nlp/llm_gateway.dart';
 import 'presentation/udhar_app.dart';
 import 'core/security/encryption_service.dart';
@@ -20,6 +23,28 @@ import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Initialize Firebase Core + Auth before user authentication flows.
+  // In production release builds, missing Firebase configuration fails closed.
+  final firebaseGateway = LiveFirebaseAuthGateway();
+  final firebaseReady = await initializeFirebaseForStartup(
+    firebaseGateway,
+    requireConfigured: kReleaseMode,
+  );
+  if (kReleaseMode && !firebaseReady) {
+    runApp(AuthConfigErrorApp(
+      errorMessage: firebaseGateway.initializationError ??
+          'Firebase project configuration is missing for this release build.',
+    ));
+    return;
+  }
+  if (!firebaseReady && firebaseGateway.initializationError != null) {
+    developer.log(
+      'Firebase initialization skipped in non-release mode: ${firebaseGateway.initializationError}',
+      name: 'UdharBook.Auth',
+    );
+  }
+
   await Hive.initFlutter();
 
   // Platform-backed AES-256 encryption for local Hive storage
@@ -96,7 +121,11 @@ Future<void> main() async {
     syncQueueBox,
     quarantineBox: syncQueueQuarantineBox,
   );
-  final authService = AuthSessionService();
+  final sessionStore = SecureSessionStore(keyStore: encryptionService.keyStore);
+  final authService = AuthSessionService(
+    firebaseGateway: firebaseGateway,
+    sessionStore: sessionStore,
+  );
   final syncTransport = HttpSyncTransport(
     baseUrl: 'http://localhost:8080',
     getAuthToken: () => authService.accessToken ?? '',
@@ -208,9 +237,11 @@ Future<void> main() async {
     markerStore: SecureKeyStoreCleanupMarkerStore(
       keyStore: encryptionService.keyStore,
     ),
+    sessionStore: sessionStore,
   );
 
-  // Crash-safe Startup Recovery: Complete interrupted logout and verify storage isolation
+  // Crash-safe Startup Recovery: Complete ONLY interrupted deliberate cleanup;
+  // ordinary restarts preserve all encrypted Hive boxes and sync queues.
   try {
     await sessionSecurityManager.performStartupRecovery();
   } catch (e) {
@@ -220,6 +251,9 @@ Future<void> main() async {
     ));
     return;
   }
+
+  // Validate and restore any persisted UdharBook backend session bound to Firebase user.
+  await authService.restoreSession();
 
   final people = HybridPersonRepository(
     localRepo: hivePeople,
@@ -270,8 +304,10 @@ Future<void> main() async {
     getUserId: () => authService.currentUser?.id,
   );
 
-  // Load demo seed data safely into local repositories only when unauthenticated
-  if (!authService.isAuthenticated) {
+  // Load demo seed data ONLY on a truly unowned fresh/wiped install so preserved
+  // or locked account data is never overwritten on restart or offline cold start.
+  final hasPreservedData = await sessionSecurityManager.hasPreservedUserData();
+  if (!authService.isAuthenticated && !hasPreservedData) {
     try {
       await SeedData.load(
         people: hivePeople,
@@ -364,6 +400,74 @@ class StorageErrorApp extends StatelessWidget {
                   const Text(
                     'UdharBook cannot securely access the device Keystore to decrypt your financial records. To protect your data against corruption or loss, startup has been safely halted.\n\nPlease verify that your device lock screen / KeyStore is unlocked and restart the application.',
                     style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 13,
+                      height: 1.5,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Fail-closed startup screen rendered in release builds when Firebase project
+/// configuration (`google-services.json` / `GoogleService-Info.plist` or
+/// `--dart-define=FIREBASE_*`) is missing or invalid.
+class AuthConfigErrorApp extends StatelessWidget {
+  final String errorMessage;
+
+  const AuthConfigErrorApp({super.key, required this.errorMessage});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'Udhar Book - Configuration Error',
+      theme: AppTheme.light,
+      home: Scaffold(
+        backgroundColor: const Color(0xFF071B16),
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(28.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 72,
+                    height: 72,
+                    decoration: BoxDecoration(
+                      color: Colors.redAccent.withValues(alpha: 0.15),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                          color: Colors.redAccent.withValues(alpha: 0.3)),
+                    ),
+                    child: const Icon(
+                      Icons.cloud_off_rounded,
+                      color: Colors.redAccent,
+                      size: 38,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  const Text(
+                    'Authentication Configuration Missing',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    errorMessage,
+                    style: const TextStyle(
                       color: Colors.white70,
                       fontSize: 13,
                       height: 1.5,

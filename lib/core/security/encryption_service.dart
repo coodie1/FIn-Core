@@ -21,8 +21,15 @@ abstract class SecureKeyStore {
   Future<void> write(String key, String value);
 }
 
+/// Optional deletion capability for [SecureKeyStore] implementations so
+/// persisted session credentials can be removed cleanly without breaking
+/// existing test doubles implementing [SecureKeyStore].
+abstract class DeletableSecureKeyStore implements SecureKeyStore {
+  Future<void> delete(String key);
+}
+
 /// Production implementation backed by FlutterSecureStorage (KeyStore on Android / Keychain on iOS).
-class PlatformSecureKeyStore implements SecureKeyStore {
+class PlatformSecureKeyStore implements DeletableSecureKeyStore {
   final FlutterSecureStorage _storage;
 
   const PlatformSecureKeyStore([FlutterSecureStorage? storage])
@@ -34,22 +41,44 @@ class PlatformSecureKeyStore implements SecureKeyStore {
   @override
   Future<void> write(String key, String value) =>
       _storage.write(key: key, value: value);
+
+  @override
+  Future<void> delete(String key) => _storage.delete(key: key);
 }
 
 /// In-memory implementation for test suites and headless environments.
-class InMemorySecureKeyStore implements SecureKeyStore {
+class InMemorySecureKeyStore implements DeletableSecureKeyStore {
   final Map<String, String> _store = {};
+  bool failWrites = false;
+  bool failReads = false;
+  bool failDeletes = false;
 
   InMemorySecureKeyStore([Map<String, String>? initialData]) {
     if (initialData != null) _store.addAll(initialData);
   }
 
   @override
-  Future<String?> read(String key) async => _store[key];
+  Future<String?> read(String key) async {
+    if (failReads) {
+      throw const SecureStorageException('Simulated secure storage read failure');
+    }
+    return _store[key];
+  }
 
   @override
   Future<void> write(String key, String value) async {
+    if (failWrites) {
+      throw const SecureStorageException('Simulated secure storage write failure');
+    }
     _store[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    if (failDeletes) {
+      throw const SecureStorageException('Simulated secure storage delete failure');
+    }
+    _store.remove(key);
   }
 
   bool containsKey(String key) => _store.containsKey(key);

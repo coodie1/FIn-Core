@@ -27,6 +27,7 @@ import '../features/shared_expenses/shared_finance_dashboard_view.dart';
 import '../features/shared_expenses/shared_expense_models.dart';
 import '../features/statements/statement_export_dialog.dart';
 import '../features/budgeting/budget_models.dart';
+import '../core/security/session_security_manager.dart';
 import '../core/sync/sync_engine.dart';
 import '../features/auth/auth_session_service.dart';
 import '../features/auth/auth_dialogs.dart';
@@ -64,6 +65,134 @@ class _UdharAppState extends State<UdharApp> {
     _inputController.dispose();
     _ledgerSearchController.dispose();
     super.dispose();
+  }
+
+  Widget _buildLockedAccountGate(
+    BuildContext context,
+    AuthSessionService authService,
+    SessionSecurityManager securityManager,
+  ) {
+    final owner = securityManager.activeStorageOwner;
+    final restoreResult = authService.lastRestoreResult;
+    final canRetry = restoreResult?.canRetry == true;
+    final ownerLabel = (owner?.email != null && owner!.email!.isNotEmpty)
+        ? owner.email!
+        : (owner?.displayName ?? 'Previous Account');
+
+    return Scaffold(
+      backgroundColor: AppTheme.canvas,
+      body: Container(
+        decoration: const BoxDecoration(gradient: AppTheme.backgroundGradient),
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Padding(
+                padding: const EdgeInsets.all(24.0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 68,
+                      height: 68,
+                      decoration: BoxDecoration(
+                        color: AppTheme.emerald.withValues(alpha: 0.2),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                            color: AppTheme.emerald.withValues(alpha: 0.4)),
+                      ),
+                      child: Icon(
+                        canRetry
+                            ? Icons.cloud_off_rounded
+                            : Icons.lock_outline_rounded,
+                        color: AppTheme.softEmerald,
+                        size: 34,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Text(
+                      canRetry
+                          ? 'Offline — Local Data Preserved'
+                          : 'Sign In Required',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      restoreResult?.message ??
+                          'Encrypted financial records on this device belong to $ownerLabel. Sign in to unlock your ledger and pending sync queue.',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                        height: 1.5,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 24),
+                    if (canRetry) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        height: 46,
+                        child: ElevatedButton(
+                          onPressed: () async {
+                            await authService.restoreSession();
+                            if (mounted) setState(() {});
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.emerald,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          child: const Text('Retry Connection & Restore Session'),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    SizedBox(
+                      width: double.infinity,
+                      height: 46,
+                      child: ElevatedButton(
+                        onPressed: () => AuthDialogs.showLoginModal(
+                          context,
+                          authService,
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: canRetry
+                              ? Colors.white.withValues(alpha: 0.12)
+                              : AppTheme.emerald,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: Text('Sign In as $ownerLabel'),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextButton(
+                      onPressed: () async {
+                        await securityManager.eraseLockedPreviousAccountData();
+                        if (mounted) setState(() {});
+                      },
+                      child: const Text(
+                        'Erase Local Device Data',
+                        style: TextStyle(color: Colors.redAccent),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _onInputChanged(String text) async {
@@ -107,6 +236,12 @@ class _UdharAppState extends State<UdharApp> {
 
   @override
   Widget build(BuildContext context) {
+    final authService = context.watch<AuthSessionService>();
+    final securityManager = context.read<SessionSecurityManager>();
+    if (!authService.isAuthenticated && securityManager.hasLockedOwnerData) {
+      return _buildLockedAccountGate(context, authService, securityManager);
+    }
+
     final wide = MediaQuery.sizeOf(context).width >= 940;
     final txRepo = context.read<ITransactionRepository>();
     final personRepo = context.read<IPersonRepository>();

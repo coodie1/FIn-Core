@@ -533,5 +533,73 @@ void main() {
       });
       expect(configTestDefault.enableMockAuth, isFalse);
     });
+
+    test('supports phone-only Firebase token without email claim', () async {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final phoneJwt = JWT(
+        {
+          'sub': 'firebase-phone-user-1',
+          'user_id': 'firebase-phone-user-1',
+          'phone_number': '+923001234567',
+          'name': 'Phone User',
+          'iat': now - 10,
+          'auth_time': now - 10,
+        },
+        issuer: 'https://securetoken.google.com/$projectId',
+        audience: Audience([projectId]),
+        header: {'kid': 'key-a-id', 'alg': 'RS256'},
+      ).sign(rsaPrivA, algorithm: JWTAlgorithm.RS256, expiresIn: const Duration(hours: 1), noIssueAt: true);
+
+      final user = await verifier.verifyIdToken(phoneJwt);
+      expect(user.uid, equals('firebase-phone-user-1'));
+      expect(user.email, isNull);
+      expect(user.emailVerified, isFalse);
+      expect(user.verifiedEmail, isNull);
+      expect(user.phone, equals('+923001234567'));
+    });
+
+    test('rejects token with mismatched sub and user_id claims or malformed claim types', () async {
+      final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+      final mismatchedJwt = JWT(
+        {
+          'sub': 'uid-one',
+          'user_id': 'uid-two',
+          'iat': now - 10,
+        },
+        issuer: 'https://securetoken.google.com/$projectId',
+        audience: Audience([projectId]),
+        header: {'kid': 'key-a-id', 'alg': 'RS256'},
+      ).sign(rsaPrivA, algorithm: JWTAlgorithm.RS256, expiresIn: const Duration(hours: 1), noIssueAt: true);
+
+      expect(
+        () => verifier.verifyIdToken(mismatchedJwt),
+        throwsA(isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('mismatched sub and user_id'),
+        )),
+      );
+
+      final malformedEmailTypeJwt = JWT(
+        {
+          'sub': 'uid-one',
+          'email': 12345,
+          'email_verified': true,
+          'iat': now - 10,
+        },
+        issuer: 'https://securetoken.google.com/$projectId',
+        audience: Audience([projectId]),
+        header: {'kid': 'key-a-id', 'alg': 'RS256'},
+      ).sign(rsaPrivA, algorithm: JWTAlgorithm.RS256, expiresIn: const Duration(hours: 1), noIssueAt: true);
+
+      expect(
+        () => verifier.verifyIdToken(malformedEmailTypeJwt),
+        throwsA(isA<FormatException>().having(
+          (e) => e.message,
+          'message',
+          contains('invalid email claim type'),
+        )),
+      );
+    });
   });
 }
