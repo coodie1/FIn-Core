@@ -40,6 +40,12 @@ class WorkspaceRoutes {
               syncService: syncService is SyncService ? syncService : null,
             );
 
+  bool get _isProdDbUnavailable => dbService.isProduction && !dbService.isReady;
+
+  static Response _dbUnavailable() => ApiError.serviceUnavailable(
+        'Database persistence is unavailable.',
+      );
+
   Router get router {
     final router = Router();
 
@@ -49,6 +55,7 @@ class WorkspaceRoutes {
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
       }
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       if (dbService.isAvailable && dbService.pool != null) {
         try {
@@ -135,6 +142,7 @@ class WorkspaceRoutes {
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
       }
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final String bodyStr;
       try {
@@ -294,6 +302,7 @@ class WorkspaceRoutes {
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
       }
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       // Check permission via RBAC
       final role = await rbacGuard.resolveRole(auth, id);
@@ -458,6 +467,7 @@ class WorkspaceRoutes {
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
       }
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final String bodyStr;
       try {
@@ -673,6 +683,7 @@ class WorkspaceRoutes {
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
       }
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) {
@@ -753,6 +764,7 @@ class WorkspaceRoutes {
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
       }
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) return ApiError.forbidden('Not a workspace member.');
@@ -847,6 +859,7 @@ class WorkspaceRoutes {
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
       }
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) {
@@ -996,6 +1009,7 @@ class WorkspaceRoutes {
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
       }
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) {
@@ -1181,6 +1195,7 @@ class WorkspaceRoutes {
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
       }
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       // RBAC check: only owner and admin can view audit logs
       final role = await rbacGuard.resolveRole(auth, id);
@@ -1411,6 +1426,7 @@ class WorkspaceRoutes {
     if (auth == null) {
       return ApiError.unauthorized('Authentication required.');
     }
+    if (_isProdDbUnavailable) return _dbUnavailable();
 
     final role = await rbacGuard.resolveRole(auth, wsId);
     if (role == null) {

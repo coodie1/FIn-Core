@@ -462,6 +462,9 @@ void main() {
       final config = EnvConfig.fromEnv({
         'ENVIRONMENT': 'production',
         'APP_DB_PASSWORD': 'valid_strong_app_db_password_123',
+        'DB_PASSWORD': 'valid_strong_db_password_123',
+        'DB_SSL': 'true',
+        'FIREBASE_PROJECT_ID': 'udharbook-prod',
         'JWT_SECRET': 'distinct_valid_jwt_secret_32_chars_minimum',
         'REFRESH_SECRET': 'distinct_valid_refresh_secret_32_chars_minimum',
       });
@@ -511,6 +514,9 @@ void main() {
       final config = EnvConfig.fromEnv({
         'ENVIRONMENT': 'production',
         'APP_DB_PASSWORD': 'valid_strong_app_db_password_123',
+        'DB_PASSWORD': 'valid_strong_db_password_123',
+        'DB_SSL': 'true',
+        'FIREBASE_PROJECT_ID': 'udharbook-prod',
         'JWT_SECRET': 'strong_access_key_32_chars_minimum_alpha',
         'REFRESH_SECRET': 'strong_refresh_key_32_chars_minimum_beta',
       });

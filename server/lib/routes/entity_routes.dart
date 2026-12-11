@@ -25,6 +25,12 @@ class EntityRoutes {
   }) : auditService = auditService ??
             AuditService(dbService: dbService, syncService: syncService);
 
+  bool get _isProdDbUnavailable => dbService.isProduction && !dbService.isReady;
+
+  static Response _dbUnavailable() => ApiError.serviceUnavailable(
+        'Database persistence is unavailable.',
+      );
+
   Router get router {
     final router = Router();
 
@@ -35,6 +41,7 @@ class EntityRoutes {
     router.post('/api/v1/workspaces/<id>/persons', (Request request, String id) async {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) return ApiError.forbidden('Not a workspace member.');
@@ -140,6 +147,7 @@ class EntityRoutes {
     router.post('/api/v1/workspaces/<id>/transactions', (Request request, String id) async {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) return ApiError.forbidden('Not a workspace member.');
@@ -262,6 +270,7 @@ class EntityRoutes {
     ) async {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) return ApiError.forbidden('Not a workspace member.');
@@ -336,6 +345,7 @@ class EntityRoutes {
     router.post('/api/v1/workspaces/<id>/shared-expenses', (Request request, String id) async {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) return ApiError.forbidden('Not a workspace member.');
@@ -472,6 +482,7 @@ class EntityRoutes {
     router.post('/api/v1/workspaces/<id>/settlements', (Request request, String id) async {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) return ApiError.unauthorized('Authentication required.');
+      if (_isProdDbUnavailable) return _dbUnavailable();
 
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) return ApiError.forbidden('Not a workspace member.');

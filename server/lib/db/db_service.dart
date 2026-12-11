@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:postgres/postgres.dart';
 import '../config/env_config.dart';
 
@@ -9,6 +10,8 @@ class DbService {
   DbService(this.config);
 
   bool get isAvailable => _isAvailable;
+  bool get isProduction => config.isProduction;
+  bool get isReady => _isAvailable && _pool != null;
   Pool? get pool => _pool;
 
   Future<bool> initialize() async {
@@ -38,6 +41,7 @@ class DbService {
       _isAvailable = true;
       return true;
     } catch (e) {
+      stderr.writeln('[DbService] PostgreSQL connection error: $e');
       _isAvailable = false;
       return false;
     }

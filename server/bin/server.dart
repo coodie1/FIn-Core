@@ -19,6 +19,13 @@ void main(List<String> args) async {
   final dbConnected = await app.dbService.initialize();
   if (dbConnected) {
     print('✓ Connected to PostgreSQL database.');
+  } else if (config.isProduction) {
+    stderr.writeln(
+      'FATAL: PostgreSQL database is unreachable in production mode. '
+      'Refusing to start in in-memory fallback mode.',
+    );
+    await app.dbService.close();
+    exit(1);
   } else {
     print('! PostgreSQL database not reachable; running in offline/in-memory fallback mode.');
   }

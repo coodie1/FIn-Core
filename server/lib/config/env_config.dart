@@ -117,6 +117,31 @@ class EnvConfig {
     return true;
   }
 
+  bool get isProduction => environment.trim().toLowerCase() == 'production';
+
+  static int _parsePort(
+    String? rawValue, {
+    required int defaultValue,
+    required String name,
+  }) {
+    if (rawValue == null || rawValue.trim().isEmpty) {
+      return defaultValue;
+    }
+    final trimmed = rawValue.trim();
+    final parsed = int.tryParse(trimmed);
+    if (parsed == null) {
+      throw FormatException(
+        'Invalid $name: "$trimmed". Expected an integer port between 1 and 65535.',
+      );
+    }
+    if (parsed < 1 || parsed > 65535) {
+      throw StateError(
+        'Invalid $name: $parsed. Port must be between 1 and 65535.',
+      );
+    }
+    return parsed;
+  }
+
   EnvConfig({
     required this.host,
     required this.port,
@@ -136,7 +161,17 @@ class EnvConfig {
     this.appDbPassword = 'udharbook_app_pw',
     this.corsAllowedOrigins = const [],
   }) {
-    final isProd = environment.toLowerCase() == 'production';
+    final isProd = environment.trim().toLowerCase() == 'production';
+    if (isProd ? (port < 1 || port > 65535) : (port < 0 || port > 65535)) {
+      throw StateError(
+        'Invalid PORT: $port. Port must be between ${isProd ? 1 : 0} and 65535.',
+      );
+    }
+    if (dbPort < 1 || dbPort > 65535) {
+      throw StateError(
+        'Invalid DB_PORT: $dbPort. Port must be between 1 and 65535.',
+      );
+    }
     if (isProd && enableMockAuth) {
       throw StateError(
         'SECURITY CRITICAL: Mock authentication is strictly forbidden in production environments.',
@@ -147,6 +182,28 @@ class EnvConfig {
         jwtSecret: jwtSecret,
         refreshSecret: refreshSecret,
       );
+      final trimmedDbPassword = dbPassword.trim();
+      if (trimmedDbPassword.isEmpty || trimmedDbPassword == 'postgres') {
+        throw StateError(
+          'SECURITY CRITICAL: Production environment requires an explicitly configured, non-default DB_PASSWORD.',
+        );
+      }
+      if (!dbSsl) {
+        throw StateError(
+          'SECURITY CRITICAL: Production environment requires DB_SSL=true for encrypted PostgreSQL connections.',
+        );
+      }
+      final trimmedFirebaseId = firebaseProjectId.trim();
+      if (trimmedFirebaseId.isEmpty || trimmedFirebaseId == 'udharbook-app') {
+        throw StateError(
+          'SECURITY CRITICAL: Production environment requires an explicitly configured, non-default FIREBASE_PROJECT_ID.',
+        );
+      }
+      if (trustedProxies.any((proxy) => proxy.trim() == '*')) {
+        throw StateError(
+          'SECURITY CRITICAL: Wildcard "*" is strictly forbidden in TRUSTED_PROXIES in production mode.',
+        );
+      }
     }
 
     for (final origin in corsAllowedOrigins) {
@@ -317,18 +374,29 @@ class EnvConfig {
       corsAllowedOrigins = const [];
     }
 
+    final port = _parsePort(env['PORT'], defaultValue: 8080, name: 'PORT');
+    final dbPort = _parsePort(
+      env['DB_PORT'],
+      defaultValue: 5432,
+      name: 'DB_PORT',
+    );
+    final dbPassword = env['DB_PASSWORD'] ?? (isProd ? '' : 'postgres');
+    final dbSsl = (env['DB_SSL'] ?? 'false').trim().toLowerCase() == 'true';
+    final firebaseProjectId =
+        env['FIREBASE_PROJECT_ID'] ?? (isProd ? '' : 'udharbook-app');
+
     return EnvConfig(
       host: env['HOST'] ?? '0.0.0.0',
-      port: int.tryParse(env['PORT'] ?? '') ?? 8080,
+      port: port,
       dbHost: env['DB_HOST'] ?? 'localhost',
-      dbPort: int.tryParse(env['DB_PORT'] ?? '') ?? 5432,
+      dbPort: dbPort,
       dbName: env['DB_NAME'] ?? 'udharbook',
       dbUser: env['DB_USER'] ?? 'postgres',
-      dbPassword: env['DB_PASSWORD'] ?? 'postgres',
-      dbSsl: (env['DB_SSL'] ?? 'false').toLowerCase() == 'true',
+      dbPassword: dbPassword,
+      dbSsl: dbSsl,
       jwtSecret: jwtSecret,
       refreshSecret: refreshSecret,
-      firebaseProjectId: env['FIREBASE_PROJECT_ID'] ?? 'udharbook-app',
+      firebaseProjectId: firebaseProjectId,
       enableMockAuth: enableMockAuth,
       environment: environment,
       trustedProxies: env['TRUSTED_PROXIES'] != null

@@ -36,6 +36,12 @@ class SyncRoutes {
         return ApiError.unauthorized('Authentication required.');
       }
 
+      if (syncService.isProduction && !syncService.isDatabaseAvailable) {
+        return ApiError.serviceUnavailable(
+          'Database persistence is unavailable. Sync service offline.',
+        );
+      }
+
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) {
         return ApiError.forbidden('Not a workspace member.');
@@ -43,12 +49,6 @@ class SyncRoutes {
       if (!role.canPerform(Permission.viewWorkspace)) {
         return ApiError.forbidden(
           'Insufficient permissions to view workspace data.',
-        );
-      }
-
-      if (syncService.isProduction && !syncService.isDatabaseAvailable) {
-        return ApiError.serviceUnavailable(
-          'Database persistence is unavailable. Sync service offline.',
         );
       }
 
@@ -88,6 +88,12 @@ class SyncRoutes {
         return ApiError.unauthorized('Authentication required.');
       }
 
+      if (syncService.isProduction && !syncService.isDatabaseAvailable) {
+        return ApiError.serviceUnavailable(
+          'Database persistence is unavailable. Sync service offline.',
+        );
+      }
+
       final role = await rbacGuard.resolveRole(auth, id);
       if (role == null) {
         return ApiError.forbidden('Not a workspace member.');
@@ -95,12 +101,6 @@ class SyncRoutes {
       if (!role.canPerform(Permission.manageTransactions)) {
         return ApiError.forbidden(
           'Insufficient permissions to push mutations.',
-        );
-      }
-
-      if (syncService.isProduction && !syncService.isDatabaseAvailable) {
-        return ApiError.serviceUnavailable(
-          'Database persistence is unavailable. Sync service offline.',
         );
       }
 

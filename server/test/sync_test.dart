@@ -764,7 +764,7 @@ void main() {
         dbName: 'udharbook_prod',
         dbUser: 'prod_user',
         dbPassword: 'prod_password',
-        dbSsl: false,
+        dbSsl: true,
         jwtSecret: 'super-secret-jwt-key-for-prod-environment-32b',
         refreshSecret: 'super-secret-refresh-key-for-prod-environment-32',
         firebaseProjectId: 'udharbook-prod',

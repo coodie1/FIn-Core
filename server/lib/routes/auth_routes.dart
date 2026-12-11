@@ -55,6 +55,12 @@ class AuthRoutes {
               dbService: dbService,
             );
 
+  bool get _isProdDbUnavailable => dbService.isProduction && !dbService.isReady;
+
+  static Response _dbUnavailable() => ApiError.serviceUnavailable(
+        'Database persistence is unavailable. Authentication service offline.',
+      );
+
   static String hashRefreshToken(String token) {
     return sha256.convert(utf8.encode(token)).toString();
   }
@@ -166,6 +172,10 @@ class AuthRoutes {
         return ApiError.internal(
           'An unexpected error occurred during authentication.',
         );
+      }
+
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
       }
 
       try {
@@ -321,6 +331,10 @@ class AuthRoutes {
           '[AuthRoutes] Unexpected error verifying refresh token: $e\n$st',
         );
         return ApiError.unauthorized('Invalid or expired refresh token.');
+      }
+
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
       }
 
       final tokenHash = hashRefreshToken(refreshToken);
@@ -616,6 +630,10 @@ class AuthRoutes {
         );
       }
 
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
+      }
+
       try {
         if (dbService.isAvailable && dbService.pool != null) {
           await dbService.withUserContext(userId, (session) async {
@@ -724,6 +742,10 @@ class AuthRoutes {
         return ApiError.unauthorized('Authentication required.');
       }
 
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
+      }
+
       try {
         final List<Map<String, dynamic>> sessions = [];
 
@@ -804,6 +826,10 @@ class AuthRoutes {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
+
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
       }
 
       try {
@@ -898,6 +924,10 @@ class AuthRoutes {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
+
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
       }
 
       try {

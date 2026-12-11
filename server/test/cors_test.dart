@@ -94,6 +94,9 @@ void main() {
           'JWT_SECRET': 'prod_jwt_secret_strong_32_chars_min!!',
           'REFRESH_SECRET': 'prod_refresh_secret_strong_32_chars!',
           'APP_DB_PASSWORD': 'prod_custom_db_password_12345!',
+          'DB_PASSWORD': 'prod_custom_owner_password_12345!',
+          'DB_SSL': 'true',
+          'FIREBASE_PROJECT_ID': 'udharbook-prod',
           'CORS_ALLOWED_ORIGINS': '*',
         }),
         throwsA(
@@ -113,6 +116,9 @@ void main() {
           'JWT_SECRET': 'prod_jwt_secret_strong_32_chars_min!!',
           'REFRESH_SECRET': 'prod_refresh_secret_strong_32_chars!',
           'APP_DB_PASSWORD': 'prod_custom_db_password_12345!',
+          'DB_PASSWORD': 'prod_custom_owner_password_12345!',
+          'DB_SSL': 'true',
+          'FIREBASE_PROJECT_ID': 'udharbook-prod',
           'CORS_ALLOWED_ORIGINS': 'https://app.udharbook.app, *',
         }),
         throwsA(
@@ -133,6 +139,9 @@ void main() {
         'JWT_SECRET': 'prod_jwt_secret_strong_32_chars_min!!',
         'REFRESH_SECRET': 'prod_refresh_secret_strong_32_chars!',
         'APP_DB_PASSWORD': 'prod_custom_db_password_12345!',
+        'DB_PASSWORD': 'prod_custom_owner_password_12345!',
+        'DB_SSL': 'true',
+        'FIREBASE_PROJECT_ID': 'udharbook-prod',
         // CORS_ALLOWED_ORIGINS omitted
       });
 

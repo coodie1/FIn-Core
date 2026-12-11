@@ -85,7 +85,13 @@ class RbacGuard {
       }
     }
 
-    // 3. In-memory / fallback mode (when database is not available)
+    // 3. Fail closed in production when PostgreSQL is unavailable (never fall back
+    // to in-memory memberships or unverified JWT workspace claims).
+    if (dbService != null && dbService!.isProduction) {
+      return null;
+    }
+
+    // 4. In-memory / fallback mode (development/test only when database is not available)
     if (isRevoked(workspaceId, auth.userId)) {
       return null;
     }
@@ -114,6 +120,15 @@ class RbacGuard {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
+
+      if (customResolver == null &&
+          dbService != null &&
+          dbService!.isProduction &&
+          !dbService!.isReady) {
+        return ApiError.serviceUnavailable(
+          'Database persistence is unavailable.',
+        );
       }
 
       final role = await resolveRole(auth, workspaceId);
@@ -148,6 +163,15 @@ class RbacGuard {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
+
+      if (customResolver == null &&
+          dbService != null &&
+          dbService!.isProduction &&
+          !dbService!.isReady) {
+        return ApiError.serviceUnavailable(
+          'Database persistence is unavailable.',
+        );
       }
 
       final role = await resolveRole(auth, workspaceId);
