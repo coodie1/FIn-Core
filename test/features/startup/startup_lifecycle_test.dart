@@ -306,7 +306,7 @@ void main() {
       expect(workspacesBox.isNotEmpty, isTrue);
 
       // 2. User logs out: secure teardown wipes userBoxes and syncQueue
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
       expect(authService.isAuthenticated, isFalse);
       expect(workspacesBox.isEmpty, isTrue);
       expect(await syncQueue.count(), equals(0));

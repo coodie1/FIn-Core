@@ -64,6 +64,7 @@ class _AuthSheetState extends State<_AuthSheet> {
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
   bool _loading = false;
+  bool _hasUnresolvedConflict = false;
   String? _errorMessage;
   String? _infoMessage;
 
@@ -83,6 +84,13 @@ class _AuthSheetState extends State<_AuthSheet> {
 
   @override
   void dispose() {
+    if (_hasUnresolvedConflict) {
+      _hasUnresolvedConflict = false;
+      widget.authService.securityManager?.dismissAccountSwitchLock();
+      Future<void>.microtask(
+        () => widget.authService.cancelPendingVerification(),
+      );
+    }
     _nameController.dispose();
     _emailController.dispose();
     _passwordController.dispose();
@@ -212,6 +220,7 @@ class _AuthSheetState extends State<_AuthSheet> {
     required String successBanner,
   }) {
     if (result.status == AuthActionStatus.authenticated) {
+      _hasUnresolvedConflict = false;
       setState(() => _loading = false);
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(
@@ -236,6 +245,7 @@ class _AuthSheetState extends State<_AuthSheet> {
     if (result.failureReason == AuthFailureReason.accountConflictLocked) {
       setState(() {
         _loading = false;
+        _hasUnresolvedConflict = true;
         _view = _AuthSheetView.accountConflict;
         _errorMessage = result.message;
         _infoMessage = null;
@@ -793,6 +803,7 @@ class _AuthSheetState extends State<_AuthSheet> {
             onPressed: _loading
                 ? null
                 : () async {
+                    _hasUnresolvedConflict = false;
                     widget.authService.securityManager?.dismissAccountSwitchLock();
                     await widget.authService.cancelPendingVerification();
                     if (!mounted) return;
@@ -825,6 +836,7 @@ class _AuthSheetState extends State<_AuthSheet> {
                       await widget.authService.securityManager
                           ?.eraseLockedPreviousAccountData();
                       await widget.authService.cancelPendingVerification();
+                      _hasUnresolvedConflict = false;
                       if (!mounted) return;
                       setState(() {
                         _loading = false;

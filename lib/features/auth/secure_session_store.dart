@@ -176,11 +176,14 @@ class StorageOwnerRecord {
     required String backendUserId,
     required String firebaseUid,
   }) {
-    if (this.backendUserId != backendUserId) return false;
-    if (this.firebaseUid.isNotEmpty && firebaseUid.isNotEmpty) {
-      return this.firebaseUid == firebaseUid;
+    if (this.backendUserId.trim().isEmpty ||
+        this.firebaseUid.trim().isEmpty ||
+        backendUserId.trim().isEmpty ||
+        firebaseUid.trim().isEmpty) {
+      return false;
     }
-    return true;
+    return this.backendUserId == backendUserId &&
+        this.firebaseUid == firebaseUid;
   }
 
   Map<String, dynamic> toJson() => {
@@ -201,10 +204,12 @@ class StorageOwnerRecord {
       if (backendUserId is! String || backendUserId.trim().isEmpty) {
         return null;
       }
-      if (firebaseUid != null && firebaseUid is! String) return null;
+      if (firebaseUid is! String || firebaseUid.trim().isEmpty) {
+        return null;
+      }
       return StorageOwnerRecord(
         backendUserId: backendUserId.trim(),
-        firebaseUid: (firebaseUid as String? ?? '').trim(),
+        firebaseUid: firebaseUid.trim(),
         displayName: decoded['display_name']?.toString(),
         email: decoded['email']?.toString(),
       );
@@ -212,6 +217,19 @@ class StorageOwnerRecord {
       return null;
     }
   }
+}
+
+/// Result of reading storage owner metadata from [SecureSessionStore].
+class StorageOwnerReadResult {
+  final StorageOwnerRecord? owner;
+  final bool isCorrupted;
+  final Object? error;
+
+  const StorageOwnerReadResult({
+    this.owner,
+    this.isCorrupted = false,
+    this.error,
+  });
 }
 
 /// Result of reading persisted session data from [SecureSessionStore].
@@ -336,16 +354,36 @@ class SecureSessionStore {
     await _writeVerified(storageOwnerKey, encoded);
   }
 
-  /// Reads the current local storage owner identity, or null if unowned / corrupted.
-  Future<StorageOwnerRecord?> readStorageOwner() async {
+  /// Reads the local storage owner metadata while distinguishing an absent
+  /// record from secure storage read errors or JSON corruption.
+  Future<StorageOwnerReadResult> readStorageOwnerState() async {
     final String? raw;
     try {
       raw = await _keyStore.read(storageOwnerKey);
-    } catch (_) {
-      return null;
+    } catch (e) {
+      return StorageOwnerReadResult(isCorrupted: true, error: e);
     }
-    if (raw == null || raw.trim().isEmpty) return null;
-    return StorageOwnerRecord.tryFromJsonString(raw);
+    if (raw == null || raw.trim().isEmpty) {
+      return const StorageOwnerReadResult();
+    }
+    final parsed = StorageOwnerRecord.tryFromJsonString(raw);
+    if (parsed == null) {
+      return const StorageOwnerReadResult(isCorrupted: true);
+    }
+    return StorageOwnerReadResult(owner: parsed);
+  }
+
+  /// Reads the current local storage owner identity, or null if genuinely unset.
+  /// Throws [SecureStorageException] if the stored entry is unreadable or corrupted.
+  Future<StorageOwnerRecord?> readStorageOwner() async {
+    final result = await readStorageOwnerState();
+    if (result.isCorrupted) {
+      throw SecureStorageException(
+        'Storage owner metadata is unreadable or corrupted.',
+        result.error,
+      );
+    }
+    return result.owner;
   }
 
   /// Removes storage ownership metadata after deliberate local data wipe.

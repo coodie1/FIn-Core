@@ -835,11 +835,9 @@ class AuthSessionService extends ChangeNotifier {
 
       if (_securityManager != null) {
         try {
-          await _securityManager!.prepareAccountSession(
+          await _securityManager!.verifyAccountSessionAccess(
             backendUserId: activeSession.backendUserId,
             firebaseUid: activeSession.firebaseUid,
-            displayName: activeSession.displayName,
-            email: updatedEmail,
           );
         } on AccountSwitchLockedException catch (e) {
           final res = SessionRestoreResult(
@@ -858,6 +856,15 @@ class AuthSessionService extends ChangeNotifier {
         savedAt: DateTime.now().toUtc(),
       );
       await _sessionStore.writeSession(activeSession);
+
+      if (_securityManager != null) {
+        await _securityManager!.commitAccountSession(
+          backendUserId: activeSession.backendUserId,
+          firebaseUid: activeSession.firebaseUid,
+          displayName: activeSession.displayName,
+          email: updatedEmail,
+        );
+      }
 
       _sessionId = activeSession.sessionId;
       _deviceId = activeSession.deviceId;
@@ -1082,11 +1089,9 @@ class AuthSessionService extends ChangeNotifier {
 
             if (_securityManager != null) {
               try {
-                await _securityManager!.prepareAccountSession(
+                await _securityManager!.verifyAccountSessionAccess(
                   backendUserId: parsedUser.id,
                   firebaseUid: effectiveFirebaseUid,
-                  displayName: parsedUser.displayName,
-                  email: parsedUser.email,
                 );
               } on AccountSwitchLockedException catch (e) {
                 _lastAuthResult = AuthActionResult.failed(
@@ -1115,6 +1120,38 @@ class AuthSessionService extends ChangeNotifier {
                   savedAt: DateTime.now().toUtc(),
                 ),
               );
+            }
+
+            if (_securityManager != null) {
+              try {
+                await _securityManager!.commitAccountSession(
+                  backendUserId: parsedUser.id,
+                  firebaseUid: effectiveFirebaseUid,
+                  displayName: parsedUser.displayName,
+                  email: parsedUser.email,
+                );
+              } on AccountSwitchLockedException catch (e) {
+                if (_sessionStore != null) {
+                  try {
+                    await _sessionStore.clearSession();
+                  } catch (_) {}
+                }
+                _lastAuthResult = AuthActionResult.failed(
+                  reason: AuthFailureReason.accountConflictLocked,
+                  message: e.message,
+                  email: parsedUser.email,
+                );
+                _isLoading = false;
+                notifyListeners();
+                return false;
+              } catch (_) {
+                if (_sessionStore != null) {
+                  try {
+                    await _sessionStore.clearSession();
+                  } catch (_) {}
+                }
+                rethrow;
+              }
             }
 
             _sessionId = newSessionId;
@@ -1208,14 +1245,14 @@ class AuthSessionService extends ChangeNotifier {
 
   /// Centralized logout sequence with explicit [mode].
   ///
+  /// - [LogoutMode.keepLocalData] (default): ordinary sign-out; notifies backend,
+  ///   signs out Firebase, and deletes persisted session tokens while keeping
+  ///   local encrypted data and queues locked to the owner on disk.
   /// - [LogoutMode.clearLocalData]: notifies backend, signs out Firebase, clears
   ///   persisted credentials, and wipes local encrypted Hive boxes & queues.
-  /// - [LogoutMode.keepLocalData]: ordinary sign-out; notifies backend, signs out
-  ///   Firebase, and deletes persisted session tokens while keeping local
-  ///   financial data locked to its owner on disk.
   Future<void> logout({
     bool allDevices = false,
-    LogoutMode mode = LogoutMode.clearLocalData,
+    LogoutMode mode = LogoutMode.keepLocalData,
     http.Client? client,
   }) {
     final tokenToRevoke = _accessToken;
@@ -1313,16 +1350,16 @@ class AuthSessionService extends ChangeNotifier {
       );
 
       if (outcome.outcome == _RefreshOutcomeType.rotated) {
-        _accessToken = outcome.accessToken;
-        _refreshToken = outcome.refreshToken;
+        final nextAccess = outcome.accessToken!;
+        final nextRefresh = outcome.refreshToken!;
         if (_sessionStore != null &&
             _currentUser != null &&
             _firebaseUid != null &&
             _sessionId != null) {
           await _sessionStore.writeSession(
             PersistedAuthSession(
-              accessToken: _accessToken!,
-              refreshToken: _refreshToken!,
+              accessToken: nextAccess,
+              refreshToken: nextRefresh,
               sessionId: _sessionId!,
               deviceId: effectiveDeviceId ?? _sessionId!,
               backendUserId: _currentUser!.id,
@@ -1334,6 +1371,8 @@ class AuthSessionService extends ChangeNotifier {
             ),
           );
         }
+        _accessToken = nextAccess;
+        _refreshToken = nextRefresh;
         notifyListeners();
         return true;
       }
@@ -1342,6 +1381,12 @@ class AuthSessionService extends ChangeNotifier {
         try {
           await _sessionStore?.clearSession();
         } catch (_) {}
+        _securityManager?.markSessionRevoked();
+        _lastRestoreResult = const SessionRestoreResult(
+          status: SessionRestoreStatus.reauthRequired,
+          message: 'Your session expired or was revoked. Please sign in again.',
+        );
+        clearSessionMemory();
       }
 
       return false;

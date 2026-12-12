@@ -281,7 +281,7 @@ void main() {
       expect(budgetsBox.isNotEmpty, isTrue);
 
       // Perform logout
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       // Verify all 8 boxes are strictly empty
       expect(peopleBox.isEmpty, isTrue);
@@ -300,7 +300,7 @@ void main() {
       await syncQueue.enqueue(createOp(id: 'op-2'));
       expect(await syncQueue.count(), equals(2));
 
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       expect(await syncQueue.count(), equals(0));
       expect((await syncQueue.peekBatch()).isEmpty, isTrue);
@@ -314,7 +314,7 @@ void main() {
       await syncQueue.peekBatch();
       expect(await syncQueue.quarantinedCount(), equals(1));
 
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       expect(await syncQueue.quarantinedCount(), equals(0));
       expect(syncQueueQuarantineBox.isEmpty, isTrue);
@@ -327,7 +327,7 @@ void main() {
       expect(authService.accessToken, isNotNull);
       expect(authService.sessionId, isNotNull);
 
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       expect(authService.isAuthenticated, isFalse);
       expect(authService.currentUser, isNull);
@@ -346,7 +346,7 @@ void main() {
       expect(ws1.isConnected, isTrue);
       expect(ws2.isConnected, isTrue);
 
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       expect(ws1.isConnected, isFalse);
       expect(ws2.isConnected, isFalse);
@@ -356,7 +356,7 @@ void main() {
 
     test('6. Logout prevents new sync batches from starting', () async {
       authService.loginMock();
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       // Sync attempt after logout should immediately reject
       final result = await syncEngine.synchronize('ws-test');
@@ -375,7 +375,7 @@ void main() {
 
       // Logout should fail and enter cleanupFailed state
       await expectLater(
-        authService.logout(),
+        authService.logout(mode: LogoutMode.clearLocalData),
         throwsA(isA<SessionSecurityException>()),
       );
       expect(securityManager.isCleanupFailed, isTrue);
@@ -410,7 +410,7 @@ void main() {
       );
 
       expect(transactionsBox.containsKey('tx-usera-1'), isTrue);
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
       expect(transactionsBox.containsKey('tx-usera-1'), isFalse);
       expect(transactionsBox.isEmpty, isTrue);
     });
@@ -434,7 +434,7 @@ void main() {
           workspaceId: 'ws-a',
         ),
       );
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       authService.loginMock(name: 'User B', email: 'userb@udharbook.app');
       expect(authService.isAuthenticated, isTrue);
@@ -457,7 +457,7 @@ void main() {
       );
       expect(await syncQueue.count(), equals(1));
 
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
       expect(await syncQueue.count(), equals(0));
     });
 
@@ -469,7 +469,7 @@ void main() {
         createOp(id: 'op-usera-queue', userId: authService.currentUser?.id),
       );
       expect(await syncQueue.count(), equals(1));
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       authService.loginMock(name: 'User B');
       expect(await syncQueue.count(), equals(0));
@@ -492,7 +492,7 @@ void main() {
       await syncQueue.enqueue(opA);
 
       // User A logs out
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
       expect(await syncQueue.count(), equals(0));
 
       // Even if a compromised/stale queue operation with User A's ID were injected:
@@ -536,7 +536,7 @@ void main() {
       expect(await syncQueue.quarantinedCount(), equals(1));
 
       // User A logs out
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       // User B logs in
       authService.loginMock(name: 'User B');
@@ -551,7 +551,7 @@ void main() {
         () async {
       // User A logs in and logs out
       authService.loginMock(name: 'User A');
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       // User B logs in
       authService.loginMock(name: 'User B');
@@ -598,7 +598,7 @@ void main() {
       final syncFuture = syncEngine.synchronize('ws-test');
 
       // While in flight, user logs out
-      final logoutFuture = authService.logout();
+      final logoutFuture = authService.logout(mode: LogoutMode.clearLocalData);
       await logoutFuture;
 
       // Now complete the delayed pull with User A's data
@@ -635,7 +635,7 @@ void main() {
 
       expect(connection.isConnected, isTrue);
 
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       expect(connection.isConnected, isFalse);
       expect(connection.closeCallCount, equals(1));
@@ -655,7 +655,7 @@ void main() {
       final syncFuture = syncEngine.synchronize('ws-test');
 
       // User A logs out
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       // User B logs in immediately
       authService.loginMock(name: 'User B');
@@ -684,7 +684,7 @@ void main() {
       transport.pullCompleter = Completer<Map<String, dynamic>>();
 
       final syncFuture = syncEngine.synchronize('ws-test');
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       // Deliver stale payload after logout has completed
       transport.pullCompleter!.complete({
@@ -710,8 +710,8 @@ void main() {
       await syncQueue.enqueue(createOp(id: 'op-concurrent'));
 
       // Fire two concurrent logout calls simultaneously
-      final logout1 = authService.logout();
-      final logout2 = authService.logout();
+      final logout1 = authService.logout(mode: LogoutMode.clearLocalData);
+      final logout2 = authService.logout(mode: LogoutMode.clearLocalData);
 
       await Future.wait([logout1, logout2]);
 
@@ -729,7 +729,7 @@ void main() {
 
       // Attempting logout will fail verification
       await expectLater(
-        authService.logout(),
+        authService.logout(mode: LogoutMode.clearLocalData),
         throwsA(isA<SessionSecurityException>()),
       );
 
@@ -752,7 +752,7 @@ void main() {
 
       bool markerWasPendingDuringTeardown = false;
       // Hook into logout execution: when logout runs, marker must be true
-      final logoutFuture = authService.logout();
+      final logoutFuture = authService.logout(mode: LogoutMode.clearLocalData);
       // Since marker is written synchronously before clearing boxes:
       markerWasPendingDuringTeardown = await markerStore.isCleanupPending();
       await logoutFuture;
@@ -899,7 +899,7 @@ void main() {
       await transactionsBox.put('tx-1', '{"amount": 100}');
 
       expect(await markerStore.isCleanupPending(), isFalse);
-      await authService.logout();
+      await authService.logout(mode: LogoutMode.clearLocalData);
 
       // Only after successful teardown and verification is marker cleared
       expect(await markerStore.isCleanupPending(), isFalse);
@@ -916,7 +916,7 @@ void main() {
 
       // Logout must abort immediately and throw
       await expectLater(
-        authService.logout(),
+        authService.logout(mode: LogoutMode.clearLocalData),
         throwsA(isA<SessionSecurityException>()),
       );
 

@@ -55,6 +55,7 @@ class _UdharAppState extends State<UdharApp> {
   NlpIntent? _overrideIntent;
   bool _saving = false;
   bool _resetting = false;
+  bool _erasingDeviceData = false;
 
   String _ledgerSearchQuery = '';
   TransactionType? _ledgerFilterType;
@@ -176,14 +177,35 @@ class _UdharAppState extends State<UdharApp> {
                     ),
                     const SizedBox(height: 10),
                     TextButton(
-                      onPressed: () async {
-                        await securityManager.eraseLockedPreviousAccountData();
-                        if (mounted) setState(() {});
-                      },
-                      child: const Text(
-                        'Erase Local Device Data',
-                        style: TextStyle(color: Colors.redAccent),
-                      ),
+                      onPressed: _erasingDeviceData
+                          ? null
+                          : () => _confirmAndEraseLockedData(
+                                context,
+                                securityManager,
+                              ),
+                      child: _erasingDeviceData
+                          ? const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.redAccent,
+                                  ),
+                                ),
+                                SizedBox(width: 8),
+                                Text(
+                                  'Erasing Device Data...',
+                                  style: TextStyle(color: Colors.redAccent),
+                                ),
+                              ],
+                            )
+                          : const Text(
+                              'Erase Local Device Data',
+                              style: TextStyle(color: Colors.redAccent),
+                            ),
                     ),
                   ],
                 ),
@@ -193,6 +215,54 @@ class _UdharAppState extends State<UdharApp> {
         ),
       ),
     );
+  }
+
+  Future<void> _confirmAndEraseLockedData(
+    BuildContext context,
+    SessionSecurityManager securityManager,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Erase Local Device Data?'),
+        content: const Text(
+          'This will permanently delete all encrypted offline ledger records, '
+          'contacts, workspaces, and pending sync queue operations stored on '
+          'this device. This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            child: const Text('Erase Data'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+    final messenger = ScaffoldMessenger.of(this.context);
+    setState(() => _erasingDeviceData = true);
+    try {
+      await securityManager.eraseLockedPreviousAccountData();
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.redAccent,
+            content: Text('Failed to erase device data: $e'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _erasingDeviceData = false);
+      }
+    }
   }
 
   Future<void> _onInputChanged(String text) async {
@@ -238,7 +308,8 @@ class _UdharAppState extends State<UdharApp> {
   Widget build(BuildContext context) {
     final authService = context.watch<AuthSessionService>();
     final securityManager = context.read<SessionSecurityManager>();
-    if (!authService.isAuthenticated && securityManager.hasLockedOwnerData) {
+    if (!authService.isAuthenticated &&
+        (securityManager.hasLockedOwnerData || _erasingDeviceData)) {
       return _buildLockedAccountGate(context, authService, securityManager);
     }
 

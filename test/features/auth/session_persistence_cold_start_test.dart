@@ -17,6 +17,7 @@ import 'package:udhar_book/core/sync/sync_queue.dart';
 import 'package:udhar_book/data/repositories/hive_repositories.dart';
 import 'package:udhar_book/data/seed_data.dart';
 import 'package:udhar_book/domain/repositories/repositories.dart';
+import 'package:udhar_book/features/auth/auth_dialogs.dart';
 import 'package:udhar_book/features/auth/auth_session_service.dart';
 import 'package:udhar_book/features/auth/firebase_auth_gateway.dart';
 import 'package:udhar_book/features/auth/secure_session_store.dart';
@@ -1227,6 +1228,585 @@ void main() {
       expect(find.textContaining('Private Payroll'), findsNothing);
 
       await tester.runAsync(() => boxes.closeAll());
+    });
+
+    testWidgets('GAP-10: Locked-gate Erase Local Device Data requires explicit confirmation before wiping', (tester) async {
+      final secureStoreBacking = InMemorySecureKeyStore();
+      late OpenedBoxes boxes;
+      late HiveSyncQueue queue;
+      late SecureSessionStore sessionStore;
+      late AuthSessionService auth;
+      late SyncEngine syncEngine;
+      late SessionSecurityManager secMgr;
+
+      await tester.runAsync(() async {
+        final cipher =
+            await HiveEncryptionService(keyStore: secureStoreBacking).getCipher();
+        boxes = await openAllEncryptedBoxes(cipher);
+        queue =
+            HiveSyncQueue(boxes.syncQueueBox, quarantineBox: boxes.quarantineBox);
+        sessionStore = SecureSessionStore(keyStore: secureStoreBacking);
+
+        await sessionStore.writeStorageOwner(
+          const StorageOwnerRecord(
+            backendUserId: 'user-a',
+            firebaseUid: 'fb-a',
+            email: 'alice@udharbook.app',
+          ),
+        );
+        await boxes.transactions.put(
+          'tx-keep-offline',
+          '{"id":"tx-keep-offline","description":"Keep Me"}',
+        );
+
+        auth = AuthSessionService(
+          firebaseGateway: _TestFirebaseGateway(currentUser: null),
+          sessionStore: sessionStore,
+        );
+        syncEngine = SyncEngine(
+          queue: queue,
+          transport: _NoopSyncTransport(),
+          isAuthenticated: () => auth.isAuthenticated,
+          getActiveUserId: () => auth.currentUser?.id,
+          getActiveSessionId: () => auth.sessionId,
+          onApplyPulledEntities: (_, __) async {},
+        );
+        secMgr = SessionSecurityManager(
+          authService: auth,
+          userBoxes: boxes.userBoxes,
+          syncQueue: queue,
+          syncEngine: syncEngine,
+          markerStore: SecureKeyStoreCleanupMarkerStore(keyStore: secureStoreBacking),
+          sessionStore: sessionStore,
+        );
+        await secMgr.performStartupRecovery();
+      });
+
+      await tester.pumpWidget(
+        MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AuthSessionService>.value(value: auth),
+            Provider<SessionSecurityManager>.value(value: secMgr),
+            Provider<SyncEngine>.value(value: syncEngine),
+            Provider<ISyncQueue>.value(value: queue),
+            Provider<IPersonRepository>.value(value: HivePersonRepository(boxes.people)),
+            Provider<ITransactionRepository>.value(
+                value: HiveTransactionRepository(boxes.transactions)),
+            Provider<IWorkspaceRepository>.value(
+                value: HiveWorkspaceRepository(boxes.workspaces)),
+            Provider<ISharedExpenseRepository>.value(
+                value: HiveSharedExpenseRepository(boxes.expenses)),
+            Provider<ISettlementRepository>.value(
+                value: HiveSettlementRepository(boxes.settlements)),
+            Provider<IReminderRepository>.value(
+                value: HiveReminderRepository(boxes.reminders)),
+            Provider<IRecurringBillRepository>.value(
+                value: HiveRecurringBillRepository(boxes.recurringBills)),
+            Provider<IBudgetRepository>.value(
+                value: HiveBudgetRepository(boxes.budgets)),
+            Provider<ILlmGateway>.value(value: MockLlmGateway()),
+          ],
+          child: const MaterialApp(home: UdharApp()),
+        ),
+      );
+      await tester.pump();
+
+      // Tap Erase Local Device Data -> confirmation dialog appears; data is NOT erased yet
+      await tester.tap(find.text('Erase Local Device Data'));
+      await tester.pumpAndSettle();
+      expect(find.text('Erase Local Device Data?'), findsOneWidget);
+      expect(boxes.transactions.containsKey('tx-keep-offline'), isTrue);
+
+      // Cancel preserves everything
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(find.text('Erase Local Device Data?'), findsNothing);
+      expect(boxes.transactions.containsKey('tx-keep-offline'), isTrue);
+      expect(secMgr.hasLockedOwnerData, isTrue);
+
+      // Re-tap and confirm 'Erase Data' -> alternate pump() (FakeAsync microtasks)
+      // and runAsync() (real Hive disk I/O) until teardown completes.
+      await tester.tap(find.text('Erase Local Device Data'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Erase Data'));
+      for (var i = 0; i < 60; i++) {
+        await tester.pump();
+        if (secMgr.state != SessionState.loggingOut &&
+            !secMgr.hasLockedOwnerData &&
+            boxes.transactions.isEmpty) {
+          break;
+        }
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 20)),
+        );
+      }
+      await tester.pump();
+
+      expect(secMgr.state, SessionState.unauthenticated,
+          reason: 'Unexpected security state: ${secMgr.state}');
+      expect(boxes.transactions.isEmpty, isTrue);
+      expect(secMgr.hasLockedOwnerData, isFalse);
+
+      // Unmount dashboard and drain any staggered entrance timers before closing Hive.
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 1));
+
+      for (final b in [
+        ...boxes.userBoxes,
+        boxes.syncQueueBox,
+        boxes.quarantineBox,
+      ]) {
+        var closed = false;
+        b.close().then((_) => closed = true);
+        for (var j = 0; j < 50 && !closed; j++) {
+          await tester.pump();
+          if (closed) break;
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)),
+          );
+        }
+      }
+    });
+
+    testWidgets('GAP-10: Dismissing AuthDialogs sheet on unresolved account conflict cleans up Firebase and conflict lock', (tester) async {
+      final secureStoreBacking = InMemorySecureKeyStore();
+      late OpenedBoxes boxes;
+      late HiveSyncQueue queue;
+      late SecureSessionStore sessionStore;
+      late _TestFirebaseGateway fbGateway;
+      late AuthSessionService auth;
+      late SessionSecurityManager secMgr;
+
+      await tester.runAsync(() async {
+        final cipher =
+            await HiveEncryptionService(keyStore: secureStoreBacking).getCipher();
+        boxes = await openAllEncryptedBoxes(cipher);
+        queue =
+            HiveSyncQueue(boxes.syncQueueBox, quarantineBox: boxes.quarantineBox);
+        sessionStore = SecureSessionStore(keyStore: secureStoreBacking);
+
+        await sessionStore.writeStorageOwner(
+          const StorageOwnerRecord(
+            backendUserId: 'user-alice',
+            firebaseUid: 'fb-alice',
+            email: 'alice@udharbook.app',
+          ),
+        );
+        await boxes.transactions.put('tx-alice', '{"id":"tx-alice"}');
+
+        fbGateway = _TestFirebaseGateway(currentUser: null);
+        auth = AuthSessionService(
+          firebaseGateway: fbGateway,
+          sessionStore: sessionStore,
+        );
+        secMgr = SessionSecurityManager(
+          authService: auth,
+          userBoxes: boxes.userBoxes,
+          syncQueue: queue,
+          markerStore: SecureKeyStoreCleanupMarkerStore(keyStore: secureStoreBacking),
+          sessionStore: sessionStore,
+        );
+        await secMgr.performStartupRecovery();
+      });
+
+      await http.runWithClient(
+        () async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Builder(
+                  builder: (ctx) => ElevatedButton(
+                    onPressed: () => AuthDialogs.showLoginModal(ctx, auth),
+                    child: const Text('Open Auth Sheet'),
+                  ),
+                ),
+              ),
+            ),
+          );
+
+          await tester.tap(find.text('Open Auth Sheet'));
+          await tester.pumpAndSettle();
+
+          // Enter Bob's credentials while local device belongs to Alice
+          await tester.enterText(
+              find.byType(TextField).at(0), 'bob@udharbook.app');
+          await tester.enterText(find.byType(TextField).at(1), 'secret123');
+
+          await tester.tap(find.text('Sign In & Connect'));
+          await tester.pump();
+          await tester.runAsync(() async {
+            final deadline = DateTime.now().add(const Duration(seconds: 5));
+            while (!secMgr.isAccountSwitchLocked &&
+                DateTime.now().isBefore(deadline)) {
+              await Future<void>.delayed(const Duration(milliseconds: 25));
+            }
+          });
+          await tester.pump();
+          await tester.pumpAndSettle();
+        },
+        () => MockClient((req) async {
+          return http.Response(
+            jsonEncode({
+              'access_token': 'acc-bob',
+              'refresh_token': 'ref-bob',
+              'user': {
+                'id': 'user-bob',
+                'auth_provider_id': 'fb-${'bob@udharbook.app'.hashCode.abs()}',
+                'email': 'bob@udharbook.app',
+                'display_name': 'Bob',
+                'workspaces': {'ws-b': 'owner'},
+              },
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+        }),
+      );
+
+      expect(find.text('Account Data Protected'), findsOneWidget);
+      expect(secMgr.isAccountSwitchLocked, isTrue);
+      expect(fbGateway.currentUser, isNotNull);
+
+      // Dismiss bottom sheet by tapping barrier instead of clicking conflict buttons
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      await tester.pump();
+
+      expect(secMgr.isAccountSwitchLocked, isFalse);
+      expect(fbGateway.currentUser, isNull);
+      expect(boxes.transactions.containsKey('tx-alice'), isTrue);
+
+      await tester.runAsync(() => boxes.closeAll());
+    });
+  });
+
+  group('Phase 2 Regression Tests (GAP-06 & GAP-09)', () {
+    test('GAP-06: logout() with omitted mode defaults to keepLocalData, while LogoutMode.clearLocalData wipes all data', () async {
+      final secureStoreBacking = InMemorySecureKeyStore();
+      final cipher =
+          await HiveEncryptionService(keyStore: secureStoreBacking).getCipher();
+      final boxes = await openAllEncryptedBoxes(cipher);
+      final queue =
+          HiveSyncQueue(boxes.syncQueueBox, quarantineBox: boxes.quarantineBox);
+      final sessionStore = SecureSessionStore(keyStore: secureStoreBacking);
+      final auth = AuthSessionService(
+        firebaseGateway: _TestFirebaseGateway(
+          currentUser: const FirebaseIdentityUser(
+            uid: 'fb-u1',
+            email: 'u1@udharbook.app',
+            emailVerified: true,
+          ),
+        ),
+        sessionStore: sessionStore,
+      );
+      final secMgr = SessionSecurityManager(
+        authService: auth,
+        userBoxes: boxes.userBoxes,
+        syncQueue: queue,
+        markerStore: SecureKeyStoreCleanupMarkerStore(keyStore: secureStoreBacking),
+        sessionStore: sessionStore,
+      );
+
+      await auth.loginWithIdToken(
+        'fb-tok',
+        client: MockClient((_) async => http.Response(
+              jsonEncode({
+                'access_token': 'acc-1',
+                'refresh_token': 'ref-1',
+                'user': {
+                  'id': 'user-1',
+                  'auth_provider_id': 'fb-u1',
+                  'email': 'u1@udharbook.app',
+                  'display_name': 'User 1',
+                  'workspaces': {'ws-a': 'owner'},
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+      await populateAllEightBoxesPlusQueues(boxes, queue, ownerUserId: 'user-1');
+
+      // Omitting mode MUST preserve all 8 boxes, queue, quarantine, and owner!
+      await auth.logout();
+      expect(auth.isAuthenticated, isFalse);
+      expect((await sessionStore.readSession()).session, isNull);
+      expect(await sessionStore.readStorageOwner(), isNotNull);
+      for (final b in boxes.userBoxes) {
+        expect(b.isNotEmpty, isTrue, reason: '${b.name} preserved by default logout()');
+      }
+      expect(await queue.count(), equals(1));
+      expect(await queue.quarantinedCount(), equals(1));
+
+      // Calling secMgr.logout() directly with omitted mode MUST also preserve data
+      await secMgr.logout();
+      for (final b in boxes.userBoxes) {
+        expect(b.isNotEmpty, isTrue);
+      }
+
+      // Explicit clearLocalData wipes everything
+      await auth.logout(mode: LogoutMode.clearLocalData);
+      for (final b in boxes.userBoxes) {
+        expect(b.isEmpty, isTrue);
+      }
+      expect(await queue.count(), equals(0));
+      expect(await queue.quarantinedCount(), equals(0));
+      expect(await sessionStore.readStorageOwner(), isNull);
+    });
+
+    test('GAP-09: writeSession() failure during loginWithIdToken and restoreSession never persists owner or locks fresh install', () async {
+      final secureStoreBacking = InMemorySecureKeyStore();
+      final cipher =
+          await HiveEncryptionService(keyStore: secureStoreBacking).getCipher();
+      final boxes = await openAllEncryptedBoxes(cipher);
+      final queue =
+          HiveSyncQueue(boxes.syncQueueBox, quarantineBox: boxes.quarantineBox);
+      final sessionStore = SecureSessionStore(keyStore: secureStoreBacking);
+      await sessionStore.getOrCreateDeviceId();
+
+      final fb = _TestFirebaseGateway(
+        currentUser: const FirebaseIdentityUser(
+          uid: 'fb-fresh',
+          email: 'fresh@udharbook.app',
+          emailVerified: true,
+        ),
+      );
+      final auth = AuthSessionService(firebaseGateway: fb, sessionStore: sessionStore);
+      final secMgr = SessionSecurityManager(
+        authService: auth,
+        userBoxes: boxes.userBoxes,
+        syncQueue: queue,
+        markerStore: SecureKeyStoreCleanupMarkerStore(keyStore: secureStoreBacking),
+        sessionStore: sessionStore,
+      );
+
+      // Case 1: writeSession fails during fresh login
+      secureStoreBacking.failWrites = true;
+      final loginOk = await auth.loginWithIdToken(
+        'fb-tok',
+        client: MockClient((_) async => http.Response(
+              jsonEncode({
+                'access_token': 'acc-fresh',
+                'refresh_token': 'ref-fresh',
+                'user': {
+                  'id': 'user-fresh',
+                  'auth_provider_id': 'fb-fresh',
+                  'email': 'fresh@udharbook.app',
+                  'display_name': 'Fresh User',
+                  'workspaces': {'ws-f': 'owner'},
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+      secureStoreBacking.failWrites = false;
+
+      expect(loginOk, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(secMgr.state, equals(SessionState.unauthenticated));
+      expect(secMgr.hasLockedOwnerData, isFalse);
+      expect(await sessionStore.readStorageOwner(), isNull);
+      expect((await sessionStore.readSession()).session, isNull);
+
+      // Case 2: writeSession fails during restoreSession
+      await sessionStore.writeSession(
+        PersistedAuthSession(
+          accessToken: 'acc-rest',
+          refreshToken: 'ref-rest',
+          sessionId: 'sess-rest',
+          deviceId: 'dev-rest',
+          backendUserId: 'user-fresh',
+          firebaseUid: 'fb-fresh',
+          displayName: 'Fresh User',
+          email: 'fresh@udharbook.app',
+          workspaces: const {'ws-f': 'owner'},
+          savedAt: DateTime.utc(2026, 6, 1),
+        ),
+      );
+      secureStoreBacking.failWrites = true;
+      final restoreRes = await auth.restoreSession(
+        client: MockClient((_) async => http.Response(
+              jsonEncode({
+                'id': 'user-fresh',
+                'email': 'fresh@udharbook.app',
+                'workspaces': {'ws-f': 'owner'},
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+      secureStoreBacking.failWrites = false;
+
+      expect(restoreRes.status, equals(SessionRestoreStatus.corruptedSession));
+      expect(auth.isAuthenticated, isFalse);
+      expect(secMgr.state, equals(SessionState.unauthenticated));
+      expect(secMgr.hasLockedOwnerData, isFalse);
+      expect(await sessionStore.readStorageOwner(), isNull);
+    });
+
+    test('GAP-09: Corrupted or unreadable StorageOwnerRecord fails closed when non-demo Hive data exists and StorageOwnerRecord.matches rejects empty firebaseUid', () async {
+      expect(
+        const StorageOwnerRecord(
+          backendUserId: 'user-a',
+          firebaseUid: '',
+        ).matches(backendUserId: 'user-a', firebaseUid: 'fb-a'),
+        isFalse,
+      );
+      expect(
+        const StorageOwnerRecord(
+          backendUserId: 'user-a',
+          firebaseUid: 'fb-a',
+        ).matches(backendUserId: 'user-a', firebaseUid: ''),
+        isFalse,
+      );
+
+      final secureStoreBacking = InMemorySecureKeyStore();
+      final cipher =
+          await HiveEncryptionService(keyStore: secureStoreBacking).getCipher();
+      final boxes = await openAllEncryptedBoxes(cipher);
+      final queue =
+          HiveSyncQueue(boxes.syncQueueBox, quarantineBox: boxes.quarantineBox);
+      final sessionStore = SecureSessionStore(keyStore: secureStoreBacking);
+
+      // Store corrupted owner JSON alongside real user Hive data
+      await secureStoreBacking.write(
+        SecureSessionStore.storageOwnerKey,
+        '{corrupted-owner-json',
+      );
+      await boxes.transactions.put('tx-secret', '{"amount_paisa":9900}');
+
+      // Direct readStorageOwner() must throw instead of silently returning null
+      await expectLater(
+        sessionStore.readStorageOwner(),
+        throwsA(isA<SecureStorageException>()),
+      );
+
+      final fbB = _TestFirebaseGateway(
+        currentUser: const FirebaseIdentityUser(
+          uid: 'fb-bob',
+          email: 'bob@udharbook.app',
+          emailVerified: true,
+        ),
+      );
+      final auth = AuthSessionService(firebaseGateway: fbB, sessionStore: sessionStore);
+      final secMgr = SessionSecurityManager(
+        authService: auth,
+        userBoxes: boxes.userBoxes,
+        syncQueue: queue,
+        markerStore: SecureKeyStoreCleanupMarkerStore(keyStore: secureStoreBacking),
+        sessionStore: sessionStore,
+      );
+
+      await secMgr.performStartupRecovery();
+      expect(secMgr.isOwnerMetadataCorrupted, isTrue);
+      expect(secMgr.hasLockedOwnerData, isTrue);
+      expect(secMgr.isAccountSwitchLocked, isTrue);
+      expect(await secMgr.hasPreservedUserData(), isTrue);
+
+      // Account B cannot bind to orphaned non-demo Hive boxes!
+      final bobOk = await auth.loginWithIdToken(
+        'fb-bob-tok',
+        client: MockClient((_) async => http.Response(
+              jsonEncode({
+                'access_token': 'acc-bob',
+                'refresh_token': 'ref-bob',
+                'user': {
+                  'id': 'user-bob',
+                  'auth_provider_id': 'fb-bob',
+                  'email': 'bob@udharbook.app',
+                  'display_name': 'Bob',
+                  'workspaces': {'ws-b': 'owner'},
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+      expect(bobOk, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(
+        auth.lastAuthResult?.failureReason,
+        equals(AuthFailureReason.accountConflictLocked),
+      );
+      expect(boxes.transactions.containsKey('tx-secret'), isTrue);
+    });
+
+    test('GAP-09: refreshSession() persists before mutating memory and clears authenticated state on 401/403 rejection', () async {
+      final secureStoreBacking = InMemorySecureKeyStore();
+      final cipher =
+          await HiveEncryptionService(keyStore: secureStoreBacking).getCipher();
+      final boxes = await openAllEncryptedBoxes(cipher);
+      final queue =
+          HiveSyncQueue(boxes.syncQueueBox, quarantineBox: boxes.quarantineBox);
+      final sessionStore = SecureSessionStore(keyStore: secureStoreBacking);
+      await boxes.transactions.put('tx-keep', '{"amount":100}');
+
+      final fb = _TestFirebaseGateway(
+        currentUser: const FirebaseIdentityUser(
+          uid: 'fb-1',
+          email: 'u1@udharbook.app',
+          emailVerified: true,
+        ),
+      );
+      final auth = AuthSessionService(firebaseGateway: fb, sessionStore: sessionStore);
+      final secMgr = SessionSecurityManager(
+        authService: auth,
+        userBoxes: boxes.userBoxes,
+        syncQueue: queue,
+        markerStore: SecureKeyStoreCleanupMarkerStore(keyStore: secureStoreBacking),
+        sessionStore: sessionStore,
+      );
+
+      await auth.loginWithIdToken(
+        'fb-tok',
+        client: MockClient((_) async => http.Response(
+              jsonEncode({
+                'access_token': 'acc-1',
+                'refresh_token': 'ref-1',
+                'user': {
+                  'id': 'user-1',
+                  'auth_provider_id': 'fb-1',
+                  'email': 'u1@udharbook.app',
+                  'display_name': 'U1',
+                  'workspaces': {'ws-1': 'owner'},
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+
+      // 1. Storage write failure during refresh MUST NOT mutate in-memory tokens
+      secureStoreBacking.failWrites = true;
+      final refreshWriteFailed = await auth.refreshSession(
+        client: MockClient((_) async => http.Response(
+              jsonEncode({
+                'access_token': 'acc-rotated-should-not-stick',
+                'refresh_token': 'ref-rotated-should-not-stick',
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+      secureStoreBacking.failWrites = false;
+
+      expect(refreshWriteFailed, isFalse);
+      expect(auth.accessToken, equals('acc-1'));
+      expect(auth.refreshToken, equals('ref-1'));
+
+      // 2. Backend 401/403 rejection MUST transition out of isAuthenticated while preserving local Hive data
+      final refreshRejected = await auth.refreshSession(
+        client: MockClient((_) async => http.Response('{"error":"revoked"}', 401)),
+      );
+      expect(refreshRejected, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.accessToken, isNull);
+      expect(auth.refreshToken, isNull);
+      expect(secMgr.state, equals(SessionState.unauthenticated));
+      expect(secMgr.hasLockedOwnerData, isTrue);
+      expect((await sessionStore.readSession()).session, isNull);
+      expect(boxes.transactions.containsKey('tx-keep'), isTrue);
     });
   });
 }

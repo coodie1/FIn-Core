@@ -159,6 +159,7 @@ class SessionSecurityManager {
   bool _isLoggingOut = false;
   Future<void>? _activeLogoutFuture;
   StorageOwnerRecord? _activeStorageOwner;
+  bool _isOwnerMetadataCorrupted = false;
   final Set<dynamic> _realtimeConnections = {};
 
   SessionSecurityManager({
@@ -183,8 +184,10 @@ class SessionSecurityManager {
   bool get isAccountSwitchLocked => _state == SessionState.accountSwitchLocked;
   bool get isLoggingOut => _isLoggingOut;
   StorageOwnerRecord? get activeStorageOwner => _activeStorageOwner;
+  bool get isOwnerMetadataCorrupted => _isOwnerMetadataCorrupted;
   bool get hasLockedOwnerData =>
-      _activeStorageOwner != null && !authService.isAuthenticated;
+      (_activeStorageOwner != null || _isOwnerMetadataCorrupted) &&
+      !authService.isAuthenticated;
 
   /// Registers an active realtime connection (e.g. WebSocket, IRealtimeConnection)
   /// so it can be terminated immediately upon logout.
@@ -215,14 +218,12 @@ class SessionSecurityManager {
     syncEngine?.unblockSync();
   }
 
-  /// Verifies storage ownership before allowing an authenticated session to
-  /// expose local Hive data and sync queues. Prevents silent cross-account
-  /// inheritance or merges without deleting the previous account's data.
-  Future<void> prepareAccountSession({
+  /// Verifies storage ownership before writing credentials or marking a
+  /// session authenticated. Throws [AccountSwitchLockedException] or
+  /// [SessionSecurityException] on conflict or corrupted owner metadata.
+  Future<StorageOwnerRecord?> verifyAccountSessionAccess({
     required String backendUserId,
     required String firebaseUid,
-    String? displayName,
-    String? email,
   }) async {
     if (_state == SessionState.cleanupFailed) {
       throw const SessionSecurityException(
@@ -230,9 +231,32 @@ class SessionSecurityManager {
       );
     }
 
-    final existingOwner =
-        _activeStorageOwner ?? await sessionStore?.readStorageOwner();
     final hasNonDemoData = await hasNonDemoUserRecords();
+    final ownerState = await sessionStore?.readStorageOwnerState();
+
+    if (ownerState != null && ownerState.isCorrupted) {
+      if (hasNonDemoData) {
+        _isOwnerMetadataCorrupted = true;
+        _state = SessionState.accountSwitchLocked;
+        syncEngine?.blockSync();
+        throw AccountSwitchLockedException(
+          previousOwner: const StorageOwnerRecord(
+            backendUserId: 'locked',
+            firebaseUid: 'locked',
+            displayName: 'Previous Account',
+          ),
+          attemptedUserId: backendUserId,
+        );
+      }
+      if (ownerState.error != null) {
+        throw SessionSecurityException(
+          'Cannot verify device storage ownership due to secure storage error.',
+          cause: ownerState.error,
+        );
+      }
+    }
+
+    final existingOwner = _activeStorageOwner ?? ownerState?.owner;
 
     if (existingOwner != null &&
         !existingOwner.matches(
@@ -249,6 +273,22 @@ class SessionSecurityManager {
       );
     }
 
+    return existingOwner;
+  }
+
+  /// Persists the verified [StorageOwnerRecord] and unlocks sync only after
+  /// session credentials have already been safely persisted.
+  Future<void> commitAccountSession({
+    required String backendUserId,
+    required String firebaseUid,
+    String? displayName,
+    String? email,
+  }) async {
+    final existingOwner = await verifyAccountSessionAccess(
+      backendUserId: backendUserId,
+      firebaseUid: firebaseUid,
+    );
+
     if (existingOwner == null) {
       await _clearDemoRecordsIfPresent();
     }
@@ -261,8 +301,24 @@ class SessionSecurityManager {
     );
     await sessionStore?.writeStorageOwner(newOwner);
     _activeStorageOwner = newOwner;
+    _isOwnerMetadataCorrupted = false;
     _state = SessionState.authenticated;
     syncEngine?.unblockSync();
+  }
+
+  /// Verifies storage ownership and commits the authenticated owner record.
+  Future<void> prepareAccountSession({
+    required String backendUserId,
+    required String firebaseUid,
+    String? displayName,
+    String? email,
+  }) async {
+    await commitAccountSession(
+      backendUserId: backendUserId,
+      firebaseUid: firebaseUid,
+      displayName: displayName,
+      email: email,
+    );
   }
 
   /// Returns true if any monitored Hive box or queue contains non-demo records.
@@ -284,8 +340,16 @@ class SessionSecurityManager {
   /// Returns true if local storage already contains preserved user data or
   /// account ownership metadata (so demo seed data must not overwrite it).
   Future<bool> hasPreservedUserData() async {
-    final owner = _activeStorageOwner ?? await sessionStore?.readStorageOwner();
-    if (owner != null) return true;
+    if (_activeStorageOwner != null || _isOwnerMetadataCorrupted) return true;
+    try {
+      final ownerState = await sessionStore?.readStorageOwnerState();
+      if (ownerState != null &&
+          (ownerState.owner != null || ownerState.isCorrupted)) {
+        return true;
+      }
+    } catch (_) {
+      return true;
+    }
     for (final box in userBoxes) {
       if (box.isOpen && box.isNotEmpty) return true;
     }
@@ -333,9 +397,28 @@ class SessionSecurityManager {
     final isPending = await markerStore.isCleanupPending();
     if (!isPending) {
       try {
-        _activeStorageOwner = await sessionStore?.readStorageOwner();
+        final ownerState = await sessionStore?.readStorageOwnerState();
+        if (ownerState != null && ownerState.isCorrupted) {
+          final hasUserData = await hasNonDemoUserRecords();
+          if (hasUserData || ownerState.error != null) {
+            _activeStorageOwner = null;
+            _isOwnerMetadataCorrupted = true;
+            _state = SessionState.accountSwitchLocked;
+            syncEngine?.blockSync();
+            return;
+          }
+        }
+        _isOwnerMetadataCorrupted = false;
+        _activeStorageOwner = ownerState?.owner;
       } catch (_) {
-        // Keep unauthenticated/recovery state without destroying local data.
+        final hasUserData = await hasNonDemoUserRecords();
+        _isOwnerMetadataCorrupted = hasUserData;
+        if (hasUserData) {
+          _activeStorageOwner = null;
+          _state = SessionState.accountSwitchLocked;
+          syncEngine?.blockSync();
+          return;
+        }
       }
       _state = authService.isAuthenticated
           ? SessionState.authenticated
@@ -350,6 +433,7 @@ class SessionSecurityManager {
       await sessionStore?.clearSession();
       await sessionStore?.clearStorageOwner();
       _activeStorageOwner = null;
+      _isOwnerMetadataCorrupted = false;
 
       // Remove marker only after successful verification
       await markerStore.clearCleanupPending();
@@ -372,12 +456,12 @@ class SessionSecurityManager {
 
   /// Centralized logout sequence with concurrency locking and explicit [mode].
   ///
+  /// - [LogoutMode.keepLocalData] (default) performs ordinary sign-out: clears
+  ///   active credentials and blocks sync while preserving local encrypted data
+  ///   and queues locked to the account owner.
   /// - [LogoutMode.clearLocalData] performs crash-safe verified removal of all
   ///   local financial boxes, sync queues, and persisted credentials.
-  /// - [LogoutMode.keepLocalData] performs ordinary sign-out: clears active
-  ///   credentials and blocks sync while preserving local encrypted data and
-  ///   queues locked to the account owner.
-  Future<void> logout({LogoutMode mode = LogoutMode.clearLocalData}) {
+  Future<void> logout({LogoutMode mode = LogoutMode.keepLocalData}) {
     if (_isLoggingOut && _activeLogoutFuture != null) {
       return _activeLogoutFuture!;
     }
@@ -387,6 +471,15 @@ class SessionSecurityManager {
         ? _executeOrdinarySignOut()
         : _executeTeardown();
     return _activeLogoutFuture!;
+  }
+
+  /// Transitions security state out of authenticated when a background token
+  /// refresh is rejected by the backend, without deleting local encrypted data.
+  void markSessionRevoked() {
+    syncEngine?.blockSync();
+    if (_state == SessionState.authenticated) {
+      _state = SessionState.unauthenticated;
+    }
   }
 
   /// Deliberately erases previous-account local financial data and queues after
@@ -451,6 +544,7 @@ class SessionSecurityManager {
     await sessionStore?.clearSession();
     await sessionStore?.clearStorageOwner();
     _activeStorageOwner = null;
+    _isOwnerMetadataCorrupted = false;
 
     // Invalidate authenticated in-memory state
     authService.clearSessionMemory();
