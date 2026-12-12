@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:provider/provider.dart';
+import 'core/config/api_config.dart';
 import 'core/sync/http_sync_transport.dart';
 import 'core/sync/sync_engine.dart';
 import 'core/sync/sync_queue.dart';
@@ -23,6 +24,18 @@ import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Resolve and validate API_BASE_URL fail-closed before network or storage setup.
+  final String apiBaseUrl;
+  try {
+    apiBaseUrl = ApiConfig.resolve();
+  } catch (e) {
+    runApp(AuthConfigErrorApp(
+      title: 'API Configuration Invalid',
+      errorMessage: e.toString(),
+    ));
+    return;
+  }
 
   // Initialize Firebase Core + Auth before user authentication flows.
   // In production release builds, missing Firebase configuration fails closed.
@@ -123,11 +136,12 @@ Future<void> main() async {
   );
   final sessionStore = SecureSessionStore(keyStore: encryptionService.keyStore);
   final authService = AuthSessionService(
+    apiBaseUrl: apiBaseUrl,
     firebaseGateway: firebaseGateway,
     sessionStore: sessionStore,
   );
   final syncTransport = HttpSyncTransport(
-    baseUrl: 'http://localhost:8080',
+    baseUrl: apiBaseUrl,
     getAuthToken: () => authService.accessToken ?? '',
   );
 
@@ -420,9 +434,14 @@ class StorageErrorApp extends StatelessWidget {
 /// configuration (`google-services.json` / `GoogleService-Info.plist` or
 /// `--dart-define=FIREBASE_*`) is missing or invalid.
 class AuthConfigErrorApp extends StatelessWidget {
+  final String title;
   final String errorMessage;
 
-  const AuthConfigErrorApp({super.key, required this.errorMessage});
+  const AuthConfigErrorApp({
+    super.key,
+    this.title = 'Authentication Configuration Missing',
+    required this.errorMessage,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -455,9 +474,9 @@ class AuthConfigErrorApp extends StatelessWidget {
                     ),
                   ),
                   const SizedBox(height: 24),
-                  const Text(
-                    'Authentication Configuration Missing',
-                    style: TextStyle(
+                  Text(
+                    title,
+                    style: const TextStyle(
                       color: Colors.white,
                       fontSize: 20,
                       fontWeight: FontWeight.bold,

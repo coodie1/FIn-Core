@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:uuid/uuid.dart';
+import '../../core/config/api_config.dart';
 import '../../core/security/encryption_service.dart';
 import '../../core/security/session_security_manager.dart';
 import 'firebase_auth_gateway.dart';
@@ -159,10 +160,11 @@ class AuthSessionService extends ChangeNotifier {
   SessionSecurityManager? _securityManager;
 
   AuthSessionService({
-    this.apiBaseUrl = 'http://localhost:8080',
+    String? apiBaseUrl,
     FirebaseAuthGateway? firebaseGateway,
     SecureSessionStore? sessionStore,
-  })  : _firebaseGateway = firebaseGateway ?? LiveFirebaseAuthGateway(),
+  })  : apiBaseUrl = ApiConfig.resolve(overrideUrl: apiBaseUrl),
+        _firebaseGateway = firebaseGateway ?? LiveFirebaseAuthGateway(),
         _sessionStore = sessionStore;
 
   UserProfile? get currentUser => _currentUser;

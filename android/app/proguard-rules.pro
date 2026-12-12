@@ -23,6 +23,28 @@
 -keep class androidx.security.crypto.** { *; }
 -dontwarn androidx.security.crypto.**
 
+# flutter_secure_storage & Google Tink cryptographic primitives
+-keep class com.it_nomads.fluttersecurestorage.** { *; }
+-keep class com.google.crypto.tink.** { *; }
+-keep class com.google.crypto.tink.shaded.protobuf.** { *; }
+-keepclassmembers class * extends com.google.crypto.tink.shaded.protobuf.GeneratedMessageLite { *; }
+-dontwarn com.google.crypto.tink.**
+-dontwarn javax.crypto.**
+
+# Firebase Core, Firebase Auth & Google Play Services
+-keep class com.google.firebase.** { *; }
+-keep class com.google.firebase.auth.** { *; }
+-keep class com.google.android.gms.** { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod
+-keep @androidx.annotation.Keep class * { *; }
+-keepclassmembers class * {
+    @androidx.annotation.Keep <fields>;
+    @androidx.annotation.Keep <methods>;
+}
+
+# Flutter platform channels
+-keep class io.flutter.plugin.common.** { *; }
+
 # Suppress harmless missing-class warnings from transitive plugins
 -dontwarn io.flutter.embedding.**
 -dontwarn com.google.android.gms.**
