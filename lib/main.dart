@@ -1,14 +1,13 @@
-import 'dart:convert';
 import 'dart:developer' as developer;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:provider/provider.dart';
 import 'core/config/api_config.dart';
+import 'core/sync/entity_sync_wire_adapters.dart';
 import 'core/sync/http_sync_transport.dart';
 import 'core/sync/sync_engine.dart';
 import 'core/sync/sync_queue.dart';
-import 'core/sync/transaction_sync_wire_adapter.dart';
 import 'data/repositories/hive_repositories.dart';
 import 'data/repositories/hybrid_repositories.dart';
 import 'data/seed_data.dart';
@@ -80,6 +79,7 @@ Future<void> main() async {
   final Box<String> budgetsBox;
   final Box<String> syncQueueBox;
   final Box<String> syncQueueQuarantineBox;
+  final Box<String> syncCursorsBox;
 
   try {
     peopleBox =
@@ -102,6 +102,9 @@ Future<void> main() async {
         await Hive.openBox<String>('sync_queue_v1', encryptionCipher: cipher);
     syncQueueQuarantineBox = await Hive.openBox<String>(
         HiveSyncQueue.defaultQuarantineBoxName,
+        encryptionCipher: cipher);
+    syncCursorsBox = await Hive.openBox<String>(
+        HiveSyncCursorStore.defaultBoxName,
         encryptionCipher: cipher);
   } catch (e) {
     runApp(StorageErrorApp(
@@ -134,6 +137,7 @@ Future<void> main() async {
     syncQueueBox,
     quarantineBox: syncQueueQuarantineBox,
   );
+  final syncCursorStore = HiveSyncCursorStore(syncCursorsBox);
   final sessionStore = SecureSessionStore(keyStore: encryptionService.keyStore);
   final authService = AuthSessionService(
     apiBaseUrl: apiBaseUrl,
@@ -145,83 +149,38 @@ Future<void> main() async {
     getAuthToken: () => authService.accessToken ?? '',
   );
 
+  final pulledBoxesByType = <String, Box<String>>{
+    'person': peopleBox,
+    'transaction': transactionsBox,
+    'shared_expense': expensesBox,
+    'workspace': workspacesBox,
+    'settlement': settlementBox,
+    'reminder': remindersBox,
+    'recurring_bill': recurringBillsBox,
+    'category_budget': budgetsBox,
+  };
+
   final syncEngine = SyncEngine(
     queue: syncQueue,
+    cursorStore: syncCursorStore,
     transport: syncTransport,
     isAuthenticated: () => authService.isAuthenticated,
     getActiveUserId: () => authService.currentUser?.id,
     getActiveSessionId: () => authService.sessionId,
     onApplyPulledEntities: (entityType, entities) async {
-      if (entityType.contains('recurring_bill')) {
-        await HiveRecurringBillRepository.applyPulledEntities(
-          recurringBillsBox,
-          entities,
-          onCorruptRecord: (id, error, stack) {
-            developer.log(
-              'Failed to apply pulled recurring bill "$id": $error',
-              name: 'UdharBook.Sync',
-              error: error,
-              stackTrace: stack,
-            );
-          },
-        );
-        return;
-      }
-
-      for (final item in entities) {
-        final id = item['id']?.toString();
-        if (id == null) continue;
-        final isDeleted = item['is_deleted'] == true;
-        final jsonStr = jsonEncode(item);
-
-        if (entityType.contains('transaction')) {
-          if (isDeleted) {
-            await transactionsBox.delete(id);
-          } else {
-            final localJson =
-                TransactionSyncWireAdapter.tryWireToLocalJson(item);
-            if (localJson != null) {
-              await transactionsBox.put(id, jsonEncode(localJson));
-            }
-          }
-        } else if (entityType.contains('person')) {
-          if (isDeleted) {
-            await peopleBox.delete(id);
-          } else {
-            await peopleBox.put(id, jsonStr);
-          }
-        } else if (entityType.contains('shared_expense')) {
-          if (isDeleted) {
-            await expensesBox.delete(id);
-          } else {
-            await expensesBox.put(id, jsonStr);
-          }
-        } else if (entityType.contains('workspace')) {
-          if (isDeleted) {
-            await workspacesBox.delete(id);
-          } else {
-            await workspacesBox.put(id, jsonStr);
-          }
-        } else if (entityType.contains('settlement')) {
-          if (isDeleted) {
-            await settlementBox.delete(id);
-          } else {
-            await settlementBox.put(id, jsonStr);
-          }
-        } else if (entityType.contains('reminder')) {
-          if (isDeleted) {
-            await remindersBox.delete(id);
-          } else {
-            await remindersBox.put(id, jsonStr);
-          }
-        } else if (entityType.contains('budget')) {
-          if (isDeleted) {
-            await budgetsBox.delete(id);
-          } else {
-            await budgetsBox.put(id, jsonStr);
-          }
-        }
-      }
+      await EntitySyncWireDispatcher.applyPulledEntities(
+        entityType: entityType,
+        entities: entities,
+        boxesByCanonicalType: pulledBoxesByType,
+        onError: (id, error, stack) {
+          developer.log(
+            'Failed to apply pulled "$entityType" ($id): $error',
+            name: 'UdharBook.Sync',
+            error: error,
+            stackTrace: stack,
+          );
+        },
+      );
     },
     onEntitiesAccepted: (entityType, accepted) async {
       if (entityType == 'recurring_bill' || entityType == 'recurring_bills') {

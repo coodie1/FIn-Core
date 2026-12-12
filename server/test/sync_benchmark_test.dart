@@ -93,6 +93,8 @@ void main() {
           action: 'upsert',
           clientVersion: 1,
           data: {
+            'id': '',
+            'type': 'expense',
             'description': 'Benchmarked expense #$i',
             'amount_paisa': 10000 + i,
             'name': 'Contact #$i',

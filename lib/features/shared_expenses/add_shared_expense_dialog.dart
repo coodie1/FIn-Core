@@ -279,39 +279,47 @@ class _AddSharedExpenseDialogWidgetState
 
     final expRepo = context.read<ISharedExpenseRepository>();
     final txRepo = context.read<ITransactionRepository>();
+    final messenger = ScaffoldMessenger.of(context);
 
-    await expRepo.save(sharedExpense);
+    try {
+      await expRepo.save(sharedExpense);
 
-    // Save corresponding LedgerTransaction for bookkeeping
-    await txRepo.save(
-      LedgerTransaction(
-        workspaceId: _selectedWorkspaceId,
-        type: TransactionType.sharedExpense,
-        description: desc,
-        amount: total,
-        category: _selectedCategory,
-        date: _selectedDate,
-        parties: [
-          for (final p in participants) ...[
-            if (p.actualContribution.paisa > 0)
-              TransactionParty(
-                personId: p.personId,
-                role: PartyRole.payer,
-                amount: p.actualContribution,
-              ),
-            if (p.assignedShare.paisa > 0)
-              TransactionParty(
-                personId: p.personId,
-                role: PartyRole.participant,
-                amount: p.assignedShare,
-              ),
-          ]
-        ],
-      ),
-    );
+      // Save corresponding LedgerTransaction for bookkeeping
+      await txRepo.save(
+        LedgerTransaction(
+          workspaceId: _selectedWorkspaceId,
+          type: TransactionType.sharedExpense,
+          description: desc,
+          amount: total,
+          category: _selectedCategory,
+          date: _selectedDate,
+          parties: [
+            for (final p in participants) ...[
+              if (p.actualContribution.paisa > 0)
+                TransactionParty(
+                  personId: p.personId,
+                  role: PartyRole.payer,
+                  amount: p.actualContribution,
+                ),
+              if (p.assignedShare.paisa > 0)
+                TransactionParty(
+                  personId: p.personId,
+                  role: PartyRole.participant,
+                  amount: p.assignedShare,
+                ),
+            ]
+          ],
+        ),
+      );
 
-    widget.onExpenseAdded();
-    if (mounted) Navigator.of(context).pop();
+      widget.onExpenseAdded();
+      if (mounted) Navigator.of(context).pop();
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not save shared expense: $e')),
+      );
+    }
   }
 
   @override

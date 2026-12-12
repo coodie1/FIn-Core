@@ -31,13 +31,11 @@ class HybridPersonRepository implements IPersonRepository {
 
   @override
   Future<void> save(Person person) async {
+    await localRepo.save(person);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.save(person);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -57,13 +55,11 @@ class HybridPersonRepository implements IPersonRepository {
 
   @override
   Future<void> delete(String id) async {
+    await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.delete(id);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -110,13 +106,11 @@ class HybridTransactionRepository implements ITransactionRepository {
 
   @override
   Future<void> save(LedgerTransaction transaction) async {
+    await localRepo.save(transaction);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.save(transaction);
     final wsId = transaction.workspaceId ?? 'default-workspace';
 
     final op = PendingSyncOperation(
@@ -137,16 +131,13 @@ class HybridTransactionRepository implements ITransactionRepository {
 
   @override
   Future<void> delete(String id) async {
+    final existing = await localRepo.getById(id);
+    await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    final existing = await localRepo.getById(id);
     final wsId = existing?.workspaceId ?? 'default-workspace';
-
-    await localRepo.delete(id);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -190,13 +181,11 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
 
   @override
   Future<void> save(SharedExpense expense) async {
+    await localRepo.save(expense);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.save(expense);
     final wsId = expense.workspaceId ?? 'default-workspace';
 
     final op = PendingSyncOperation(
@@ -217,13 +206,11 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
 
   @override
   Future<void> delete(String id) async {
+    await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.delete(id);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -269,13 +256,11 @@ class HybridWorkspaceRepository implements IWorkspaceRepository {
 
   @override
   Future<void> save(Workspace workspace) async {
+    await localRepo.save(workspace);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.save(workspace);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -295,13 +280,11 @@ class HybridWorkspaceRepository implements IWorkspaceRepository {
 
   @override
   Future<void> delete(String id) async {
+    await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.delete(id);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -346,13 +329,11 @@ class HybridSettlementRepository implements ISettlementRepository {
 
   @override
   Future<void> save(Settlement settlement) async {
+    await localRepo.save(settlement);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.save(settlement);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -372,13 +353,11 @@ class HybridSettlementRepository implements ISettlementRepository {
 
   @override
   Future<void> delete(String id) async {
+    await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.delete(id);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -427,13 +406,11 @@ class HybridReminderRepository implements IReminderRepository {
 
   @override
   Future<void> save(ScheduledReminder reminder) async {
+    await localRepo.save(reminder);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.save(reminder);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -453,13 +430,11 @@ class HybridReminderRepository implements IReminderRepository {
 
   @override
   Future<void> delete(String id) async {
+    await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.delete(id);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -515,9 +490,8 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
   Future<void> save(RecurringBill bill) => _serializeLocalWrite(() async {
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      await localRepo.save(bill);
+      return;
     }
     final existing = await localRepo.getById(bill.id);
     final wsId = bill.workspaceId ?? existing?.workspaceId ?? 'default-workspace';
@@ -575,9 +549,8 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
   Future<void> delete(String id) => _serializeLocalWrite(() async {
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      await localRepo.delete(id);
+      return;
     }
     final existing = await localRepo.getById(id);
     final wsId = existing?.workspaceId ?? 'default-workspace';
@@ -731,13 +704,11 @@ class HybridBudgetRepository implements IBudgetRepository {
 
   @override
   Future<void> save(CategoryBudget budget) async {
+    await localRepo.save(budget);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    await localRepo.save(budget);
     final wsId = budget.workspaceId ?? 'default-workspace';
 
     final op = PendingSyncOperation(
@@ -758,16 +729,13 @@ class HybridBudgetRepository implements IBudgetRepository {
 
   @override
   Future<void> delete(String id) async {
+    final existing = await localRepo.getById(id);
+    await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
-      throw StateError(
-        'Cannot perform mutation: active session has no authenticated user ID.',
-      );
+      return;
     }
-    final existing = await localRepo.getById(id);
     final wsId = existing?.workspaceId ?? 'default-workspace';
-
-    await localRepo.delete(id);
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),

@@ -220,8 +220,10 @@ void main() {
             clientTimestamp: DateTime.now(),
             data: {
               'id': changeId2,
+              'type': 'expense',
               'amount_paisa': 500000,
               'description': 'Confidential Financial Transaction',
+              'date': DateTime.now().toUtc().toIso8601String(),
             },
           ),
         ],

@@ -1498,10 +1498,23 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                             return mem;
                           }).toList();
                           final newBill = bill.copyWith(members: updated);
-                          await context
-                              .read<IRecurringBillRepository>()
-                              .save(newBill);
-                          widget.onDataChanged();
+                          final messenger = ScaffoldMessenger.of(context);
+                          try {
+                            await context
+                                .read<IRecurringBillRepository>()
+                                .save(newBill);
+                            widget.onDataChanged();
+                          } catch (e) {
+                            if (context.mounted) {
+                              messenger.showSnackBar(
+                                SnackBar(
+                                  content: Text(
+                                    'Could not update recurring bill payment: $e',
+                                  ),
+                                ),
+                              );
+                            }
+                          }
                         },
                       ),
                       CircleAvatar(

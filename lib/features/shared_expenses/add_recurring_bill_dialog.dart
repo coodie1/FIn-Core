@@ -150,10 +150,17 @@ class _AddRecurringBillDialogWidgetState
     );
 
     final billRepo = context.read<IRecurringBillRepository>();
-    await billRepo.save(bill);
-
-    widget.onBillAdded();
-    if (mounted) Navigator.pop(context);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await billRepo.save(bill);
+      widget.onBillAdded();
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not save recurring bill: $e')),
+      );
+    }
   }
 
   @override

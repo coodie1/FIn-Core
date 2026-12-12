@@ -490,3 +490,92 @@ class InMemorySyncQueue implements ISyncQueue {
       _quarantined.values.toList();
   Future<void> clearQuarantine() async => _quarantined.clear();
 }
+
+/// Persists per-workspace incremental pull cursors so syncing Workspace A
+/// never advances or skips changes in Workspace B.
+abstract class ISyncCursorStore {
+  Future<int> readCursor(String workspaceId);
+  Future<void> writeCursor(String workspaceId, int version);
+  Future<Map<String, int>> readAllCursors();
+  Future<void> clearCursors();
+}
+
+/// Encrypted Hive-backed per-workspace sync cursor store.
+class HiveSyncCursorStore implements ISyncCursorStore {
+  static const String defaultBoxName = 'sync_cursors_v1';
+  static const String _keyPrefix = 'cursor::';
+
+  final Box<String> box;
+
+  HiveSyncCursorStore(this.box);
+
+  String _storageKey(String workspaceId) => '$_keyPrefix${workspaceId.trim()}';
+
+  @override
+  Future<int> readCursor(String workspaceId) async {
+    final trimmed = workspaceId.trim();
+    if (trimmed.isEmpty || !box.isOpen) return 0;
+    final raw = box.get(_storageKey(trimmed));
+    if (raw == null) return 0;
+    final parsed = int.tryParse(raw.trim());
+    return (parsed != null && parsed > 0) ? parsed : 0;
+  }
+
+  @override
+  Future<void> writeCursor(String workspaceId, int version) async {
+    final trimmed = workspaceId.trim();
+    if (trimmed.isEmpty || !box.isOpen) return;
+    final safeVersion = version < 0 ? 0 : version;
+    await box.put(_storageKey(trimmed), safeVersion.toString());
+    await box.flush();
+  }
+
+  @override
+  Future<Map<String, int>> readAllCursors() async {
+    if (!box.isOpen) return const {};
+    final result = <String, int>{};
+    for (final key in box.keys) {
+      final k = key.toString();
+      if (!k.startsWith(_keyPrefix)) continue;
+      final wsId = k.substring(_keyPrefix.length);
+      final raw = box.get(key);
+      final parsed = raw != null ? int.tryParse(raw.trim()) : null;
+      if (wsId.isNotEmpty && parsed != null && parsed >= 0) {
+        result[wsId] = parsed;
+      }
+    }
+    return Map.unmodifiable(result);
+  }
+
+  @override
+  Future<void> clearCursors() async {
+    if (!box.isOpen) return;
+    await box.clear();
+    await box.flush();
+  }
+}
+
+/// In-memory fallback cursor store for isolated unit tests.
+class InMemorySyncCursorStore implements ISyncCursorStore {
+  final Map<String, int> _cursors = {};
+
+  @override
+  Future<int> readCursor(String workspaceId) async {
+    final trimmed = workspaceId.trim();
+    if (trimmed.isEmpty) return 0;
+    return _cursors[trimmed] ?? 0;
+  }
+
+  @override
+  Future<void> writeCursor(String workspaceId, int version) async {
+    final trimmed = workspaceId.trim();
+    if (trimmed.isEmpty) return;
+    _cursors[trimmed] = version < 0 ? 0 : version;
+  }
+
+  @override
+  Future<Map<String, int>> readAllCursors() async => Map.unmodifiable(_cursors);
+
+  @override
+  Future<void> clearCursors() async => _cursors.clear();
+}

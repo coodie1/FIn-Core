@@ -1694,17 +1694,27 @@ class _UdharAppState extends State<UdharApp> {
                               final personRepo =
                                   context.read<IPersonRepository>();
                               final messenger = ScaffoldMessenger.of(context);
-                              final newPerson =
-                                  Person(name: effectivePersonName.trim());
-                              await personRepo.save(newPerson);
-                              if (mounted) {
-                                setState(() =>
-                                    _selectedPersonName = newPerson.name);
-                                messenger.showSnackBar(
-                                  SnackBar(
-                                      content: Text(
-                                          'Added "${newPerson.name}" to contacts.')),
-                                );
+                              try {
+                                final newPerson =
+                                    Person(name: effectivePersonName.trim());
+                                await personRepo.save(newPerson);
+                                if (mounted) {
+                                  setState(() =>
+                                      _selectedPersonName = newPerson.name);
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                        content: Text(
+                                            'Added "${newPerson.name}" to contacts.')),
+                                  );
+                                }
+                              } catch (e) {
+                                if (mounted) {
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                        content: Text(
+                                            'Could not add contact: $e')),
+                                  );
+                                }
                               }
                             },
                           ),
@@ -1716,13 +1726,24 @@ class _UdharAppState extends State<UdharApp> {
                             const Text('New', style: TextStyle(fontSize: 11)),
                         onPressed: () async {
                           final personRepo = context.read<IPersonRepository>();
+                          final messenger = ScaffoldMessenger.of(context);
                           final name =
                               await _promptString(context, 'Add contact name');
                           if (name != null && name.isNotEmpty) {
-                            final newPerson = Person(name: name);
-                            await personRepo.save(newPerson);
-                            if (mounted) {
-                              setState(() => _selectedPersonName = name);
+                            try {
+                              final newPerson = Person(name: name);
+                              await personRepo.save(newPerson);
+                              if (mounted) {
+                                setState(() => _selectedPersonName = name);
+                              }
+                            } catch (e) {
+                              if (mounted) {
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                      content:
+                                          Text('Could not add contact: $e')),
+                                );
+                              }
                             }
                           }
                         },
@@ -2603,6 +2624,12 @@ class _UdharAppState extends State<UdharApp> {
           ),
         );
       }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Could not save shared split: $e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -2670,6 +2697,12 @@ class _UdharAppState extends State<UdharApp> {
           const SnackBar(
               content:
                   Text('Transaction confirmed and saved to local ledger.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Could not save transaction: $e')),
         );
       }
     } finally {
@@ -4027,14 +4060,24 @@ class _UdharAppState extends State<UdharApp> {
                         : const [],
                   );
 
-                  await txRepo.save(updated);
-                  if (dialogCtx.mounted) Navigator.pop(dialogCtx);
-                  if (context.mounted) {
-                    setState(() {});
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content: Text('Transaction updated successfully.')),
-                    );
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    await txRepo.save(updated);
+                    if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                    if (context.mounted) {
+                      setState(() {});
+                      messenger.showSnackBar(
+                        const SnackBar(
+                            content: Text('Transaction updated successfully.')),
+                      );
+                    }
+                  } catch (e) {
+                    if (context.mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(
+                            content: Text('Could not update transaction: $e')),
+                      );
+                    }
                   }
                 },
                 child: const Text('Save Changes'),
@@ -4075,14 +4118,22 @@ class _UdharAppState extends State<UdharApp> {
 
     final txRepo = context.read<ITransactionRepository>();
     final messenger = ScaffoldMessenger.of(context);
-    await txRepo.delete(t.id);
-    if (mounted) {
-      setState(() {});
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('Deleted transaction: ${t.description}'),
-        ),
-      );
+    try {
+      await txRepo.delete(t.id);
+      if (mounted) {
+        setState(() {});
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Deleted transaction: ${t.description}'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Could not delete transaction: $e')),
+        );
+      }
     }
   }
 
@@ -4350,15 +4401,25 @@ class _UdharAppState extends State<UdharApp> {
                         : const [],
                   );
 
-                  await txRepo.save(newTx);
-                  if (dialogCtx.mounted) Navigator.pop(dialogCtx);
-                  if (context.mounted) {
-                    setState(() {});
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                          content: Text(
-                              'Added transaction: $desc (${newAmount.formatted})')),
-                    );
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    await txRepo.save(newTx);
+                    if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                    if (context.mounted) {
+                      setState(() {});
+                      messenger.showSnackBar(
+                        SnackBar(
+                            content: Text(
+                                'Added transaction: $desc (${newAmount.formatted})')),
+                      );
+                    }
+                  } catch (e) {
+                    if (context.mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(
+                            content: Text('Could not add transaction: $e')),
+                      );
+                    }
                   }
                 },
                 child: const Text('Add Transaction'),
@@ -4549,8 +4610,17 @@ class _UdharAppState extends State<UdharApp> {
   Future<void> _showAddPersonDialog(BuildContext context) async {
     final name = await _promptString(context, 'Add contact name');
     if (name != null && name.trim().isNotEmpty && context.mounted) {
-      await context.read<IPersonRepository>().save(Person(name: name.trim()));
-      setState(() {});
+      final messenger = ScaffoldMessenger.of(context);
+      try {
+        await context.read<IPersonRepository>().save(Person(name: name.trim()));
+        if (mounted) setState(() {});
+      } catch (e) {
+        if (context.mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Could not save contact: $e')),
+          );
+        }
+      }
     }
   }
 
@@ -4613,8 +4683,17 @@ class _UdharAppState extends State<UdharApp> {
             ),
           ],
         );
-        await context.read<ITransactionRepository>().save(tx);
-        setState(() {});
+        final messenger = ScaffoldMessenger.of(context);
+        try {
+          await context.read<ITransactionRepository>().save(tx);
+          if (mounted) setState(() {});
+        } catch (e) {
+          if (context.mounted) {
+            messenger.showSnackBar(
+              SnackBar(content: Text('Could not save ledger entry: $e')),
+            );
+          }
+        }
       }
     }
   }
@@ -4623,13 +4702,22 @@ class _UdharAppState extends State<UdharApp> {
     final name = await _promptString(
         context, 'Workspace name (e.g. Flat, Office, Freelance)');
     if (name != null && name.trim().isNotEmpty && context.mounted) {
+      final messenger = ScaffoldMessenger.of(context);
       final ws = Workspace(
         name: name.trim(),
         type: WorkspaceType.household,
         color: '#18765E',
       );
-      await context.read<IWorkspaceRepository>().save(ws);
-      setState(() => _activeWorkspaceName = name.trim());
+      try {
+        await context.read<IWorkspaceRepository>().save(ws);
+        if (mounted) setState(() => _activeWorkspaceName = name.trim());
+      } catch (e) {
+        if (context.mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Could not create workspace: $e')),
+          );
+        }
+      }
     }
   }
 
@@ -4675,6 +4763,12 @@ class _UdharAppState extends State<UdharApp> {
         if (mounted) {
           messenger.showSnackBar(
             const SnackBar(content: Text('Sample data successfully restored.')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Could not reset sample data: $e')),
           );
         }
       } finally {
@@ -5138,19 +5232,27 @@ class _UdharAppState extends State<UdharApp> {
 
     // Update status to dispatched
     final updated = reminder.copyWith(status: ReminderStatus.dispatched);
-    await remRepo.save(updated);
+    try {
+      await remRepo.save(updated);
 
-    if (context.mounted) {
-      setState(() {});
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            sent
-                ? 'Automated bot notice dispatched for ${reminder.recipientName} (${reminder.referenceId})!'
-                : 'Bot notice copied for ${reminder.recipientName} (${reminder.referenceId}).',
+      if (context.mounted) {
+        setState(() {});
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              sent
+                  ? 'Automated bot notice dispatched for ${reminder.recipientName} (${reminder.referenceId})!'
+                  : 'Bot notice copied for ${reminder.recipientName} (${reminder.referenceId}).',
+            ),
           ),
-        ),
-      );
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Could not update reminder: $e')),
+        );
+      }
     }
   }
 
@@ -5388,17 +5490,28 @@ class _UdharAppState extends State<UdharApp> {
                     intervalLabel: selectedInterval,
                     referenceId: refId,
                   );
-                  await remRepo.save(reminder);
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (context.mounted) {
-                    setState(() {});
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Automated Bot Reminder scheduled for $recipientName ($selectedInterval).',
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    await remRepo.save(reminder);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (context.mounted) {
+                      setState(() {});
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Automated Bot Reminder scheduled for $recipientName ($selectedInterval).',
+                          ),
                         ),
-                      ),
-                    );
+                      );
+                    }
+                  } catch (e) {
+                    if (context.mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text('Could not schedule reminder: $e'),
+                        ),
+                      );
+                    }
                   }
                 },
               ),

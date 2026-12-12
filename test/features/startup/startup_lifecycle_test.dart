@@ -361,8 +361,8 @@ void main() {
       expect(authService.isAuthenticated, isFalse);
       expect(authService.currentUser, isNull);
 
-      // A: Direct invocation with hybrid repositories MUST throw StateError
-      // demonstrating the exact root cause of the regression
+      // A: Direct invocation with hybrid repositories persists locally in
+      // offline-first mode without enqueuing ownerless sync operations.
       await expectLater(
         SeedData.load(
           people: people,
@@ -373,11 +373,19 @@ void main() {
           recurringBills: hybridBills,
           budgets: hybridBudgets,
         ),
-        throwsA(isA<StateError>().having(
-          (e) => e.message,
-          'message',
-          contains('no authenticated user ID'),
-        )),
+        completes,
+      );
+      expect(await syncQueue.count(), equals(0));
+      expect(workspacesBox.isNotEmpty, isTrue);
+
+      await SeedData.reset(
+        people: hivePeople,
+        transactions: hiveTransactions,
+        workspaces: hiveWorkspaces,
+        expenses: hiveExpenses,
+        reminders: hiveReminders,
+        recurringBills: hiveBills,
+        budgets: hiveBudgets,
       );
 
       // B: Invocation with local Hive repositories succeeds without error
@@ -485,59 +493,34 @@ void main() {
         alertThreshold: 0.8,
       );
 
-      // All hybrid repository mutations FAIL CLOSED when unauthenticated
-      await expectLater(
-        () => people.save(person),
-        throwsA(isA<StateError>()),
-      );
-      await expectLater(
-        () => transactions.save(transaction),
-        throwsA(isA<StateError>()),
-      );
-      await expectLater(
-        () => workspaces.save(workspace),
-        throwsA(isA<StateError>()),
-      );
-      await expectLater(
-        () => expenses.save(expense),
-        throwsA(isA<StateError>()),
-      );
-      await expectLater(
-        () => settlements.save(settlement),
-        throwsA(isA<StateError>()),
-      );
-      await expectLater(
-        () => hybridReminders.save(reminder),
-        throwsA(isA<StateError>()),
-      );
-      await expectLater(
-        () => hybridBills.save(bill),
-        throwsA(isA<StateError>()),
-      );
-      await expectLater(
-        () => hybridBudgets.save(budget),
-        throwsA(isA<StateError>()),
-      );
+      // All hybrid repository mutations persist locally and skip enqueueing
+      // cloud sync operations when unauthenticated (offline-first local mode).
+      await people.save(person);
+      await transactions.save(transaction);
+      await workspaces.save(workspace);
+      await expenses.save(expense);
+      await settlements.save(settlement);
+      await hybridReminders.save(reminder);
+      await hybridBills.save(bill);
+      await hybridBudgets.save(budget);
 
-      // Verify delete is also protected
-      await expectLater(
-        () => people.delete('some-id'),
-        throwsA(isA<StateError>()),
-      );
-      await expectLater(
-        () => transactions.delete('some-id'),
-        throwsA(isA<StateError>()),
-      );
-      await expectLater(
-        () => workspaces.delete('some-id'),
-        throwsA(isA<StateError>()),
-      );
-      await expectLater(
-        () => expenses.delete('some-id'),
-        throwsA(isA<StateError>()),
-      );
+      expect(await people.getById('unauth-person-1'), isNotNull);
+      expect(await transactions.getById('unauth-tx-1'), isNotNull);
+      expect(await workspaces.getById('unauth-ws-1'), isNotNull);
+      expect(await hybridBills.getById('unauth-bill-1'), isNotNull);
+      expect(await hybridBudgets.getById('unauth-budget-1'), isNotNull);
+      expect(await syncQueue.count(), equals(0));
 
-      // Invariant: zero mutations were written or queued
+      // Verify delete also persists locally without queueing ownerless ops
+      await people.delete('unauth-person-1');
+      await transactions.delete('unauth-tx-1');
+      await workspaces.delete('unauth-ws-1');
+      await expenses.delete('unauth-exp-1');
+
+      expect(await people.getById('unauth-person-1'), isNull);
+      expect(await transactions.getById('unauth-tx-1'), isNull);
+      expect(await workspaces.getById('unauth-ws-1'), isNull);
+      // Invariant: zero cloud sync operations were queued while unauthenticated
       expect(await syncQueue.count(), equals(0));
 
       // Now authenticate: mutations must succeed and enqueue to syncQueue

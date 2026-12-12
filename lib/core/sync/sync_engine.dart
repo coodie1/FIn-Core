@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'entity_sync_wire_adapters.dart';
 import 'recurring_bill_sync_wire_adapter.dart';
 import 'sync_models.dart';
 import 'sync_queue.dart';
@@ -97,6 +98,7 @@ class SyncEngine {
   static const int defaultMaxRecurringBillRetries = 3;
 
   final ISyncQueue queue;
+  final ISyncCursorStore cursorStore;
   final ISyncTransport transport;
   final EntityMerger onApplyPulledEntities;
   final Future<void> Function(
@@ -120,6 +122,7 @@ class SyncEngine {
 
   SyncEngine({
     required this.queue,
+    ISyncCursorStore? cursorStore,
     required this.transport,
     required this.onApplyPulledEntities,
     this.onEntitiesAccepted,
@@ -127,18 +130,32 @@ class SyncEngine {
     this.getActiveUserId,
     this.getActiveSessionId,
     this.maxRecurringBillRetries = defaultMaxRecurringBillRetries,
-  }) : assert(maxRecurringBillRetries >= 1);
+  })  : cursorStore = cursorStore ?? InMemorySyncCursorStore(),
+        assert(maxRecurringBillRetries >= 1);
 
   SyncStatus get status => _status;
   Stream<SyncStatus> get statusStream => _statusController.stream;
   bool get isSyncing => _isSyncing;
   bool get isBlocked => _isBlocked;
 
+  Future<int> cursorForWorkspace(String workspaceId) =>
+      cursorStore.readCursor(workspaceId);
+
+  Future<void> clearCursors() async {
+    await cursorStore.clearCursors();
+    _updateStatus(
+      _status.copyWith(
+        lastSyncVersion: 0,
+        workspaceSyncVersions: const {},
+      ),
+    );
+  }
+
   static bool _isRecurringBillType(String entityType) =>
       entityType == 'recurring_bill' || entityType == 'recurring_bills';
 
   static String _canonicalEntityType(String entityType) =>
-      _isRecurringBillType(entityType) ? 'recurring_bill' : entityType;
+      EntitySyncWireDispatcher.canonicalEntityType(entityType) ?? entityType;
 
   /// Returns true while [storageKey] is server-accepted and queued for removal.
   bool isOperationPendingDequeue(String storageKey) =>
@@ -501,7 +518,7 @@ class SyncEngine {
 
       _updateStatus(_status.copyWith(state: SyncState.pulling));
 
-      final int pullStartVersion = _status.lastSyncVersion;
+      final int pullStartVersion = await cursorStore.readCursor(workspaceId);
       final primaryPull = await _executeGuardedPull(
         workspaceId: workspaceId,
         initialSinceVersion: pullStartVersion,
@@ -551,6 +568,8 @@ class SyncEngine {
       final retainedRejectedRecurringEntityIds = <String>{};
       final retainedRejectedRecurringErrors = <String>[];
       final lostRecurringErrors = <String>[];
+      final nonRecurringConflictWarnings = <String>[];
+      final rolledBackPendingRecurringOps = <String, PendingSyncOperation>{};
       final serverWinsRebasedClientVersion = <String, int>{};
       bool needsPostPushReconcile = false;
 
@@ -560,6 +579,7 @@ class SyncEngine {
         bool allowQuarantine = true,
       }) async {
         final key = op.effectiveStorageKey;
+        rolledBackPendingRecurringOps.remove(key);
         if (allowQuarantine &&
             op.retryCount + 1 >= maxRecurringBillRetries) {
           final raw = op.rawPayload ??
@@ -774,6 +794,44 @@ class SyncEngine {
               );
               continue;
             }
+          } else if (op.action != 'delete' &&
+              EntitySyncWireDispatcher.canonicalEntityType(op.entityType) !=
+                  null) {
+            final fallbackWs =
+                op.workspaceId.isNotEmpty ? op.workspaceId : workspaceId;
+            try {
+              data = EntitySyncWireDispatcher.normalizeOutbound(
+                entityType: op.entityType,
+                payload: op.snapshot,
+                fallbackWorkspaceId: fallbackWs,
+                fallbackEntityId: op.entityId,
+                fallbackTimestamp: op.createdAt,
+              );
+            } catch (e) {
+              final key = op.effectiveStorageKey;
+              final raw = op.rawPayload ??
+                  (queue is HiveSyncQueue
+                      ? (queue as HiveSyncQueue).box.get(key)
+                      : null) ??
+                  op.serialize();
+              final errMsg =
+                  '${op.entityType} ${op.entityId} normalization failed: $e';
+              try {
+                await queue.quarantineRecord(
+                  key,
+                  raw,
+                  errorCategory: QuarantineErrorCategory.invalidSchema,
+                  errorMessage: errMsg,
+                );
+                nonRecurringConflictWarnings.add(errMsg);
+                newlyResolvedOrRetainedThisRound++;
+              } catch (_) {
+                await queue.incrementRetry(key);
+                retainedRejectedRecurringErrors.add(errMsg);
+                newlyResolvedOrRetainedThisRound++;
+              }
+              continue;
+            }
           }
           preparedOps.add(op);
           changes.add({
@@ -860,6 +918,7 @@ class SyncEngine {
             final key = op.effectiveStorageKey;
             opsToRemove.add(key);
             acceptedOpKeys.add(key);
+            rolledBackPendingRecurringOps.remove(key);
             if (_isRecurringBillType(op.entityType)) {
               acceptedRecurringEntityOps.add(op);
               if (op.action == 'delete') {
@@ -947,6 +1006,8 @@ class SyncEngine {
 
           final opsWithConflict = <String>[];
           final candidateServerWinsStates = <String, Map<String, dynamic>>{};
+          final nonRecurringServerWinsByType =
+              <String, Map<String, Map<String, dynamic>>>{};
 
           for (int i = 0; i < preparedOps.length; i++) {
             final op = preparedOps[i];
@@ -963,14 +1024,58 @@ class SyncEngine {
                 conflict['resolution']?.toString() ?? 'rejected';
 
             if (!isRecurring) {
-              opsWithConflict.add(key);
               handledConflictOpKeys.add(key);
+              if (resolution == 'server_wins') {
+                opsWithConflict.add(key);
+                final serverState = conflict['server_state'];
+                if (serverState is Map &&
+                    (serverState['id'] != null ||
+                        serverState['is_deleted'] == true)) {
+                  final stateMap = Map<String, dynamic>.from(serverState);
+                  final canonical = _canonicalEntityType(cType);
+                  if (stateMap['version'] is int &&
+                      (stateMap['version'] as int) >= 1) {
+                    _knownEntityVersions['$canonical:${op.entityId}'] =
+                        stateMap['version'] as int;
+                  }
+                  nonRecurringServerWinsByType
+                      .putIfAbsent(canonical, () => {})[op.entityId] = stateMap;
+                } else {
+                  needsPostPushReconcile = true;
+                }
+              } else {
+                final conflictErr = _formatEntityConflictError(
+                  op.entityType,
+                  op.entityId,
+                  conflict,
+                );
+                final raw = op.rawPayload ??
+                    (queue is HiveSyncQueue
+                        ? (queue as HiveSyncQueue).box.get(key)
+                        : null) ??
+                    op.serialize();
+                try {
+                  await queue.quarantineRecord(
+                    key,
+                    raw,
+                    errorCategory: QuarantineErrorCategory.invalidSchema,
+                    errorMessage: conflictErr,
+                  );
+                  nonRecurringConflictWarnings.add(conflictErr);
+                  newlyResolvedOrRetainedThisRound++;
+                } catch (_) {
+                  await queue.incrementRetry(key);
+                  retainedRejectedRecurringErrors.add(conflictErr);
+                  newlyResolvedOrRetainedThisRound++;
+                }
+              }
               continue;
             }
 
             if (resolution == 'server_wins') {
               opsWithConflict.add(key);
               handledConflictOpKeys.add(key);
+              rolledBackPendingRecurringOps.remove(key);
               final prevRebased = serverWinsRebasedClientVersion[op.entityId];
               if (prevRebased == null || op.clientVersion < prevRebased) {
                 serverWinsRebasedClientVersion[op.entityId] = op.clientVersion;
@@ -999,18 +1104,20 @@ class SyncEngine {
             await queue.dequeue(opsWithConflict);
           }
 
-          if (candidateServerWinsStates.isNotEmpty && isSessionStillValid()) {
+          if ((candidateServerWinsStates.isNotEmpty ||
+                  nonRecurringServerWinsByType.isNotEmpty) &&
+              isSessionStillValid()) {
             final afterConflictQueue = await queue.peekBatch(
               limit: 10000,
               workspaceId: workspaceId,
             );
-            final stillPendingIds = <String>{
+            final stillPendingRecurringIds = <String>{
               for (final q in afterConflictQueue)
                 if (_isRecurringBillType(q.entityType)) q.entityId,
             };
             final serverWinsToApply = <Map<String, dynamic>>[];
             for (final entry in candidateServerWinsStates.entries) {
-              if (stillPendingIds.contains(entry.key)) {
+              if (stillPendingRecurringIds.contains(entry.key)) {
                 // Trailing operation(s) still queued locally; defer applying
                 // server_state until remaining operations settle.
                 continue;
@@ -1029,6 +1136,23 @@ class SyncEngine {
                 serverWinsToApply,
               );
             }
+
+            for (final typeEntry in nonRecurringServerWinsByType.entries) {
+              if (!isSessionStillValid()) break;
+              final stillPendingTypedIds = <String>{
+                for (final q in afterConflictQueue)
+                  if (_canonicalEntityType(q.entityType) == typeEntry.key)
+                    q.entityId,
+              };
+              final toApply = <Map<String, dynamic>>[
+                for (final entityEntry in typeEntry.value.entries)
+                  if (!stillPendingTypedIds.contains(entityEntry.key))
+                    entityEntry.value,
+              ];
+              if (toApply.isNotEmpty) {
+                await onApplyPulledEntities(typeEntry.key, toApply);
+              }
+            }
           }
         }
 
@@ -1039,9 +1163,11 @@ class SyncEngine {
           final key = op.effectiveStorageKey;
           if (acceptedOpKeys.contains(key) ||
               handledConflictOpKeys.contains(key)) {
+            rolledBackPendingRecurringOps.remove(key);
             continue;
           }
           if (rolledBackSet.contains(op.entityId)) {
+            rolledBackPendingRecurringOps[key] = op;
             if (opsToRemove.isEmpty &&
                 dequeuedConflictCount == 0 &&
                 newlyResolvedOrRetainedThisRound == 0) {
@@ -1070,6 +1196,18 @@ class SyncEngine {
             dequeuedConflictCount == 0 &&
             newlyResolvedOrRetainedThisRound == 0) {
           break;
+        }
+      }
+
+      if (rolledBackPendingRecurringOps.isNotEmpty) {
+        for (final op in rolledBackPendingRecurringOps.values.toList()) {
+          await handleFailedRecurringOp(
+            op,
+            'Recurring bill ${op.entityId} rolled back without conflict details.',
+          );
+          lostRecurringErrors.add(
+            'Recurring bill ${op.entityId} rolled back without conflict details.',
+          );
         }
       }
 
@@ -1220,12 +1358,19 @@ class SyncEngine {
         );
       }
 
+      final persistedCursor = effectiveLastSyncVersion > pullStartVersion
+          ? effectiveLastSyncVersion
+          : pullStartVersion;
+      await cursorStore.writeCursor(workspaceId, persistedCursor);
+      final updatedCursors = await cursorStore.readAllCursors();
+
       if (allErrors.isNotEmpty) {
         final combinedError = allErrors.join('; ');
         _updateStatus(_status.copyWith(
           state: SyncState.error,
           lastSyncTime: DateTime.now(),
-          lastSyncVersion: effectiveLastSyncVersion,
+          lastSyncVersion: persistedCursor,
+          workspaceSyncVersions: updatedCursors,
           pendingOperationsCount: remainingPending,
           lastError: combinedError,
         ));
@@ -1241,9 +1386,12 @@ class SyncEngine {
       _updateStatus(_status.copyWith(
         state: SyncState.idle,
         lastSyncTime: DateTime.now(),
-        lastSyncVersion: effectiveLastSyncVersion,
+        lastSyncVersion: persistedCursor,
+        workspaceSyncVersions: updatedCursors,
         pendingOperationsCount: remainingPending,
-        lastError: null,
+        lastError: nonRecurringConflictWarnings.isNotEmpty
+            ? nonRecurringConflictWarnings.join('; ')
+            : null,
       ));
 
       return SyncResult(
@@ -1269,6 +1417,13 @@ class SyncEngine {
   static String _formatConflictError(
     String entityId,
     Map<String, dynamic> conflict,
+  ) =>
+      _formatEntityConflictError('Recurring bill', entityId, conflict);
+
+  static String _formatEntityConflictError(
+    String entityLabel,
+    String entityId,
+    Map<String, dynamic> conflict,
   ) {
     final serverState = conflict['server_state'];
     if (serverState is Map) {
@@ -1278,20 +1433,20 @@ class SyncEngine {
             .map((e) => '${e['field']}: ${e['constraint']}')
             .join(', ');
         if (msgs.isNotEmpty) {
-          return 'Recurring bill $entityId rejected ($msgs)';
+          return '$entityLabel $entityId rejected ($msgs)';
         }
       }
       final err = serverState['error']?.toString();
       if (err != null && err.isNotEmpty) {
-        return 'Recurring bill $entityId rejected ($err)';
+        return '$entityLabel $entityId rejected ($err)';
       }
     }
     final topErr = conflict['error']?.toString();
     if (topErr != null && topErr.isNotEmpty) {
-      return 'Recurring bill $entityId rejected ($topErr)';
+      return '$entityLabel $entityId rejected ($topErr)';
     }
     final res = conflict['resolution']?.toString() ?? 'rejected';
-    return 'Recurring bill $entityId sync conflict ($res)';
+    return '$entityLabel $entityId sync conflict ($res)';
   }
 
   void dispose() {

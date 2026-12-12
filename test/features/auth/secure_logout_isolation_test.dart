@@ -1118,14 +1118,11 @@ void main() {
         date: DateTime.now(),
       );
 
-      // Repository mutation must throw StateError
-      expect(
-        () => txRepo.save(txn),
-        throwsA(isA<StateError>()),
-      );
+      // Repository mutation persists locally in offline-first mode without
+      // creating any ownerless sync queue entries.
+      await txRepo.save(txn);
 
-      // Local box and sync queue remain strictly untouched
-      expect(transactionsBox.containsKey('tx-unauth-attempt'), isFalse);
+      expect(transactionsBox.containsKey('tx-unauth-attempt'), isTrue);
       expect(await syncQueue.count(), equals(0));
     });
 

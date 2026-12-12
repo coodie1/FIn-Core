@@ -563,6 +563,9 @@ class SessionSecurityManager {
       await (syncQueue as HiveSyncQueue).clearQuarantine();
     }
 
+    // Clear persisted per-workspace sync cursors alongside queued ops
+    await syncEngine?.clearCursors();
+
     // Verify cleanup completion: confirm zero residual records
     await verifyStorageIsolated();
   }

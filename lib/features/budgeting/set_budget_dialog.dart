@@ -124,28 +124,46 @@ class _SetBudgetDialogWidgetState extends State<_SetBudgetDialogWidget> {
             alertThreshold: _alertThreshold,
           );
 
-    await repo.save(budget);
-    if (!mounted) return;
-    widget.onBudgetSaved();
-    Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text('Budget for "$cat" saved!')),
-    );
+    try {
+      await repo.save(budget);
+      if (!mounted) return;
+      widget.onBudgetSaved();
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Budget for "$cat" saved!')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not save budget: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   Future<void> _delete() async {
     if (widget.existingBudget == null) return;
     setState(() => _saving = true);
     final repo = context.read<IBudgetRepository>();
-    await repo.delete(widget.existingBudget!.id);
-    if (!mounted) return;
-    widget.onBudgetSaved();
-    Navigator.pop(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-          content: Text(
-              'Budget for "${widget.existingBudget!.category}" removed.')),
-    );
+    try {
+      await repo.delete(widget.existingBudget!.id);
+      if (!mounted) return;
+      widget.onBudgetSaved();
+      Navigator.pop(context);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text(
+                'Budget for "${widget.existingBudget!.category}" removed.')),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Could not delete budget: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   @override

@@ -113,80 +113,90 @@ class _NoteImportDialogWidgetState extends State<_NoteImportDialogWidget>
     final personRepo = context.read<IPersonRepository>();
     final txRepo = context.read<ITransactionRepository>();
     final wsRepo = context.read<IWorkspaceRepository>();
-    final workspaces = await wsRepo.getAll();
-    final activeWsId = workspaces
-        .where((w) => w.name == widget.activeWorkspaceName)
-        .firstOrNull
-        ?.id;
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    try {
+      final workspaces = await wsRepo.getAll();
+      final activeWsId = workspaces
+          .where((w) => w.name == widget.activeWorkspaceName)
+          .firstOrNull
+          ?.id;
 
-    // Cache updated contacts list
-    final allPeople = List<Person>.from(await personRepo.getAll());
-    int importedCount = 0;
+      // Cache updated contacts list
+      final allPeople = List<Person>.from(await personRepo.getAll());
+      int importedCount = 0;
 
-    for (final item in itemsToImport) {
-      Person? targetPerson;
+      for (final item in itemsToImport) {
+        Person? targetPerson;
 
-      if (item.personName != null && item.personName!.trim().isNotEmpty) {
-        final existing = allPeople.where((p) {
-          if (item.matchedPersonId != null && p.id == item.matchedPersonId) {
-            return true;
+        if (item.personName != null && item.personName!.trim().isNotEmpty) {
+          final existing = allPeople.where((p) {
+            if (item.matchedPersonId != null && p.id == item.matchedPersonId) {
+              return true;
+            }
+            return p.name.trim().toLowerCase() ==
+                item.personName!.trim().toLowerCase();
+          }).firstOrNull;
+
+          if (existing != null) {
+            targetPerson = existing;
+          } else {
+            // Auto-create newly extracted contact
+            targetPerson = Person(name: item.personName!.trim());
+            await personRepo.save(targetPerson);
+            allPeople.add(targetPerson);
           }
-          return p.name.trim().toLowerCase() ==
-              item.personName!.trim().toLowerCase();
-        }).firstOrNull;
-
-        if (existing != null) {
-          targetPerson = existing;
-        } else {
-          // Auto-create newly extracted contact
-          targetPerson = Person(name: item.personName!.trim());
-          await personRepo.save(targetPerson);
-          allPeople.add(targetPerson);
         }
+
+        final transaction = LedgerTransaction(
+          workspaceId: activeWsId,
+          type: item.toTransactionType(),
+          description: item.description.isNotEmpty
+              ? item.description
+              : (item.rawLine.isNotEmpty ? item.rawLine : 'Imported Note Entry'),
+          amount: item.amount ?? Money.fromRupees(100),
+          date: item.date ?? DateTime.now(),
+          category: item.category,
+          parties: targetPerson != null
+              ? [
+                  TransactionParty(
+                    personId: targetPerson.id,
+                    role: item.direction == ImportedItemDirection.received
+                        ? PartyRole.payer
+                        : PartyRole.participant,
+                    amount: item.amount,
+                  ),
+                ]
+              : const [],
+        );
+
+        await txRepo.save(transaction);
+        importedCount++;
       }
 
-      final transaction = LedgerTransaction(
-        workspaceId: activeWsId,
-        type: item.toTransactionType(),
-        description: item.description.isNotEmpty
-            ? item.description
-            : (item.rawLine.isNotEmpty ? item.rawLine : 'Imported Note Entry'),
-        amount: item.amount ?? Money.fromRupees(100),
-        date: item.date ?? DateTime.now(),
-        category: item.category,
-        parties: targetPerson != null
-            ? [
-                TransactionParty(
-                  personId: targetPerson.id,
-                  role: item.direction == ImportedItemDirection.received
-                      ? PartyRole.payer
-                      : PartyRole.participant,
-                  amount: item.amount,
-                ),
-              ]
-            : const [],
-      );
+      if (!mounted) return;
+      navigator.pop();
+      widget.onImportSuccess();
 
-      await txRepo.save(transaction);
-      importedCount++;
-    }
-
-    if (!mounted) return;
-    Navigator.pop(context);
-    widget.onImportSuccess();
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(Icons.check_circle_rounded,
-                color: AppTheme.brightEmerald, size: 18),
-            const SizedBox(width: 10),
-            Text('Successfully imported $importedCount records from $_sourceLabel!'),
-          ],
+      messenger.showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.check_circle_rounded,
+                  color: AppTheme.brightEmerald, size: 18),
+              const SizedBox(width: 10),
+              Text(
+                  'Successfully imported $importedCount records from $_sourceLabel!'),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('Failed to import records: $e')),
+      );
+    }
   }
 
   @override

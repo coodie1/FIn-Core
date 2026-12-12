@@ -350,7 +350,7 @@ class SyncWebSocketHandler {
 
   void dispose() {
     _changeSubscription?.cancel();
-    for (final c in _clients) {
+    for (final c in List<_ClientConnection>.from(_clients)) {
       c.subscribedWorkspaces.clear();
       c.channel.sink.close();
     }
