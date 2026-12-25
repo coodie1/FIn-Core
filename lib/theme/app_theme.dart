@@ -1,6 +1,5 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
-import 'package:google_fonts/google_fonts.dart';
 
 class AppTheme {
   // ─── Core palette ───────────────────────────────────────────────
@@ -67,6 +66,17 @@ class AppTheme {
         border: Border.all(color: borderColor, width: 0.5),
       );
 
+  static TextTheme _buildTextTheme() {
+    // Inter font files are not bundled in pubspec assets. Avoid calling
+    // GoogleFonts.interTextTheme(), which fires an unawaited async font fetch
+    // that throws unhandled errors on offline cold starts and in widget tests.
+    return ThemeData.dark().textTheme.apply(
+          bodyColor: ink,
+          displayColor: ink,
+          fontFamilyFallback: const ['Inter', 'Roboto', 'Segoe UI', 'sans-serif'],
+        );
+  }
+
   // ─── Theme data ────────────────────────────────────────────────
   static ThemeData get light => ThemeData(
         useMaterial3: true,
@@ -80,8 +90,7 @@ class AppTheme {
           surface: surfaceCard,
           onSurface: ink,
         ),
-        textTheme: GoogleFonts.interTextTheme(ThemeData.dark().textTheme)
-            .apply(bodyColor: ink, displayColor: ink),
+        textTheme: _buildTextTheme(),
         pageTransitionsTheme: const PageTransitionsTheme(
           builders: {
             TargetPlatform.android: CupertinoPageTransitionsBuilder(),

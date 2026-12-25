@@ -74,8 +74,10 @@ class _AddSharedExpenseDialogWidgetState
 
   // Custom inputs per person
   final Map<String, TextEditingController> _unequalControllers = {};
+  final Map<String, TextEditingController> _percentageControllers = {};
   final Map<String, double> _percentages = {};
   final Map<String, int> _shares = {};
+  bool _isSubmitting = false;
 
   @override
   void initState() {
@@ -90,11 +92,14 @@ class _AddSharedExpenseDialogWidgetState
 
     _singlePayerId = widget.people.first.id;
 
-    // Default include first 4 people or all
-    for (final p in widget.people.take(4)) {
+    final initialGroup = widget.people.take(4).toList();
+    final pctDefault = initialGroup.isEmpty ? 0.0 : 100.0 / initialGroup.length;
+    for (final p in initialGroup) {
       _includedPersonIds.add(p.id);
       _unequalControllers[p.id] = TextEditingController(text: '0');
-      _percentages[p.id] = 100.0 / widget.people.take(4).length;
+      _percentages[p.id] = pctDefault;
+      _percentageControllers[p.id] =
+          TextEditingController(text: pctDefault.toStringAsFixed(1));
       _shares[p.id] = 1;
       _customPayerControllers[p.id] = TextEditingController(text: '0');
     }
@@ -107,6 +112,9 @@ class _AddSharedExpenseDialogWidgetState
     for (final c in _unequalControllers.values) {
       c.dispose();
     }
+    for (final c in _percentageControllers.values) {
+      c.dispose();
+    }
     for (final c in _customPayerControllers.values) {
       c.dispose();
     }
@@ -114,8 +122,8 @@ class _AddSharedExpenseDialogWidgetState
   }
 
   Money get _totalAmount {
-    final raw = int.tryParse(_amountController.text.trim()) ?? 0;
-    return Money.fromRupees(raw);
+    return Money.tryParsePkr(_amountController.text.trim()) ??
+        Money.fromPaisa(0);
   }
 
   Map<String, Money> _computeAllocations() {
@@ -176,6 +184,7 @@ class _AddSharedExpenseDialogWidgetState
   }
 
   Future<void> _submitExpense() async {
+    if (_isSubmitting) return;
     final desc = _descController.text.trim();
     if (desc.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -315,6 +324,7 @@ class _AddSharedExpenseDialogWidgetState
     final txRepo = context.read<ITransactionRepository>();
     final messenger = ScaffoldMessenger.of(context);
 
+    setState(() => _isSubmitting = true);
     try {
       await saveSharedExpenseWithTransaction(
         txRepo: txRepo,
@@ -324,6 +334,7 @@ class _AddSharedExpenseDialogWidgetState
       );
     } catch (e) {
       if (!mounted) return;
+      setState(() => _isSubmitting = false);
       final message = e is PairedSaveException
           ? e.message
           : 'Could not save shared expense: $e';
@@ -657,15 +668,18 @@ class _AddSharedExpenseDialogWidgetState
                               color: AppTheme.brightEmerald,
                             ),
                             const SizedBox(width: 8),
-                            const Text(
-                              'Who paid for this bill?',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
+                            const Expanded(
+                              child: Text(
+                                'Who paid for this bill?',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
-                            const Spacer(),
+                            const SizedBox(width: 8),
                             GestureDetector(
                               onTap: () => setState(
                                   () => _isMultiplePayers = !_isMultiplePayers),
@@ -836,15 +850,18 @@ class _AddSharedExpenseDialogWidgetState
                       children: [
                         Row(
                           children: [
-                            const Text(
-                              'Participants & Shares',
-                              style: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w700,
-                                color: Colors.white,
+                            const Expanded(
+                              child: Text(
+                                'Participants & Shares',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: Colors.white,
+                                ),
                               ),
                             ),
-                            const Spacer(),
+                            const SizedBox(width: 8),
                             Text(
                               '${_includedPersonIds.length} included',
                               style: const TextStyle(
@@ -945,9 +962,13 @@ class _AddSharedExpenseDialogWidgetState
                                       width: 80,
                                       height: 34,
                                       child: TextField(
-                                        controller: TextEditingController(
-                                          text: (_percentages[p.id] ?? 0.0)
-                                              .toStringAsFixed(1),
+                                        controller: _percentageControllers
+                                            .putIfAbsent(
+                                          p.id,
+                                          () => TextEditingController(
+                                            text: (_percentages[p.id] ?? 0.0)
+                                                .toStringAsFixed(1),
+                                          ),
                                         ),
                                         keyboardType: TextInputType.number,
                                         style: const TextStyle(
@@ -1069,16 +1090,15 @@ class _AddSharedExpenseDialogWidgetState
                   ),
                   const Spacer(),
                   TextButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: _isSubmitting ? null : () => Navigator.pop(context),
                     child: const Text('Cancel', style: TextStyle(color: Colors.white70)),
                   ),
                   const SizedBox(width: 8),
                   AppScaleTap(
-                    onTap: _submitExpense,
                     child: FilledButton.icon(
-                      onPressed: _submitExpense,
+                      onPressed: _isSubmitting ? null : _submitExpense,
                       icon: const Icon(Icons.check_circle_rounded, size: 16),
-                      label: const Text('Record Expense'),
+                      label: Text(_isSubmitting ? 'Saving…' : 'Record Expense'),
                       style: FilledButton.styleFrom(
                         backgroundColor: AppTheme.emerald,
                         foregroundColor: Colors.white,

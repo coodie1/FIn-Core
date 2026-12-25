@@ -1,9 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
 import '../../domain/repositories/repositories.dart';
+import '../reminders/reminder_service.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import 'add_recurring_bill_dialog.dart';
@@ -1577,11 +1580,33 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                             size: 14,
                             color: AppTheme.amber,
                           ),
-                          onPressed: () {
-                            ScaffoldMessenger.of(context).showSnackBar(
+                          onPressed: () async {
+                            final messenger = ScaffoldMessenger.of(context);
+                            final msg =
+                                'Hi ${person!.name}, your share of ${m.shareAmount.formatted} for ${bill.title} is due on ${_formatDate(bill.nextDueDate)}.';
+                            final uri = const ReminderService().buildWhatsAppUri(
+                              message: msg,
+                              phoneNumber: person.phone,
+                            );
+                            var launched = false;
+                            try {
+                              launched = await launchUrl(
+                                uri,
+                                mode: LaunchMode.externalApplication,
+                              );
+                            } catch (_) {
+                              launched = false;
+                            }
+                            if (!launched) {
+                              await Clipboard.setData(ClipboardData(text: msg));
+                            }
+                            if (!mounted) return;
+                            messenger.showSnackBar(
                               SnackBar(
                                 content: Text(
-                                  'Reminder generated for ${person!.name}: "Share of ${m.shareAmount.formatted} for ${bill.title} is due on ${_formatDate(bill.nextDueDate)}."',
+                                  launched
+                                      ? 'Opened WhatsApp reminder for ${person.name}.'
+                                      : 'Could not launch WhatsApp. Reminder for ${person.name} copied to clipboard.',
                                 ),
                               ),
                             );

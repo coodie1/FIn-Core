@@ -12,6 +12,18 @@ abstract interface class ILlmGateway {
       {String? activeWorkspaceId});
 }
 
+/// Production no-op gateway used when no trusted server-side LLM proxy is
+/// configured. Always returns `null` (never emits mock/fabricated drafts).
+class DisabledLlmGateway implements ILlmGateway {
+  const DisabledLlmGateway();
+
+  @override
+  Future<DraftTransaction?> parseComplexPrompt(String prompt,
+      {String? activeWorkspaceId}) async {
+    return null;
+  }
+}
+
 /// No-network implementation used by the prototype until a proxy is configured.
 /// A response can be injected in tests or demos; the default is no suggestion.
 class MockLlmGateway implements ILlmGateway {
@@ -31,10 +43,19 @@ class MockLlmGateway implements ILlmGateway {
 /// secret header, or direct third-party model integration.
 class HttpLlmGateway implements ILlmGateway {
   HttpLlmGateway({required this.endpoint, http.Client? client})
-      : _client = client ?? http.Client();
+      : _ownsClient = client == null,
+        _client = client ?? http.Client();
 
   final Uri endpoint;
   final http.Client _client;
+  final bool _ownsClient;
+
+  /// Closes the underlying HTTP client only if owned by this gateway.
+  void close() {
+    if (_ownsClient) {
+      _client.close();
+    }
+  }
 
   @override
   Future<DraftTransaction?> parseComplexPrompt(String prompt,

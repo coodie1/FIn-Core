@@ -392,7 +392,8 @@ void main() {
       expect(res.headers['access-control-allow-origin'], isNull);
 
       final body = jsonDecode(res.body);
-      expect(body['status'], equals('healthy'));
+      expect(body['status'], equals('degraded'));
+      expect(body['database'], equals('disconnected'));
     });
   });
 

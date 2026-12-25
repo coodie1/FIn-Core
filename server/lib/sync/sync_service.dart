@@ -2282,6 +2282,26 @@ class SyncService {
     }
   }
 
+  /// Emits a workspace-scoped realtime change event after a write commits.
+  /// No-op if the stream has already been closed during shutdown.
+  void notifyEntityChange({
+    required String workspaceId,
+    required String entityType,
+    required String entityId,
+    required String action,
+    required int serverVersion,
+    required String actorId,
+  }) {
+    _notifyChange(
+      workspaceId,
+      entityType,
+      entityId,
+      action,
+      serverVersion,
+      actorId,
+    );
+  }
+
   void _notifyChange(
     String workspaceId,
     String entityType,
@@ -2290,6 +2310,7 @@ class SyncService {
     int serverVersion,
     String actorId,
   ) {
+    if (_changeStreamController.isClosed) return;
     _changeStreamController.add({
       'type': 'change',
       'workspace_id': workspaceId,
@@ -2495,6 +2516,8 @@ class SyncService {
   }
 
   void dispose() {
-    _changeStreamController.close();
+    if (!_changeStreamController.isClosed) {
+      _changeStreamController.close();
+    }
   }
 }

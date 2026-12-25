@@ -3,6 +3,8 @@
 import 'dart:html' as html;
 import 'dart:typed_data';
 
+const bool isImagePickerSupported = true;
+
 class ImageFileData {
   ImageFileData({required this.filename, required this.bytes});
   final String filename;

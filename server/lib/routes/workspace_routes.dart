@@ -1015,7 +1015,7 @@ class WorkspaceRoutes {
       if (role == null) {
         return ApiError.forbidden('You are not a member of this workspace.');
       }
-      if (!role.canPerform(Permission.removeMembers)) {
+      if (!role.canPerform(Permission.changeRoles)) {
         return ApiError.forbidden(
           'Insufficient permissions to change member roles (admin+ required).',
         );

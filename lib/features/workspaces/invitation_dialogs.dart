@@ -77,6 +77,7 @@ class _InviteSheet extends StatefulWidget {
 
 class _InviteSheetState extends State<_InviteSheet> {
   final _emailController = TextEditingController();
+  late final http.Client _client = http.Client();
   String _selectedRole = 'editor';
   String? _generatedCode;
   bool _loading = false;
@@ -84,6 +85,7 @@ class _InviteSheetState extends State<_InviteSheet> {
 
   @override
   void dispose() {
+    _client.close();
     _emailController.dispose();
     super.dispose();
   }
@@ -101,7 +103,7 @@ class _InviteSheetState extends State<_InviteSheet> {
     });
 
     try {
-      final res = await http.post(
+      final res = await _client.post(
         Uri.parse('${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/invitations'),
         headers: {
           'content-type': 'application/json',
@@ -114,22 +116,31 @@ class _InviteSheetState extends State<_InviteSheet> {
         }),
       ).timeout(const Duration(seconds: 5));
 
+      if (!mounted) return;
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final decoded = jsonDecode(res.body);
+        final code = decoded is Map ? decoded['invite_code'] as String? : null;
+        if (code == null || code.isEmpty) {
+          setState(() {
+            _error = 'Server did not return a valid invitation code.';
+            _loading = false;
+          });
+          return;
+        }
         setState(() {
-          _generatedCode = data['invite_code'] as String?;
+          _generatedCode = code;
           _loading = false;
         });
       } else {
         setState(() {
-          _error = 'Failed to create invitation: ${res.body}';
+          _error = 'Failed to create invitation (HTTP ${res.statusCode}). Please check permissions and try again.';
           _loading = false;
         });
       }
     } catch (_) {
-      // Offline fallback: generate client mock code
+      if (!mounted) return;
       setState(() {
-        _generatedCode = 'ub-${widget.workspaceId.substring(0, 4)}-${_selectedRole.substring(0, 2)}';
+        _error = 'Invitations require an active connection to the server. Please try again when online.';
         _loading = false;
       });
     }
@@ -299,18 +310,23 @@ class _JoinSheet extends StatefulWidget {
 
 class _JoinSheetState extends State<_JoinSheet> {
   final _codeController = TextEditingController();
+  late final http.Client _client = http.Client();
   bool _loading = false;
   String? _error;
 
   @override
   void dispose() {
+    _client.close();
     _codeController.dispose();
     super.dispose();
   }
 
   Future<void> _join() async {
     final code = _codeController.text.trim();
-    if (code.isEmpty) return;
+    if (code.isEmpty) {
+      setState(() => _error = 'Please enter an invitation code.');
+      return;
+    }
 
     setState(() {
       _loading = true;
@@ -318,7 +334,7 @@ class _JoinSheetState extends State<_JoinSheet> {
     });
 
     try {
-      final res = await http.post(
+      final res = await _client.post(
         Uri.parse('${widget.authService.apiBaseUrl}/api/v1/invitations/accept'),
         headers: {
           'content-type': 'application/json',
@@ -328,35 +344,32 @@ class _JoinSheetState extends State<_JoinSheet> {
         body: jsonEncode({'invite_code': code}),
       ).timeout(const Duration(seconds: 5));
 
+      if (!mounted) return;
       if (res.statusCode == 200) {
         widget.onJoined();
-        if (mounted) {
-          Navigator.pop(context);
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              backgroundColor: AppTheme.emerald,
-              content: Text('Successfully joined workspace!'),
-            ),
-          );
-        }
-      } else {
-        setState(() {
-          _error = 'Invalid or expired invitation code.';
-          _loading = false;
-        });
-      }
-    } catch (_) {
-      // Offline mock fallback
-      widget.onJoined();
-      if (mounted) {
         Navigator.pop(context);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             backgroundColor: AppTheme.emerald,
-            content: Text('Joined workspace (offline simulated).'),
+            content: Text('Successfully joined workspace!'),
           ),
         );
+      } else {
+        setState(() {
+          _error = res.statusCode == 401
+              ? 'Please sign in before accepting an invitation.'
+              : res.statusCode == 403
+                  ? 'This invitation is not authorized for your account.'
+                  : 'Invalid, expired, or unavailable invitation code (HTTP ${res.statusCode}).';
+          _loading = false;
+        });
       }
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _error = 'Could not reach the server to accept this invitation. Please try again when online.';
+        _loading = false;
+      });
     }
   }
 
@@ -459,7 +472,10 @@ class _ManageMembersSheet extends StatefulWidget {
 
 class _ManageMembersSheetState extends State<_ManageMembersSheet> {
   final List<WorkspaceMemberItem> _members = [];
+  late final http.Client _client = http.Client();
   bool _loading = true;
+  bool _mutating = false;
+  String? _error;
 
   @override
   void initState() {
@@ -467,89 +483,165 @@ class _ManageMembersSheetState extends State<_ManageMembersSheet> {
     _loadMembers();
   }
 
+  @override
+  void dispose() {
+    _client.close();
+    super.dispose();
+  }
+
   Future<void> _loadMembers() async {
-    // Attempt cloud fetch or default fallback
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
     try {
-      final res = await http.get(
+      final res = await _client.get(
         Uri.parse('${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/members'),
         headers: {
           if (widget.authService.accessToken != null)
             'authorization': 'Bearer ${widget.authService.accessToken}',
         },
-      ).timeout(const Duration(seconds: 3));
+      ).timeout(const Duration(seconds: 4));
 
+      if (!mounted) return;
       if (res.statusCode == 200) {
-        final list = jsonDecode(res.body) as List<dynamic>? ?? [];
-        final items = list.map((m) {
-          final map = m as Map<String, dynamic>;
-          final role = map['role'] as String? ?? 'viewer';
-          return WorkspaceMemberItem(
-            id: map['id'] as String? ?? 'mem-1',
-            name: map['display_name'] as String? ?? 'Member',
-            email: map['email'] as String? ?? 'member@udharbook.app',
-            role: role,
-            isOwner: role == 'owner',
-          );
-        }).toList();
-
-        if (mounted) {
+        final decoded = jsonDecode(res.body);
+        final rawList = decoded is List
+            ? decoded
+            : (decoded is Map ? decoded['members'] : null);
+        if (rawList is! List) {
           setState(() {
             _members.clear();
-            _members.addAll(items);
+            _error = 'Member list response was invalid.';
             _loading = false;
           });
           return;
         }
-      }
-    } catch (_) {}
+        final items = rawList.whereType<Map>().map((raw) {
+          final map = Map<String, dynamic>.from(raw);
+          final role = map['role']?.toString() ?? 'viewer';
+          return WorkspaceMemberItem(
+            id: map['id']?.toString() ?? '',
+            name: map['display_name']?.toString() ?? 'Member',
+            email: map['email']?.toString() ?? '',
+            role: role,
+            isOwner: role == 'owner',
+          );
+        }).where((m) => m.id.isNotEmpty).toList();
 
-    // Fallback seed members
-    if (mounted) {
+        setState(() {
+          _members
+            ..clear()
+            ..addAll(items);
+          _loading = false;
+        });
+        return;
+      }
+
       setState(() {
         _members.clear();
-        _members.addAll([
-          WorkspaceMemberItem(
-            id: 'mem-owner',
-            name: widget.authService.currentUser?.displayName ?? 'Ali Khan (You)',
-            email: widget.authService.currentUser?.email ?? 'ali.owner@udharbook.app',
-            role: 'owner',
-            isOwner: true,
-          ),
-          WorkspaceMemberItem(
-            id: 'mem-editor-1',
-            name: 'Sara Siddiqui',
-            email: 'sara.s@udharbook.app',
-            role: 'editor',
-          ),
-          WorkspaceMemberItem(
-            id: 'mem-viewer-1',
-            name: 'Hamza Tariq',
-            email: 'hamza.t@udharbook.app',
-            role: 'viewer',
-          ),
-        ]);
+        _error = res.statusCode == 401
+            ? 'Please sign in to view workspace members.'
+            : res.statusCode == 403
+                ? 'You do not have permission to view members of this workspace.'
+                : 'Could not load workspace members (HTTP ${res.statusCode}).';
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _members.clear();
+        _error = 'Workspace members are unavailable while offline or the server cannot be reached.';
         _loading = false;
       });
     }
   }
 
-  void _changeRole(WorkspaceMemberItem member, String newRole) {
-    setState(() => member.role = newRole);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: AppTheme.emerald,
-        content: Text('Updated ${member.name} role to ${newRole.toUpperCase()}'),
-      ),
-    );
+  Future<void> _changeRole(WorkspaceMemberItem member, String newRole) async {
+    if (_mutating) return;
+    setState(() => _mutating = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final res = await _client.put(
+        Uri.parse(
+          '${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/members/${member.id}/role',
+        ),
+        headers: {
+          'content-type': 'application/json',
+          if (widget.authService.accessToken != null)
+            'authorization': 'Bearer ${widget.authService.accessToken}',
+        },
+        body: jsonEncode({'role': newRole}),
+      ).timeout(const Duration(seconds: 5));
+
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        setState(() => member.role = newRole);
+        messenger.showSnackBar(
+          SnackBar(
+            backgroundColor: AppTheme.emerald,
+            content: Text('Updated ${member.name} role to ${newRole.toUpperCase()}'),
+          ),
+        );
+      } else {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Could not update role for ${member.name} (HTTP ${res.statusCode}).'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Could not reach server to update ${member.name}\'s role.'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _mutating = false);
+    }
   }
 
-  void _removeMember(WorkspaceMemberItem member) {
-    setState(() => _members.remove(member));
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('Removed ${member.name} from workspace.'),
-      ),
-    );
+  Future<void> _removeMember(WorkspaceMemberItem member) async {
+    if (_mutating) return;
+    setState(() => _mutating = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final res = await _client.delete(
+        Uri.parse(
+          '${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/members/${member.id}',
+        ),
+        headers: {
+          if (widget.authService.accessToken != null)
+            'authorization': 'Bearer ${widget.authService.accessToken}',
+        },
+      ).timeout(const Duration(seconds: 5));
+
+      if (!mounted) return;
+      if (res.statusCode == 200) {
+        setState(() => _members.remove(member));
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Removed ${member.name} from workspace.'),
+          ),
+        );
+      } else {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Could not remove ${member.name} (HTTP ${res.statusCode}).'),
+          ),
+        );
+      }
+    } catch (_) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Could not reach server to remove ${member.name}.'),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _mutating = false);
+    }
   }
 
   @override
@@ -621,6 +713,26 @@ class _ManageMembersSheetState extends State<_ManageMembersSheet> {
           const SizedBox(height: 16),
           if (_loading)
             const Center(child: Padding(padding: EdgeInsets.all(24), child: CircularProgressIndicator()))
+          else if (_error != null)
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: Colors.redAccent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Text(
+                _error!,
+                style: const TextStyle(color: Colors.redAccent, fontSize: 12),
+              ),
+            )
+          else if (_members.isEmpty)
+            const Center(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Text('No members found.', style: TextStyle(color: Colors.white54)),
+              ),
+            )
           else
             Flexible(
               child: ListView.separated(

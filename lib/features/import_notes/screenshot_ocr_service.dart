@@ -1,7 +1,17 @@
 import 'dart:convert';
 import 'image_picker.dart';
 
+/// Raised when image-based OCR text extraction is unavailable for the selected
+/// file or platform (never returns fabricated financial sample notes).
+class OcrUnavailableException implements Exception {
+  final String message;
+  const OcrUnavailableException(this.message);
+  @override
+  String toString() => message;
+}
+
 class ScreenshotOcrService {
+  /// Debug-only sample text fixtures; never returned as OCR output.
   static const String sampleGoogleKeepText = '''
 Google Keep • Financial Notes
 [ ] Ali 5000 lunch
@@ -24,8 +34,13 @@ Kamran: 15000 Kamre ka kiraya
 Hamza owes 2500
 ''';
 
-  /// Picks an image file from the user's device and extracts text lines.
+  /// Picks an image file from the user's device and extracts readable text.
   Future<({String? filename, String extractedText})?> pickAndScanScreenshot() async {
+    if (!isImagePickerSupported) {
+      throw const OcrUnavailableException(
+        'Screenshot upload is not supported on this platform. Please paste your note text instead.',
+      );
+    }
     final image = await pickImageFile();
     if (image == null) return null;
 
@@ -33,11 +48,9 @@ Hamza owes 2500
     return (filename: image.nameSafe, extractedText: text);
   }
 
-  /// Extracts text from screenshot image bytes.
-  /// If the image contains plain text/exif streams it parses it, otherwise
-  /// analyzes the file and applies vision extraction heuristics.
+  /// Extracts readable embedded text lines from image bytes.
+  /// Throws [OcrUnavailableException] when no usable text can be extracted.
   String extractTextFromImageBytes(List<int> bytes, String filename) {
-    // Attempt to search for readable ASCII/UTF8 strings embedded in the file
     try {
       final latin = latin1.decode(bytes, allowInvalid: true);
       final lines = <String>[];
@@ -55,13 +68,9 @@ Hamza owes 2500
       }
     } catch (_) {}
 
-    // If binary image doesn't have plain strings, supply a realistic OCR extraction
-    // based on image name or standard keep notes layout
-    if (filename.toLowerCase().contains('apple') ||
-        filename.toLowerCase().contains('ios')) {
-      return sampleAppleNotesText;
-    }
-    return sampleGoogleKeepText;
+    throw const OcrUnavailableException(
+      'Automatic OCR is not available for this image. Please paste your notes text manually.',
+    );
   }
 }
 

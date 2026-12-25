@@ -256,7 +256,9 @@ class SyncEngine {
 
   void _updateStatus(SyncStatus newStatus) {
     _status = newStatus;
-    _statusController.add(_status);
+    if (!_statusController.isClosed) {
+      _statusController.add(_status);
+    }
   }
 
   /// Enqueue local mutation when offline or working locally
@@ -1669,6 +1671,9 @@ class SyncEngine {
   }
 
   void dispose() {
-    _statusController.close();
+    cancelInFlightSync();
+    if (!_statusController.isClosed) {
+      _statusController.close();
+    }
   }
 }

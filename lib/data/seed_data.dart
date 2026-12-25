@@ -238,6 +238,7 @@ class SeedData {
     required ITransactionRepository transactions,
     required IWorkspaceRepository workspaces,
     required ISharedExpenseRepository expenses,
+    ISettlementRepository? settlements,
     IReminderRepository? reminders,
     IRecurringBillRepository? recurringBills,
     IBudgetRepository? budgets,
@@ -246,6 +247,9 @@ class SeedData {
     for (final t in await transactions.getAll()) { await transactions.delete(t.id); }
     for (final w in await workspaces.getAll()) { await workspaces.delete(w.id); }
     for (final e in await expenses.getAll()) { await expenses.delete(e.id); }
+    if (settlements != null) {
+      for (final s in await settlements.getAll()) { await settlements.delete(s.id); }
+    }
     if (reminders != null) {
       for (final r in await reminders.getAll()) { await reminders.delete(r.id); }
     }

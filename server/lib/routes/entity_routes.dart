@@ -67,9 +67,18 @@ class EntityRoutes {
     if (error is FormatException) {
       return ApiError.badRequest('Invalid field format.');
     }
-    return ApiError.internal(
-      dbService.isProduction ? fallbackMessage : '$fallbackMessage ($error)',
+    final apiError = ApiError(
+      code: 'INTERNAL_ERROR',
+      message: dbService.isProduction
+          ? fallbackMessage
+          : '$fallbackMessage (${error.runtimeType})',
     );
+    // Log structured diagnostic with request_id without leaking credentials or payloads.
+    // ignore: avoid_print
+    print(
+      '[ERROR] request_id=${apiError.requestId} type=${error.runtimeType} msg=$fallbackMessage',
+    );
+    return apiError.toResponse(500);
   }
 
   Router get router {
@@ -133,7 +142,7 @@ class EntityRoutes {
               workspaceId: id,
               action: 'CREATE',
               actorId: auth.userId,
-              actorIp: AuditService.extractClientIp(request),
+              actorIp: AuditService.extractClientIp(request, trustedProxies: auditService.trustedProxies),
               actorUserAgent: AuditService.extractUserAgent(request),
               snapshot: {
                 'id': body['id'],
@@ -151,6 +160,14 @@ class EntityRoutes {
         }
 
         final row = result.first;
+        syncService?.notifyEntityChange(
+          workspaceId: id,
+          entityType: 'person',
+          entityId: row[0].toString(),
+          action: 'upsert',
+          serverVersion: row[3] as int? ?? 1,
+          actorId: auth.userId,
+        );
         return Response.ok(
           jsonEncode({
             'status': 'created',
@@ -171,7 +188,7 @@ class EntityRoutes {
         workspaceId: id,
         action: 'CREATE',
         actorId: auth.userId,
-        actorIp: AuditService.extractClientIp(request),
+        actorIp: AuditService.extractClientIp(request, trustedProxies: auditService.trustedProxies),
         actorUserAgent: AuditService.extractUserAgent(request),
         snapshot: {
           'id': body['id'],
@@ -179,6 +196,15 @@ class EntityRoutes {
           'has_phone': body['phone'] != null && body['phone'].toString().isNotEmpty,
           'has_email': body['email'] != null && body['email'].toString().isNotEmpty,
         },
+      );
+
+      syncService?.notifyEntityChange(
+        workspaceId: id,
+        entityType: 'person',
+        entityId: body['id'].toString(),
+        action: 'upsert',
+        serverVersion: 1,
+        actorId: auth.userId,
       );
 
       return Response.ok(
@@ -257,7 +283,7 @@ class EntityRoutes {
               workspaceId: id,
               action: 'CREATE',
               actorId: auth.userId,
-              actorIp: AuditService.extractClientIp(request),
+              actorIp: AuditService.extractClientIp(request, trustedProxies: auditService.trustedProxies),
               actorUserAgent: AuditService.extractUserAgent(request),
               snapshot: {
                 'id': body['id'],
@@ -279,6 +305,14 @@ class EntityRoutes {
         }
 
         final row = result.first;
+        syncService?.notifyEntityChange(
+          workspaceId: id,
+          entityType: 'transaction',
+          entityId: row[0].toString(),
+          action: 'upsert',
+          serverVersion: row[4] as int? ?? 1,
+          actorId: auth.userId,
+        );
         return Response.ok(
           jsonEncode({
             'status': 'created',
@@ -300,7 +334,7 @@ class EntityRoutes {
         workspaceId: id,
         action: 'CREATE',
         actorId: auth.userId,
-        actorIp: AuditService.extractClientIp(request),
+        actorIp: AuditService.extractClientIp(request, trustedProxies: auditService.trustedProxies),
         actorUserAgent: AuditService.extractUserAgent(request),
         snapshot: {
           'id': body['id'],
@@ -312,6 +346,15 @@ class EntityRoutes {
           'status': body['status'] ?? 'confirmed',
           'category': body['category'],
         },
+      );
+
+      syncService?.notifyEntityChange(
+        workspaceId: id,
+        entityType: 'transaction',
+        entityId: body['id'].toString(),
+        action: 'upsert',
+        serverVersion: 1,
+        actorId: auth.userId,
       );
 
       return Response.ok(
@@ -361,7 +404,7 @@ class EntityRoutes {
               workspaceId: id,
               action: 'DELETE',
               actorId: auth.userId,
-              actorIp: AuditService.extractClientIp(request),
+              actorIp: AuditService.extractClientIp(request, trustedProxies: auditService.trustedProxies),
               actorUserAgent: AuditService.extractUserAgent(request),
               snapshot: {'id': txId, 'is_deleted': true},
               serverVersion: sv,
@@ -377,6 +420,15 @@ class EntityRoutes {
           return ApiError.notFound('Transaction not found or already deleted.');
         }
 
+        syncService?.notifyEntityChange(
+          workspaceId: id,
+          entityType: 'transaction',
+          entityId: txId,
+          action: 'delete',
+          serverVersion: updateRes.first[1] as int? ?? 1,
+          actorId: auth.userId,
+        );
+
         return Response.ok(
           jsonEncode({'status': 'deleted', 'id': txId}),
           headers: {'content-type': 'application/json'},
@@ -390,9 +442,18 @@ class EntityRoutes {
         workspaceId: id,
         action: 'DELETE',
         actorId: auth.userId,
-        actorIp: AuditService.extractClientIp(request),
+        actorIp: AuditService.extractClientIp(request, trustedProxies: auditService.trustedProxies),
         actorUserAgent: AuditService.extractUserAgent(request),
         snapshot: {'id': txId, 'is_deleted': true},
+      );
+
+      syncService?.notifyEntityChange(
+        workspaceId: id,
+        entityType: 'transaction',
+        entityId: txId,
+        action: 'delete',
+        serverVersion: 1,
+        actorId: auth.userId,
       );
 
       return Response.ok(
@@ -494,7 +555,7 @@ class EntityRoutes {
               workspaceId: id,
               action: 'CREATE',
               actorId: auth.userId,
-              actorIp: AuditService.extractClientIp(request),
+              actorIp: AuditService.extractClientIp(request, trustedProxies: auditService.trustedProxies),
               actorUserAgent: AuditService.extractUserAgent(request),
               snapshot: {
                 'id': body['id'],
@@ -513,6 +574,14 @@ class EntityRoutes {
         }
 
         final row = result.first;
+        syncService?.notifyEntityChange(
+          workspaceId: id,
+          entityType: 'shared_expense',
+          entityId: row[0].toString(),
+          action: 'upsert',
+          serverVersion: row[4] as int? ?? 1,
+          actorId: auth.userId,
+        );
         return Response.ok(
           jsonEncode({
             'status': 'created',
@@ -536,7 +605,7 @@ class EntityRoutes {
         workspaceId: id,
         action: 'CREATE',
         actorId: auth.userId,
-        actorIp: AuditService.extractClientIp(request),
+        actorIp: AuditService.extractClientIp(request, trustedProxies: auditService.trustedProxies),
         actorUserAgent: AuditService.extractUserAgent(request),
         snapshot: {
           'id': body['id'],
@@ -545,6 +614,15 @@ class EntityRoutes {
           'split_method': body['split_method'] ?? 'equal',
           'participant_count': participants.length,
         },
+      );
+
+      syncService?.notifyEntityChange(
+        workspaceId: id,
+        entityType: 'shared_expense',
+        entityId: body['id'].toString(),
+        action: 'upsert',
+        serverVersion: 1,
+        actorId: auth.userId,
       );
 
       return Response.ok(
@@ -613,7 +691,7 @@ class EntityRoutes {
               workspaceId: id,
               action: 'CREATE',
               actorId: auth.userId,
-              actorIp: AuditService.extractClientIp(request),
+              actorIp: AuditService.extractClientIp(request, trustedProxies: auditService.trustedProxies),
               actorUserAgent: AuditService.extractUserAgent(request),
               snapshot: {
                 'id': body['id'],
@@ -632,6 +710,14 @@ class EntityRoutes {
         }
 
         final row = result.first;
+        syncService?.notifyEntityChange(
+          workspaceId: id,
+          entityType: 'settlement',
+          entityId: row[0].toString(),
+          action: 'upsert',
+          serverVersion: row[5] as int? ?? 1,
+          actorId: auth.userId,
+        );
         return Response.ok(
           jsonEncode({
             'status': 'created',
@@ -656,7 +742,7 @@ class EntityRoutes {
         workspaceId: id,
         action: 'CREATE',
         actorId: auth.userId,
-        actorIp: AuditService.extractClientIp(request),
+        actorIp: AuditService.extractClientIp(request, trustedProxies: auditService.trustedProxies),
         actorUserAgent: AuditService.extractUserAgent(request),
         snapshot: {
           'id': body['id'],
@@ -665,6 +751,15 @@ class EntityRoutes {
           'amount_paisa': body['amount_paisa'],
           'currency_code': body['currency_code'] ?? 'PKR',
         },
+      );
+
+      syncService?.notifyEntityChange(
+        workspaceId: id,
+        entityType: 'settlement',
+        entityId: body['id'].toString(),
+        action: 'upsert',
+        serverVersion: 1,
+        actorId: auth.userId,
       );
 
       return Response.ok(

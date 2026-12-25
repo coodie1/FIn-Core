@@ -277,50 +277,86 @@ Future<void> main() async {
     getUserId: () => authService.currentUser?.id,
   );
 
-  // Load demo seed data ONLY on a truly unowned fresh/wiped install so preserved
-  // or locked account data is never overwritten on restart or offline cold start.
-  final hasPreservedData = await sessionSecurityManager.hasPreservedUserData();
-  if (!authService.isAuthenticated && !hasPreservedData) {
-    try {
-      await SeedData.load(
-        people: hivePeople,
-        transactions: hiveTransactions,
-        workspaces: hiveWorkspaces,
-        expenses: hiveExpenses,
-        reminders: reminders,
-        recurringBills: recurringBills,
-        budgets: budgets,
-      );
-    } catch (_) {
-      // In non-fatal seed failure, allow app to proceed to UI
+  // Load demo seed data ONLY in debug mode on a truly unowned fresh/wiped
+  // install so release/profile builds start clean and never seed mock data.
+  if (kDebugMode) {
+    final hasPreservedData = await sessionSecurityManager.hasPreservedUserData();
+    if (!authService.isAuthenticated && !hasPreservedData) {
+      try {
+        await SeedData.load(
+          people: hivePeople,
+          transactions: hiveTransactions,
+          workspaces: hiveWorkspaces,
+          expenses: hiveExpenses,
+          reminders: reminders,
+          recurringBills: recurringBills,
+          budgets: budgets,
+        );
+      } catch (_) {
+        // In non-fatal seed failure, allow app to proceed to UI
+      }
     }
   }
 
   runApp(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider<AuthSessionService>.value(value: authService),
-        Provider<SessionSecurityManager>.value(value: sessionSecurityManager),
-        Provider<SyncEngine>.value(value: syncEngine),
-        Provider<ISyncQueue>.value(value: syncQueue),
-        Provider<IPersonRepository>.value(value: people),
-        Provider<ITransactionRepository>.value(value: transactions),
-        Provider<IWorkspaceRepository>.value(value: workspaces),
-        Provider<ISharedExpenseRepository>.value(value: expenses),
-        Provider<ISettlementRepository>.value(value: settlements),
-        Provider<IReminderRepository>.value(value: hybridReminders),
-        Provider<IRecurringBillRepository>.value(value: hybridBills),
-        Provider<IBudgetRepository>.value(value: hybridBudgets),
-        Provider<ILlmGateway>.value(value: MockLlmGateway()),
-      ],
-      child: MaterialApp(
-        debugShowCheckedModeBanner: false,
-        title: 'Udhar Book',
-        theme: AppTheme.light,
-        home: const UdharApp(),
+    _AppLifecycleScope(
+      syncEngine: syncEngine,
+      syncTransport: syncTransport,
+      child: MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthSessionService>.value(value: authService),
+          Provider<SessionSecurityManager>.value(value: sessionSecurityManager),
+          Provider<SyncEngine>.value(value: syncEngine),
+          Provider<ISyncQueue>.value(value: syncQueue),
+          Provider<IPersonRepository>.value(value: people),
+          Provider<ITransactionRepository>.value(value: transactions),
+          Provider<IWorkspaceRepository>.value(value: workspaces),
+          Provider<ISharedExpenseRepository>.value(value: expenses),
+          Provider<ISettlementRepository>.value(value: settlements),
+          Provider<IReminderRepository>.value(value: hybridReminders),
+          Provider<IRecurringBillRepository>.value(value: hybridBills),
+          Provider<IBudgetRepository>.value(value: hybridBudgets),
+          Provider<ILlmGateway>.value(
+            value: kDebugMode ? MockLlmGateway() : const DisabledLlmGateway(),
+          ),
+        ],
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          title: 'Udhar Book',
+          theme: AppTheme.light,
+          home: const UdharApp(),
+        ),
       ),
     ),
   );
+}
+
+/// Disposes application-scoped sync and HTTP resources cleanly on teardown.
+class _AppLifecycleScope extends StatefulWidget {
+  final SyncEngine syncEngine;
+  final HttpSyncTransport syncTransport;
+  final Widget child;
+
+  const _AppLifecycleScope({
+    required this.syncEngine,
+    required this.syncTransport,
+    required this.child,
+  });
+
+  @override
+  State<_AppLifecycleScope> createState() => _AppLifecycleScopeState();
+}
+
+class _AppLifecycleScopeState extends State<_AppLifecycleScope> {
+  @override
+  void dispose() {
+    widget.syncEngine.dispose();
+    widget.syncTransport.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Controlled startup fallback screen when secure storage or encryption initialization fails.

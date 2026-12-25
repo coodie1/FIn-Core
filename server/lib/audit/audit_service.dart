@@ -5,6 +5,7 @@ import 'package:postgres/postgres.dart';
 import 'package:shelf/shelf.dart';
 
 import '../db/db_service.dart';
+import '../middleware/rate_limit_middleware.dart';
 import '../sync/sync_service.dart';
 import '../validation/validator.dart';
 
@@ -13,35 +14,26 @@ import '../validation/validator.dart';
 class AuditService {
   final DbService dbService;
   final SyncService? syncService;
+  final List<String> trustedProxies;
 
   AuditService({
     required this.dbService,
     this.syncService,
+    this.trustedProxies = const ['127.0.0.1', '::1'],
   });
 
-  /// Extracts the client IP address safely from shelf request headers.
-  static String? extractClientIp(Request request) {
-    final forwarded = request.headers['x-forwarded-for'];
-    if (forwarded != null && forwarded.isNotEmpty) {
-      final candidate = forwarded.split(',').first.trim();
-      if (_isValidIp(candidate)) return candidate;
-    }
-    final realIp = request.headers['x-real-ip'];
-    if (realIp != null && realIp.isNotEmpty) {
-      final candidate = realIp.trim();
-      if (_isValidIp(candidate)) return candidate;
-    }
-    return null;
+  /// Extracts the client IP address safely using trusted-proxy rules and
+  /// [InternetAddress.tryParse]. Returns `null` when unavailable or invalid.
+  static String? extractClientIp(
+    Request request, {
+    List<String> trustedProxies = const ['127.0.0.1', '::1'],
+  }) {
+    final resolved = resolveClientIp(request, trustedProxies: trustedProxies);
+    if (resolved == 'anonymous-client') return null;
+    return _isValidIp(resolved) ? resolved : null;
   }
 
-  static bool _isValidIp(String ip) {
-    try {
-      InternetAddress(ip);
-      return true;
-    } catch (_) {
-      return false;
-    }
-  }
+  static bool _isValidIp(String ip) => InternetAddress.tryParse(ip) != null;
 
   /// Extracts User-Agent header safely from shelf request.
   static String? extractUserAgent(Request request) {

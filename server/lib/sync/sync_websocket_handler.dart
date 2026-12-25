@@ -385,11 +385,18 @@ class SyncWebSocketHandler {
     };
   }
 
+  bool _disposed = false;
+
   void dispose() {
+    if (_disposed) return;
+    _disposed = true;
     _changeSubscription?.cancel();
+    _changeSubscription = null;
     for (final c in List<_ClientConnection>.from(_clients)) {
       c.subscribedWorkspaces.clear();
-      c.channel.sink.close();
+      try {
+        c.channel.sink.close();
+      } catch (_) {}
     }
     _clients.clear();
   }

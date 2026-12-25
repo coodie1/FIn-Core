@@ -63,6 +63,7 @@ class ServerApp {
     final audit = AuditService(
       dbService: db,
       syncService: sync,
+      trustedProxies: cfg.trustedProxies,
     );
     final wsHandler = SyncWebSocketHandler(
       sync,
@@ -122,12 +123,21 @@ class ServerApp {
     appRouter.mount('/', syncRoutes.router.call);
     appRouter.mount('/', docsRoutes.router.call);
 
-    // Build pipeline with secure CORS middleware and top-level JSON error boundary
+    // Build pipeline with secure CORS middleware, JSON error boundary,
+    // pre-auth IP rate limiting on public/auth paths, JWT auth verification,
+    // and post-auth per-user rate limiting on authenticated routes.
+    final publicRateLimiter = RateLimiter();
+    final userRateLimiter = RateLimiter();
     final pipeline = Pipeline()
         .addMiddleware(secureCorsMiddleware(config))
         .addMiddleware(jsonErrorMiddleware(isProduction: config.isProduction))
         .addMiddleware(logRequests())
-        .addMiddleware(rateLimitMiddleware(null, config.trustedProxies))
+        .addMiddleware(
+          publicIpRateLimitMiddleware(
+            publicRateLimiter,
+            config.trustedProxies,
+          ),
+        )
         .addMiddleware(
           authMiddleware(
             jwtService,
@@ -144,9 +154,27 @@ class ServerApp {
             },
           ),
         )
+        .addMiddleware(
+          rateLimitMiddleware(
+            userRateLimiter,
+            config.trustedProxies,
+            true,
+          ),
+        )
         .addHandler(appRouter.call);
 
     return pipeline;
+  }
+
+  bool _shuttingDown = false;
+
+  /// Releases WebSocket, sync stream, and database resources idempotently.
+  Future<void> dispose() async {
+    if (_shuttingDown) return;
+    _shuttingDown = true;
+    webSocketHandler.dispose();
+    syncService.dispose();
+    await dbService.close();
   }
 
   /// Catches unhandled route/middleware exceptions and returns a structured JSON

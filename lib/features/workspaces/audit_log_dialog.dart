@@ -11,6 +11,7 @@ class AuditLogDialog {
     required String workspaceId,
     required String workspaceName,
     required AuthSessionService authService,
+    http.Client? client,
   }) {
     showModalBottomSheet(
       context: context,
@@ -20,6 +21,7 @@ class AuditLogDialog {
         workspaceId: workspaceId,
         workspaceName: workspaceName,
         authService: authService,
+        client: client,
       ),
     );
   }
@@ -29,11 +31,13 @@ class _AuditLogSheet extends StatefulWidget {
   final String workspaceId;
   final String workspaceName;
   final AuthSessionService authService;
+  final http.Client? client;
 
   const _AuditLogSheet({
     required this.workspaceId,
     required this.workspaceName,
     required this.authService,
+    this.client,
   });
 
   @override
@@ -42,6 +46,8 @@ class _AuditLogSheet extends StatefulWidget {
 
 class _AuditLogSheetState extends State<_AuditLogSheet> {
   final List<Map<String, dynamic>> _entries = [];
+  late final http.Client _client;
+  late final bool _ownsClient;
   bool _loading = true;
   String? _error;
   String _actionFilter = 'ALL';
@@ -49,7 +55,17 @@ class _AuditLogSheetState extends State<_AuditLogSheet> {
   @override
   void initState() {
     super.initState();
+    _ownsClient = widget.client == null;
+    _client = widget.client ?? http.Client();
     _fetchAuditLogs();
+  }
+
+  @override
+  void dispose() {
+    if (_ownsClient) {
+      _client.close();
+    }
+    super.dispose();
   }
 
   Future<void> _fetchAuditLogs() async {
@@ -62,7 +78,7 @@ class _AuditLogSheetState extends State<_AuditLogSheet> {
       final uri = Uri.parse(
         '${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/audit-log',
       );
-      final res = await http.get(
+      final res = await _client.get(
         uri,
         headers: {
           'content-type': 'application/json',
@@ -71,85 +87,57 @@ class _AuditLogSheetState extends State<_AuditLogSheet> {
         },
       ).timeout(const Duration(seconds: 4));
 
+      if (!mounted) return;
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
-        final list = (data['entries'] as List<dynamic>?)?.cast<Map<String, dynamic>>() ?? [];
-        if (mounted) {
+        final decoded = jsonDecode(res.body);
+        if (decoded is! Map<String, dynamic>) {
           setState(() {
             _entries.clear();
-            _entries.addAll(list);
+            _error = 'Audit log response format was invalid.';
             _loading = false;
           });
+          return;
         }
+        final rawList = decoded['entries'];
+        final list = rawList is List
+            ? rawList
+                .whereType<Map>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList()
+            : <Map<String, dynamic>>[];
+        setState(() {
+          _entries
+            ..clear()
+            ..addAll(list);
+          _loading = false;
+        });
+      } else if (res.statusCode == 401) {
+        setState(() {
+          _entries.clear();
+          _error = 'Please sign in to view workspace audit logs.';
+          _loading = false;
+        });
       } else if (res.statusCode == 403) {
-        if (mounted) {
-          setState(() {
-            _error = 'Access restricted: Only Workspace Owners and Admins can view audit logs.';
-            _loading = false;
-          });
-        }
+        setState(() {
+          _entries.clear();
+          _error = 'Access restricted: Only Workspace Owners and Admins can view audit logs.';
+          _loading = false;
+        });
       } else {
-        _useFallbackEntries();
+        setState(() {
+          _entries.clear();
+          _error = 'Could not load audit logs (HTTP ${res.statusCode}). Please try again.';
+          _loading = false;
+        });
       }
     } catch (_) {
-      _useFallbackEntries();
+      if (!mounted) return;
+      setState(() {
+        _entries.clear();
+        _error = 'Audit logs are unavailable while offline or the server cannot be reached.';
+        _loading = false;
+      });
     }
-  }
-
-  void _useFallbackEntries() {
-    if (!mounted) return;
-    setState(() {
-      _entries.clear();
-      _entries.addAll([
-        {
-          'id': 'audit-001',
-          'table_name': 'ledger_transactions',
-          'record_id': 'txn-101',
-          'action': 'INSERT',
-          'old_data': null,
-          'new_data': {
-            'description': 'Karachi Biryani Treat',
-            'amount_paisa': 150000,
-            'type': 'expense',
-          },
-          'changed_by': 'Admin Ali',
-          'client_ip': '127.0.0.1',
-          'created_at': DateTime.now().subtract(const Duration(minutes: 14)).toIso8601String(),
-        },
-        {
-          'id': 'audit-002',
-          'table_name': 'persons',
-          'record_id': 'per-202',
-          'action': 'INSERT',
-          'old_data': null,
-          'new_data': {
-            'name': 'Zubair Cloth House',
-            'phone': '+923219876543',
-          },
-          'changed_by': 'Admin Ali',
-          'client_ip': '127.0.0.1',
-          'created_at': DateTime.now().subtract(const Duration(hours: 1)).toIso8601String(),
-        },
-        {
-          'id': 'audit-003',
-          'table_name': 'shared_expenses',
-          'record_id': 'exp-303',
-          'action': 'UPDATE',
-          'old_data': {
-            'total_paisa': 1200000,
-            'split_method': 'equal',
-          },
-          'new_data': {
-            'total_paisa': 1400000,
-            'split_method': 'equal',
-          },
-          'changed_by': 'Admin Ali',
-          'client_ip': '127.0.0.1',
-          'created_at': DateTime.now().subtract(const Duration(hours: 3)).toIso8601String(),
-        },
-      ]);
-      _loading = false;
-    });
   }
 
   List<Map<String, dynamic>> get _filteredEntries {
@@ -359,7 +347,12 @@ class _AuditLogSheetState extends State<_AuditLogSheet> {
             children: [
               Text('Actor: $user', style: const TextStyle(color: Colors.white70, fontSize: 11)),
               Text(
-                'ID: ${(item['record_id'] ?? '').toString().substring(0, 8)}...',
+                () {
+                  final rawId = (item['record_id'] ?? '').toString();
+                  final shortId =
+                      rawId.length > 8 ? '${rawId.substring(0, 8)}...' : rawId;
+                  return 'ID: ${shortId.isEmpty ? 'n/a' : shortId}';
+                }(),
                 style: const TextStyle(color: Colors.white38, fontSize: 10, fontFamily: 'monospace'),
               ),
             ],
