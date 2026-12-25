@@ -206,11 +206,15 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
 
   @override
   Future<void> delete(String id) async {
+    final existing = (await localRepo.getAll())
+        .where((e) => e.id == id)
+        .firstOrNull;
     await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
       return;
     }
+    final wsId = existing?.workspaceId ?? 'default-workspace';
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -220,12 +224,12 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
       snapshot: {'id': id, 'is_deleted': true},
       clientVersion: 1,
       createdAt: DateTime.now(),
-      workspaceId: 'default-workspace',
+      workspaceId: wsId,
       userId: userId,
     );
 
     await syncQueue.enqueue(op);
-    _safeSync('default-workspace');
+    _safeSync(wsId);
   }
 
   void _safeSync(String workspaceId) {
@@ -758,4 +762,393 @@ class HybridBudgetRepository implements IBudgetRepository {
         ?.synchronize(workspaceId)
         .catchError((_) => SyncResult(success: false));
   }
+}
+
+/// Thrown when paired persistence of a [LedgerTransaction] and dependent
+/// [SharedExpense] fails (including whether rollback compensation completed).
+class PairedSaveException implements Exception {
+  PairedSaveException({
+    required this.message,
+    required this.originalError,
+    this.compensationErrors = const [],
+    this.txPersistedLocally = false,
+    this.expensePersistedLocally = false,
+    this.txQueued = false,
+    this.expenseQueued = false,
+  });
+
+  final String message;
+  final Object originalError;
+  final List<Object> compensationErrors;
+  final bool txPersistedLocally;
+  final bool expensePersistedLocally;
+  final bool txQueued;
+  final bool expenseQueued;
+
+  bool get rollbackIncomplete => compensationErrors.isNotEmpty;
+
+  @override
+  String toString() => rollbackIncomplete
+      ? '$message (rollback incomplete: ${compensationErrors.length} compensation error(s))'
+      : message;
+}
+
+/// Persists a linked [LedgerTransaction] and dependent [SharedExpense] in
+/// dependency-safe order (parent transaction before child shared expense),
+/// preventing premature sync triggers between the two records and rolling back
+/// cleanly on partial-write failure without touching unrelated records.
+///
+/// UI callbacks and navigation must run AFTER this future completes so a UI
+/// exception can never roll back committed financial records.
+Future<void> saveSharedExpenseWithTransaction({
+  required ITransactionRepository txRepo,
+  required ISharedExpenseRepository expRepo,
+  required LedgerTransaction transaction,
+  required SharedExpense expense,
+}) async {
+  if (transaction.id.trim().isEmpty || expense.id.trim().isEmpty) {
+    throw ArgumentError('Both transaction and shared expense require non-empty IDs.');
+  }
+  if (expense.transactionId != transaction.id) {
+    throw ArgumentError(
+      'SharedExpense.transactionId (${expense.transactionId}) must match LedgerTransaction.id (${transaction.id}).',
+    );
+  }
+  if (transaction.workspaceId != null &&
+      expense.workspaceId != null &&
+      transaction.workspaceId != expense.workspaceId) {
+    throw ArgumentError(
+      'Linked records must belong to the same workspace (${transaction.workspaceId} != ${expense.workspaceId}).',
+    );
+  }
+
+  final isHybridPair = txRepo is HybridTransactionRepository &&
+      expRepo is HybridSharedExpenseRepository;
+
+  if (!isHybridPair) {
+    var txSaved = false;
+    var expSaved = false;
+    try {
+      await txRepo.save(transaction);
+      txSaved = true;
+      await expRepo.save(expense);
+      expSaved = true;
+    } catch (e) {
+      final compErrors = <Object>[];
+      if (expSaved) {
+        try {
+          await expRepo.delete(expense.id);
+        } catch (ce) {
+          compErrors.add(ce);
+        }
+      }
+      if (txSaved) {
+        try {
+          await txRepo.delete(transaction.id);
+        } catch (ce) {
+          compErrors.add(ce);
+        }
+      }
+      throw PairedSaveException(
+        message: 'Could not save shared expense pair: $e',
+        originalError: e,
+        compensationErrors: compErrors,
+        txPersistedLocally: txSaved && compErrors.isNotEmpty,
+        expensePersistedLocally: expSaved && compErrors.isNotEmpty,
+      );
+    }
+    return;
+  }
+
+  final wsId =
+      transaction.workspaceId ?? expense.workspaceId ?? 'default-workspace';
+  final txLocal = txRepo.localRepo;
+  final expLocal = expRepo.localRepo;
+  final queue = txRepo.syncQueue;
+  final expQueue = expRepo.syncQueue;
+  final syncEngine = expRepo.syncEngine ?? txRepo.syncEngine;
+  final userId = expRepo.getUserId?.call() ?? txRepo.getUserId?.call();
+  final isAuthenticated = userId != null && userId.trim().isNotEmpty;
+
+  final supportsDurableStagingTx =
+      queue is HiveSyncQueue || queue is InMemorySyncQueue;
+  final supportsDurableStagingExp =
+      expQueue is HiveSyncQueue || expQueue is InMemorySyncQueue;
+  var txSavedLocally = false;
+  var expSavedLocally = false;
+  var txQueueAttempted = false;
+  var expQueueAttempted = false;
+  var txQueued = false;
+  var expQueued = false;
+  var txStillQueuedOnFailure = false;
+  var expStillQueuedOnFailure = false;
+  var staged = false;
+  PendingSyncOperation? txOp;
+  PendingSyncOperation? expOp;
+
+  Future<bool> isOpPresent(ISyncQueue q, String opId) async {
+    if (q is HiveSyncQueue && q.box.containsKey(opId)) {
+      return true;
+    }
+    final ops = await q.peekBatch(limit: 10000, workspaceId: wsId);
+    return ops.any((o) => o.id == opId);
+  }
+
+  try {
+    // 1. Local writes: parent transaction FIRST, then dependent shared expense.
+    await txLocal.save(transaction);
+    txSavedLocally = true;
+    await expLocal.save(expense);
+    expSavedLocally = true;
+
+    // 2. Signed-out local-only mode: never enqueue cloud sync operations.
+    if (!isAuthenticated) {
+      return;
+    }
+
+    // 3. Monotonic timestamps strictly after any existing queued op in workspace
+    //    so parent transaction always sorts ahead of child shared expense.
+    DateTime baseTs = DateTime.now();
+    final existingOps = await queue.peekBatch(limit: 10000, workspaceId: wsId);
+    for (final existing in existingOps) {
+      if (!baseTs.isAfter(existing.createdAt)) {
+        baseTs = existing.createdAt.add(const Duration(microseconds: 1));
+      }
+    }
+    final txTs = baseTs;
+    final expTs = txTs.add(const Duration(microseconds: 1));
+
+    const uuidGen = Uuid();
+    txOp = PendingSyncOperation(
+      id: uuidGen.v4(),
+      entityType: 'transaction',
+      entityId: transaction.id,
+      action: 'upsert',
+      snapshot: transaction.toJson(),
+      clientVersion: 1,
+      createdAt: txTs,
+      staged: supportsDurableStagingTx,
+      workspaceId: wsId,
+      userId: userId,
+    );
+    expOp = PendingSyncOperation(
+      id: uuidGen.v4(),
+      entityType: 'shared_expense',
+      entityId: expense.id,
+      action: 'upsert',
+      snapshot: expense.toJson(),
+      clientVersion: 1,
+      createdAt: expTs,
+      staged: supportsDurableStagingExp,
+      workspaceId: wsId,
+      userId: userId,
+    );
+
+    // Stage BOTH operation IDs BEFORE either write becomes visible to SyncEngine.
+    // Zero network waits occur while operations are staged.
+    if (syncEngine != null) {
+      syncEngine.stageOperations([txOp.id, expOp.id]);
+      staged = true;
+    }
+
+    // Use atomic Hive putAll batch write when both repos share a plain HiveSyncQueue;
+    // otherwise enqueue sequentially under both durable `staged: true` and the
+    // SyncEngine publication boundary. Mark attempted BEFORE awaiting so a
+    // post-write flush error still cleans up or durably gates both IDs.
+    if (identical(queue, expQueue) && queue.runtimeType == HiveSyncQueue) {
+      txQueueAttempted = true;
+      expQueueAttempted = true;
+      await (queue as HiveSyncQueue).enqueueBatch([txOp, expOp]);
+      txQueued = true;
+      expQueued = true;
+      await queue.publishBatch([txOp, expOp]);
+    } else {
+      txQueueAttempted = true;
+      await queue.enqueue(txOp);
+      txQueued = true;
+      expQueueAttempted = true;
+      await expQueue.enqueue(expOp);
+      expQueued = true;
+      if (identical(queue, expQueue)) {
+        if (queue is HiveSyncQueue) {
+          await queue.publishBatch([txOp, expOp]);
+        } else if (queue is InMemorySyncQueue) {
+          await queue.publishBatch([txOp, expOp]);
+        }
+      } else {
+        if (queue is HiveSyncQueue) {
+          await queue.publishBatch([txOp]);
+        } else if (queue is InMemorySyncQueue) {
+          await queue.publishBatch([txOp]);
+        }
+        if (expQueue is HiveSyncQueue) {
+          await expQueue.publishBatch([expOp]);
+        } else if (expQueue is InMemorySyncQueue) {
+          await expQueue.publishBatch([expOp]);
+        }
+      }
+    }
+
+    // Publish BOTH operations in-memory only after durable publish succeeded.
+    if (staged && syncEngine != null) {
+      syncEngine.publishOperations([txOp.id, expOp.id]);
+      staged = false;
+    }
+  } catch (e) {
+    final compErrors = <Object>[];
+
+    // Remove any attempted/queued child upsert (including post-write flush errors)
+    // so stale operations can never recreate rolled-back records.
+    if (expQueueAttempted && expOp != null) {
+      try {
+        if (expQueued || await isOpPresent(expQueue, expOp.id)) {
+          await expQueue.dequeue([expOp.id]);
+          if (await isOpPresent(expQueue, expOp.id)) {
+            throw StateError(
+              'Shared expense operation ${expOp.id} remained queued after dequeue.',
+            );
+          }
+        }
+        syncEngine?.releaseStagedOperations([expOp.id]);
+      } catch (ce) {
+        compErrors.add(ce);
+        expStillQueuedOnFailure = true;
+        // Best-effort ensure residual entry remains durably staged on disk.
+        try {
+          if (expQueue is HiveSyncQueue && expQueue.box.containsKey(expOp.id)) {
+            await expQueue.box.put(expOp.id, expOp.copyWith(staged: true).serialize());
+          }
+        } catch (_) {}
+        syncEngine?.blockFailedRollbackOperations([expOp.id]);
+      }
+    } else if (expOp != null) {
+      syncEngine?.releaseStagedOperations([expOp.id]);
+    }
+
+    if (txQueueAttempted && txOp != null) {
+      final wasDispatched = syncEngine != null &&
+          syncEngine.isOperationDispatchedOrInFlight(txOp.id);
+      if (staged && syncEngine != null && !wasDispatched) {
+        // Parent op was staged (unpublished) and never dispatched by SyncEngine.
+        // Check/remove even when enqueue/enqueueBatch threw after storing to box.
+        try {
+          if (txQueued || await isOpPresent(queue, txOp.id)) {
+            await queue.dequeue([txOp.id]);
+            if (await isOpPresent(queue, txOp.id)) {
+              throw StateError(
+                'Transaction operation ${txOp.id} remained queued after dequeue.',
+              );
+            }
+          }
+          syncEngine.releaseStagedOperations([txOp.id]);
+        } catch (ce) {
+          compErrors.add(ce);
+          txStillQueuedOnFailure = true;
+          // Best-effort ensure residual entry remains durably staged on disk.
+          try {
+            if (queue is HiveSyncQueue && queue.box.containsKey(txOp.id)) {
+              await queue.box.put(txOp.id, txOp.copyWith(staged: true).serialize());
+            }
+          } catch (_) {}
+          // Keep blocked so a subsequent sync cannot publish the orphaned parent.
+          syncEngine.blockFailedRollbackOperations([txOp.id]);
+        }
+      } else {
+        try {
+          final stillQueued = await isOpPresent(queue, txOp.id);
+          if (stillQueued) {
+            await queue.dequeue([txOp.id]);
+            if (await isOpPresent(queue, txOp.id)) {
+              throw StateError(
+                'Transaction operation ${txOp.id} remained queued after dequeue.',
+              );
+            }
+            syncEngine?.releaseStagedOperations([txOp.id]);
+          } else if (txQueued && !supportsDurableStagingTx) {
+            // An external drain or already-dispatched sync consumed an unstaged txOp;
+            // enqueue a workspace-scoped compensating delete so the server keeps no orphan.
+            await queue.enqueue(
+              PendingSyncOperation(
+                id: const Uuid().v4(),
+                entityType: 'transaction',
+                entityId: transaction.id,
+                action: 'delete',
+                snapshot: {'id': transaction.id, 'is_deleted': true},
+                clientVersion: 2,
+                createdAt: DateTime.now().add(const Duration(microseconds: 2)),
+                workspaceId: wsId,
+                userId: userId,
+              ),
+            );
+            syncEngine?.releaseStagedOperations([txOp.id]);
+          } else if (txQueued && wasDispatched) {
+            await queue.enqueue(
+              PendingSyncOperation(
+                id: const Uuid().v4(),
+                entityType: 'transaction',
+                entityId: transaction.id,
+                action: 'delete',
+                snapshot: {'id': transaction.id, 'is_deleted': true},
+                clientVersion: 2,
+                createdAt: DateTime.now().add(const Duration(microseconds: 2)),
+                workspaceId: wsId,
+                userId: userId,
+              ),
+            );
+            syncEngine.releaseStagedOperations([txOp.id]);
+          } else {
+            // Enqueue failed before writing txOp or external drain removed a
+            // staged op that was never dispatched.
+            syncEngine?.releaseStagedOperations([txOp.id]);
+          }
+        } catch (ce) {
+          compErrors.add(ce);
+          txStillQueuedOnFailure = true;
+          try {
+            if (queue is HiveSyncQueue && queue.box.containsKey(txOp.id)) {
+              await queue.box.put(txOp.id, txOp.copyWith(staged: true).serialize());
+            }
+          } catch (_) {}
+          syncEngine?.blockFailedRollbackOperations([txOp.id]);
+        }
+      }
+    } else if (txOp != null) {
+      syncEngine?.releaseStagedOperations([txOp.id]);
+    }
+
+    // Reverse local writes (child first, then parent).
+    if (expSavedLocally) {
+      try {
+        await expLocal.delete(expense.id);
+      } catch (ce) {
+        compErrors.add(ce);
+      }
+    }
+    if (txSavedLocally) {
+      try {
+        await txLocal.delete(transaction.id);
+      } catch (ce) {
+        compErrors.add(ce);
+      }
+    }
+
+    final rollbackIncomplete = compErrors.isNotEmpty;
+    throw PairedSaveException(
+      message: rollbackIncomplete
+          ? 'Could not save shared expense and rollback was incomplete. Please review your recent transactions: $e'
+          : 'Could not save shared expense: $e',
+      originalError: e,
+      compensationErrors: compErrors,
+      txPersistedLocally: txSavedLocally && rollbackIncomplete,
+      expensePersistedLocally: expSavedLocally && rollbackIncomplete,
+      txQueued: txStillQueuedOnFailure,
+      expenseQueued: expStillQueuedOnFailure,
+    );
+  }
+
+  // Trigger sync ONCE only after both local writes and both queue writes succeeded.
+  // A sync failure must never delete committed local financial records.
+  syncEngine
+      ?.synchronize(wsId)
+      .catchError((_) => SyncResult(success: false));
 }

@@ -24,6 +24,7 @@ import '../theme/app_theme.dart';
 import '../theme/app_animations.dart';
 import '../features/import_notes/note_import_dialog.dart';
 import '../features/shared_expenses/shared_finance_dashboard_view.dart';
+import '../features/shared_expenses/shared_expense_dedup.dart';
 import '../features/shared_expenses/shared_expense_models.dart';
 import '../features/statements/statement_export_dialog.dart';
 import '../features/budgeting/budget_models.dart';
@@ -348,6 +349,67 @@ class _UdharAppState extends State<UdharApp> {
                     setRepo.getAll(),
                   ]),
                   builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 420),
+                            child: Container(
+                              padding: const EdgeInsets.all(24),
+                              decoration: BoxDecoration(
+                                color: AppTheme.surfaceCard,
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: AppTheme.amber.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.error_outline_rounded,
+                                    color: AppTheme.amber,
+                                    size: 40,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  const Text(
+                                    'Could not load ledger data',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    '${snapshot.error}',
+                                    textAlign: TextAlign.center,
+                                    maxLines: 4,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: AppTheme.mutedLight,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 18),
+                                  FilledButton.icon(
+                                    onPressed: () => setState(() {}),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: AppTheme.emerald,
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    icon: const Icon(Icons.refresh_rounded),
+                                    label: const Text('Retry'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }
                     if (!snapshot.hasData) {
                       return const Center(child: CircularProgressIndicator());
                     }
@@ -3794,8 +3856,33 @@ class _UdharAppState extends State<UdharApp> {
     List<Person> people,
     List<Workspace> workspaces,
   ) async {
+    final expRepo = context.read<ISharedExpenseRepository>();
+    final txRepoForLink = context.read<ITransactionRepository>();
+    final workspaceExpenses = await expRepo.getAll(workspaceId: t.workspaceId);
+    final workspaceTransactions =
+        await txRepoForLink.getAll(workspaceId: t.workspaceId);
+    if (!context.mounted) return;
+
+    final linkResolution = resolveSharedExpenseLinkForTransaction(
+      transaction: t,
+      workspaceExpenses: workspaceExpenses,
+      workspaceTransactions: workspaceTransactions,
+    );
+    final hasMultipleParties = t.parties.length > 1;
+    final isExplicitlyLinked =
+        linkResolution.status == LegacyExpenseLinkStatus.explicit;
+    final isUniquelyLegacyLinked =
+        linkResolution.status == LegacyExpenseLinkStatus.legacyUnique;
+    final isAmbiguousLegacyLink =
+        linkResolution.status == LegacyExpenseLinkStatus.ambiguous;
+    final isLinkedToSharedExpense = isExplicitlyLinked;
+    final lockAllEdits = isUniquelyLegacyLinked || isAmbiguousLegacyLink;
+    final lockFinancialFields =
+        hasMultipleParties || isLinkedToSharedExpense || lockAllEdits;
+
     final descCtrl = TextEditingController(text: t.description);
-    final amtCtrl = TextEditingController(text: '${t.amount.rupees}');
+    final initialAmountText = t.amount.toDecimalString();
+    final amtCtrl = TextEditingController(text: initialAmountText);
     TransactionType selectedType = t.type;
     String? selectedPersonId =
         t.parties.isNotEmpty ? t.parties.first.personId : null;
@@ -3836,6 +3923,34 @@ class _UdharAppState extends State<UdharApp> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (lockFinancialFields) ...[
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.amber.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: AppTheme.amber.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Text(
+                          isAmbiguousLegacyLink
+                              ? 'This transaction matches multiple shared expenses. Editing is locked to avoid double-counting or corrupting allocations.'
+                              : isUniquelyLegacyLinked
+                                  ? 'This legacy transaction is paired with an unlinked shared expense. Editing is disabled here to prevent duplicate charges or stale sync updates.'
+                                  : isLinkedToSharedExpense
+                                      ? 'This transaction is linked to a shared expense. Only the description can be edited here to keep allocations consistent.'
+                                      : 'This transaction has multiple parties. Only the description can be edited here to keep party allocations consistent.',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppTheme.amber,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
                     const Text('Description / Note',
                         style: TextStyle(
                             fontSize: 11,
@@ -3844,6 +3959,7 @@ class _UdharAppState extends State<UdharApp> {
                     const SizedBox(height: 6),
                     TextField(
                       controller: descCtrl,
+                      enabled: !lockAllEdits,
                       style:
                           const TextStyle(fontSize: 13, color: Colors.white),
                       decoration: InputDecoration(
@@ -3865,7 +3981,9 @@ class _UdharAppState extends State<UdharApp> {
                     const SizedBox(height: 6),
                     TextField(
                       controller: amtCtrl,
-                      keyboardType: TextInputType.number,
+                      enabled: !lockFinancialFields,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
                       style:
                           const TextStyle(fontSize: 13, color: Colors.white),
                       decoration: InputDecoration(
@@ -3916,11 +4034,13 @@ class _UdharAppState extends State<UdharApp> {
                                   fontSize: 12, color: Colors.white)),
                         );
                       }).toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setDialogState(() => selectedType = val);
-                        }
-                      },
+                      onChanged: lockFinancialFields
+                          ? null
+                          : (val) {
+                              if (val != null) {
+                                setDialogState(() => selectedType = val);
+                              }
+                            },
                     ),
                     const SizedBox(height: 14),
                     const Text('Associated Contact',
@@ -3957,9 +4077,11 @@ class _UdharAppState extends State<UdharApp> {
                           );
                         }),
                       ],
-                      onChanged: (val) {
-                        setDialogState(() => selectedPersonId = val);
-                      },
+                      onChanged: lockFinancialFields
+                          ? null
+                          : (val) {
+                              setDialogState(() => selectedPersonId = val);
+                            },
                     ),
                     const SizedBox(height: 14),
                     const Text('Workspace',
@@ -3996,9 +4118,11 @@ class _UdharAppState extends State<UdharApp> {
                           );
                         }),
                       ],
-                      onChanged: (val) {
-                        setDialogState(() => selectedWorkspaceId = val);
-                      },
+                      onChanged: lockFinancialFields
+                          ? null
+                          : (val) {
+                              setDialogState(() => selectedWorkspaceId = val);
+                            },
                     ),
                   ],
                 ),
@@ -4015,7 +4139,6 @@ class _UdharAppState extends State<UdharApp> {
                   _confirmDeleteTransaction(context, t);
                 },
               ),
-              const Spacer(),
               TextButton(
                 onPressed: () => Navigator.pop(dialogCtx),
                 child: const Text('Cancel'),
@@ -4025,39 +4148,88 @@ class _UdharAppState extends State<UdharApp> {
                   backgroundColor: AppTheme.emerald,
                   foregroundColor: Colors.white,
                 ),
-                onPressed: () async {
+                onPressed: lockAllEdits
+                    ? null
+                    : () async {
                   final desc = descCtrl.text.trim();
-                  final rupees = int.tryParse(amtCtrl.text.trim());
-                  if (desc.isEmpty || rupees == null || rupees <= 0) {
+                  if (desc.isEmpty) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
-                          content: Text(
-                              'Please enter a valid description and amount.')),
+                          content: Text('Please enter a valid description.')),
                     );
                     return;
                   }
 
-                  final newAmount = Money.fromPaisa(rupees * 100);
+                  final amountInput = amtCtrl.text.trim();
+                  final Money newAmount;
+                  if (lockFinancialFields || amountInput == initialAmountText) {
+                    newAmount = t.amount;
+                  } else {
+                    final parsed = Money.tryParsePkr(amountInput);
+                    if (parsed == null) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Enter a positive PKR amount with up to 2 decimal places.',
+                          ),
+                        ),
+                      );
+                      return;
+                    }
+                    newAmount = parsed;
+                  }
+
                   final txRepo = context.read<ITransactionRepository>();
+
+                  final List<TransactionParty> updatedParties;
+                  if (lockFinancialFields) {
+                    // Preserve exact party list, roles, ordering, and paisa allocations.
+                    updatedParties = List<TransactionParty>.of(t.parties);
+                  } else if (selectedPersonId == null) {
+                    updatedParties = const [];
+                  } else if (t.parties.length == 1) {
+                    final first = t.parties.first;
+                    final financialUnchanged = newAmount == t.amount &&
+                        selectedType == t.type &&
+                        selectedWorkspaceId == t.workspaceId &&
+                        selectedPersonId == first.personId;
+                    updatedParties = [
+                      TransactionParty(
+                        personId: selectedPersonId!,
+                        role: first.role,
+                        // Preserve exact allocation (including null or custom amount
+                        // differing from total) when only description changed.
+                        amount: financialUnchanged ? first.amount : newAmount,
+                      ),
+                    ];
+                  } else {
+                    updatedParties = [
+                      TransactionParty(
+                        personId: selectedPersonId!,
+                        role: PartyRole.participant,
+                        amount: newAmount,
+                      ),
+                    ];
+                  }
 
                   final updated = LedgerTransaction(
                     id: t.id,
-                    workspaceId: selectedWorkspaceId,
-                    type: selectedType,
+                    workspaceId:
+                        lockFinancialFields ? t.workspaceId : selectedWorkspaceId,
+                    type: lockFinancialFields ? t.type : selectedType,
                     description: desc,
                     amount: newAmount,
                     date: t.date,
+                    paymentMethod: t.paymentMethod,
                     status: t.status,
                     category: t.category,
-                    parties: selectedPersonId != null
-                        ? [
-                            TransactionParty(
-                              personId: selectedPersonId!,
-                              role: PartyRole.participant,
-                              amount: newAmount,
-                            ),
-                          ]
-                        : const [],
+                    createdBy: t.createdBy,
+                    createdAt: t.createdAt,
+                    updatedAt: DateTime.now().toUtc(),
+                    parties: updatedParties,
+                    relatedTransactionId: t.relatedTransactionId,
+                    notes: t.notes,
+                    isDemo: t.isDemo,
                   );
 
                   final messenger = ScaffoldMessenger.of(context);

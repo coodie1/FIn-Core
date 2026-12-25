@@ -1,5 +1,6 @@
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
+import '../shared_expenses/shared_expense_dedup.dart';
 import '../shared_expenses/shared_expense_models.dart';
 import 'budget_models.dart';
 
@@ -32,9 +33,9 @@ class BudgetAnalyticsEngine {
       ].contains(t.type);
     }).toList();
 
-    // Filter shared expenses
+    // Filter shared expenses by business date (not createdAt)
     final monthExpenses = sharedExpenses.where((e) {
-      if (e.createdAt.year != year || e.createdAt.month != month) return false;
+      if (e.date.year != year || e.date.month != month) return false;
       if (workspaceId != null &&
           workspaceId != 'all' &&
           e.workspaceId != workspaceId) {
@@ -42,6 +43,13 @@ class BudgetAnalyticsEngine {
       }
       return true;
     }).toList();
+
+    // Deduplicate shared expenses via shared order-independent 1-to-1 matcher
+    // (explicit transactionId links reserved before legacy fallback matching).
+    final standaloneExpenses = selectStandaloneSharedExpenses(
+      expenses: monthExpenses,
+      transactions: monthTransactions,
+    );
 
     // Filter recurring bills
     final monthBills = recurringBills.where((b) {
@@ -68,7 +76,7 @@ class BudgetAnalyticsEngine {
     }
 
     // Include shared expenses that are not duplicate transactions
-    for (final e in monthExpenses) {
+    for (final e in standaloneExpenses) {
       final descLower = e.description.toLowerCase();
       String cat = 'Flat Shared';
       if (descLower.contains('utilit') ||
@@ -150,8 +158,8 @@ class BudgetAnalyticsEngine {
         dailyPaisaMap[day] = (dailyPaisaMap[day] ?? 0) + t.amount.paisa;
       }
     }
-    for (final e in monthExpenses) {
-      final day = e.createdAt.day;
+    for (final e in standaloneExpenses) {
+      final day = e.date.day;
       if (day >= 1 && day <= daysInMonth) {
         dailyPaisaMap[day] = (dailyPaisaMap[day] ?? 0) + e.totalAmount.paisa;
       }

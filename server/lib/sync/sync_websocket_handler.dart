@@ -37,71 +37,109 @@ class SyncWebSocketHandler {
   }
 
   void _listenToSyncChanges() {
-    _changeSubscription = syncService.changeStream.listen((event) async {
-      final targetWorkspaceId = event['workspace_id'] as String?;
-      if (targetWorkspaceId == null) return;
+    _changeSubscription = syncService.changeStream.listen(
+      (event) async {
+        try {
+          final targetWorkspaceId = event['workspace_id'] as String?;
+          if (targetWorkspaceId == null) return;
 
-      final eventWithId = Map<String, dynamic>.from(event);
-      eventWithId['event_id'] =
-          '${event['entity_id']}_${event['server_version']}';
-      final message = jsonEncode(eventWithId);
+          final eventWithId = Map<String, dynamic>.from(event);
+          eventWithId['event_id'] =
+              '${event['entity_id']}_${event['server_version']}';
+          final message = jsonEncode(eventWithId);
 
-      // Snapshot candidate clients currently subscribed to targetWorkspaceId
-      final candidateClients = List<_ClientConnection>.from(_clients)
-          .where((c) => c.subscribedWorkspaces.contains(targetWorkspaceId))
-          .toList();
+          // Snapshot candidate clients currently subscribed to targetWorkspaceId
+          final candidateClients = List<_ClientConnection>.from(_clients)
+              .where((c) => c.subscribedWorkspaces.contains(targetWorkspaceId))
+              .toList();
 
-      await Future.wait(
-        candidateClients.map((client) async {
-          // Re-verify client is still connected and subscribed
-          if (!client.subscribedWorkspaces.contains(targetWorkspaceId)) {
-            return;
-          }
+          await Future.wait(
+            candidateClients.map((client) async {
+              try {
+                // Re-verify client is still connected and subscribed
+                if (!client.subscribedWorkspaces.contains(targetWorkspaceId)) {
+                  return;
+                }
 
-          // Continuous authorization verification: verify that the subscriber is
-          // still an active, authorized member of targetWorkspaceId
-          if (jwtService != null) {
-            if (!client.isAuthenticated || client.claims == null) {
-              client.subscribedWorkspaces.remove(targetWorkspaceId);
-              _sendError(
-                client,
-                code: 'UNAUTHORIZED',
-                message:
-                    'Authentication required for workspace $targetWorkspaceId',
-                workspaceId: targetWorkspaceId,
-              );
-              return;
-            }
+                // Continuous authorization verification: verify that the subscriber is
+                // still an active, authorized member of targetWorkspaceId
+                if (jwtService != null) {
+                  if (!client.isAuthenticated || client.claims == null) {
+                    client.subscribedWorkspaces.remove(targetWorkspaceId);
+                    _sendError(
+                      client,
+                      code: 'UNAUTHORIZED',
+                      message:
+                          'Authentication required for workspace $targetWorkspaceId',
+                      workspaceId: targetWorkspaceId,
+                    );
+                    return;
+                  }
 
-            if (rbacGuard != null) {
-              final role = await rbacGuard!.resolveRole(
-                client.claims!,
-                targetWorkspaceId,
-              );
-              if (role == null) {
-                // Membership was revoked: drop subscription and notify client
-                client.subscribedWorkspaces.remove(targetWorkspaceId);
-                _sendError(
+                  if (rbacGuard != null) {
+                    final role = await rbacGuard!.resolveRole(
+                      client.claims!,
+                      targetWorkspaceId,
+                    );
+                    if (role == null) {
+                      // Membership was revoked: drop subscription and notify client
+                      client.subscribedWorkspaces.remove(targetWorkspaceId);
+                      _sendError(
+                        client,
+                        code: 'FORBIDDEN',
+                        message:
+                            'Subscription revoked: access denied to workspace $targetWorkspaceId',
+                        workspaceId: targetWorkspaceId,
+                      );
+                      return;
+                    }
+                  }
+                }
+
+                client.channel.sink.add(message);
+              } catch (_) {
+                _cleanupAndCloseConnection(
                   client,
-                  code: 'FORBIDDEN',
-                  message:
-                      'Subscription revoked: access denied to workspace $targetWorkspaceId',
-                  workspaceId: targetWorkspaceId,
+                  closeCode: 4011,
+                  closeReason: 'Delivery failed',
                 );
-                return;
               }
-            }
-          }
+            }),
+          );
+        } catch (_) {
+          // Guard against broadcast/serialization errors crashing the server
+        }
+      },
+      onError: (Object error, StackTrace stackTrace) {
+        // Absorb change-stream errors so they do not crash the process
+      },
+    );
+  }
 
-          try {
-            client.channel.sink.add(message);
-          } catch (_) {
-            client.subscribedWorkspaces.clear();
-            _clients.remove(client);
-          }
-        }),
-      );
-    });
+  void _cleanupAndCloseConnection(
+    _ClientConnection client, {
+    String? errorCode,
+    String? errorMessage,
+    int closeCode = 4001,
+    String closeReason = 'Unauthorized',
+  }) {
+    client.subscribedWorkspaces.clear();
+    _clients.remove(client);
+    if (errorCode != null && errorMessage != null) {
+      try {
+        client.channel.sink.add(
+          jsonEncode({
+            'type': 'error',
+            'code': errorCode,
+            'message': errorMessage,
+          }),
+        );
+      } catch (_) {}
+    }
+    try {
+      final closeFuture = client.channel.sink.close(closeCode, closeReason);
+      unawaited(closeFuture.catchError((_) {}));
+    } catch (_) {}
   }
 
   void _sendError(
@@ -121,8 +159,11 @@ class SyncWebSocketHandler {
       }
       client.channel.sink.add(jsonEncode(payload));
     } catch (_) {
-      client.subscribedWorkspaces.clear();
-      _clients.remove(client);
+      _cleanupAndCloseConnection(
+        client,
+        closeCode: 4011,
+        closeReason: 'Send failed',
+      );
     }
   }
 
@@ -183,14 +224,11 @@ class SyncWebSocketHandler {
               jsonEncode({'type': 'auth_success', 'user_id': claims.userId}),
             );
           } catch (_) {
-            channel.sink.add(
-              jsonEncode({
-                'type': 'error',
-                'code': 'UNAUTHORIZED',
-                'message': 'Invalid query token',
-              }),
+            _cleanupAndCloseConnection(
+              connection,
+              errorCode: 'UNAUTHORIZED',
+              errorMessage: 'Invalid query token',
             );
-            channel.sink.close(4001, 'Unauthorized');
             return;
           }
         }
@@ -206,18 +244,20 @@ class SyncWebSocketHandler {
               if (type == 'ping') {
                 channel.sink.add(jsonEncode({'type': 'pong'}));
               } else if (type == 'auth') {
-                final token = data['token'] as String?;
+                final rawToken = data['token'];
                 if (jwtService != null) {
-                  if (token == null) {
-                    channel.sink.add(
-                      jsonEncode({
-                        'type': 'error',
-                        'code': 'UNAUTHORIZED',
-                        'message': 'Token missing',
-                      }),
+                  if (rawToken is! String || rawToken.trim().isEmpty) {
+                    _cleanupAndCloseConnection(
+                      connection,
+                      errorCode: 'UNAUTHORIZED',
+                      errorMessage: rawToken == null ||
+                              (rawToken is String && rawToken.trim().isEmpty)
+                          ? 'Token missing'
+                          : 'Token must be a non-empty string',
                     );
                     return;
                   }
+                  final token = rawToken;
                   try {
                     final claims = jwtService!.verifyAccessToken(token);
                     final oldUserId = connection.claims?.userId;
@@ -236,14 +276,11 @@ class SyncWebSocketHandler {
                       }),
                     );
                   } catch (_) {
-                    channel.sink.add(
-                      jsonEncode({
-                        'type': 'error',
-                        'code': 'UNAUTHORIZED',
-                        'message': 'Invalid or expired token',
-                      }),
+                    _cleanupAndCloseConnection(
+                      connection,
+                      errorCode: 'UNAUTHORIZED',
+                      errorMessage: 'Invalid or expired token',
                     );
-                    channel.sink.close(4001, 'Unauthorized');
                   }
                 } else {
                   connection.isAuthenticated = true;

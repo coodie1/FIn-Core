@@ -732,6 +732,55 @@ class SyncService {
     return true;
   }
 
+  /// Classifies a database/infrastructure exception into a safe, stable client
+  /// message and whether the failed operation is transient (safe to retry).
+  static ({String message, bool retryable}) _classifyBatchException(
+    Object error,
+  ) {
+    if (error is TimeoutException) {
+      return (
+        message: 'Temporary database timeout. Please retry synchronization.',
+        retryable: true,
+      );
+    }
+    if (error is ServerException) {
+      final code = error.code ?? '';
+      // Connection, serialization, deadlock, insufficient resources, shutdown.
+      const transientPrefixes = ['08', '53', '57P'];
+      const transientExact = {'40001', '40P01'};
+      final isTransient = transientExact.contains(code) ||
+          transientPrefixes.any(code.startsWith);
+      if (isTransient) {
+        return (
+          message: 'Temporary database error. Please retry synchronization.',
+          retryable: true,
+        );
+      }
+      if (code == '23503') {
+        return (
+          message: 'Referenced record is missing or not yet synchronized.',
+          retryable: true,
+        );
+      }
+      if (code == '23505') {
+        return (
+          message: 'Duplicate record conflict detected.',
+          retryable: false,
+        );
+      }
+      if (code.startsWith('22') || code.startsWith('23')) {
+        return (
+          message: 'Record violates database integrity constraints.',
+          retryable: false,
+        );
+      }
+    }
+    return (
+      message: 'Temporary database error. Please retry synchronization.',
+      retryable: true,
+    );
+  }
+
   /// Push client mutations with atomic batch semantics, optimistic locking,
   /// and conflict resolution.
   /// When PostgreSQL is available, the entire batch executes within a single database
@@ -1164,12 +1213,23 @@ class SyncService {
           rolledBack: rolledBackIds,
         );
       } catch (e) {
+        final classified = _classifyBatchException(e);
+        // Log only safe diagnostics server-side (never credentials, tokens, SQL,
+        // or raw financial payloads).
+        // ignore: avoid_print
+        print(
+          '[ERROR] Sync push batch failed (workspace=$workspaceId, '
+          'type=${e.runtimeType}, retryable=${classified.retryable})',
+        );
         final failingChange = currentProcessingChange ?? changes.first;
         final conflict = SyncConflict(
           entityId: failingChange.entityId,
           entityType: failingChange.entityType,
-          resolution: 'rejected',
-          serverState: {'error': e.toString()},
+          resolution: classified.retryable ? 'retryable' : 'rejected',
+          serverState: {
+            'error': classified.message,
+            'retryable': classified.retryable,
+          },
           serverVersion: 0,
         );
         final rolledBackIds = changes

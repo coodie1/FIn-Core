@@ -53,8 +53,34 @@ class SyncRoutes {
       }
 
       final query = request.url.queryParameters;
-      final sinceVersion = int.tryParse(query['since_version'] ?? '0') ?? 0;
-      final limit = int.tryParse(query['limit'] ?? '200') ?? 200;
+      final sinceVersionRaw = query['since_version'];
+      final int sinceVersion;
+      if (sinceVersionRaw == null || sinceVersionRaw.isEmpty) {
+        sinceVersion = 0;
+      } else {
+        final parsed = int.tryParse(sinceVersionRaw);
+        if (parsed == null || parsed < 0) {
+          return ApiError.badRequest(
+            'since_version must be a non-negative integer.',
+          );
+        }
+        sinceVersion = parsed;
+      }
+
+      final limitRaw = query['limit'];
+      final int limit;
+      if (limitRaw == null || limitRaw.isEmpty) {
+        limit = 200;
+      } else {
+        final parsed = int.tryParse(limitRaw);
+        if (parsed == null || parsed <= 0) {
+          return ApiError.badRequest(
+            'limit must be a positive integer.',
+          );
+        }
+        limit = parsed > 1000 ? 1000 : parsed;
+      }
+
       final afterId = query['after_id'];
       if (afterId != null && !Validator.isValidUuid(afterId)) {
         return ApiError.badRequest('after_id must be a valid UUID');
@@ -73,8 +99,10 @@ class SyncRoutes {
           jsonEncode(pullResponse.toJson()),
           headers: {'content-type': 'application/json'},
         );
-      } on StateError catch (e) {
-        return ApiError.serviceUnavailable(e.message);
+      } on StateError {
+        return ApiError.serviceUnavailable(
+          'Sync service is temporarily unavailable.',
+        );
       }
     });
 
@@ -109,15 +137,33 @@ class SyncRoutes {
         return ApiError.badRequest('Push payload cannot be empty.');
       }
 
-      final body = jsonDecode(bodyStr);
-      if (body is! Map<String, dynamic>) {
+      final Object? decoded;
+      try {
+        decoded = jsonDecode(bodyStr);
+      } on FormatException {
+        return ApiError.badRequest('Malformed JSON payload.');
+      }
+      if (decoded is! Map<String, dynamic>) {
         return ApiError.badRequest('Expected JSON object.');
       }
 
-      final changesRaw = body['changes'] as List<dynamic>? ?? [];
-      final changes = changesRaw
-          .map((c) => SyncChange.fromJson(c as Map<String, dynamic>))
-          .toList();
+      final rawChanges = decoded['changes'];
+      if (rawChanges != null && rawChanges is! List) {
+        return ApiError.badRequest('changes must be a JSON array.');
+      }
+      final changesRaw = rawChanges as List<dynamic>? ?? const [];
+      final changes = <SyncChange>[];
+      for (int i = 0; i < changesRaw.length; i++) {
+        final item = changesRaw[i];
+        if (item is! Map) {
+          return ApiError.badRequest('changes[$i] must be a JSON object.');
+        }
+        try {
+          changes.add(SyncChange.fromJson(Map<String, dynamic>.from(item)));
+        } catch (e) {
+          return ApiError.badRequest('Invalid change object at index $i.');
+        }
+      }
 
       try {
         final pushResponse = await syncService.push(
@@ -130,8 +176,10 @@ class SyncRoutes {
           jsonEncode(pushResponse.toJson()),
           headers: {'content-type': 'application/json'},
         );
-      } on StateError catch (e) {
-        return ApiError.serviceUnavailable(e.message);
+      } on StateError {
+        return ApiError.serviceUnavailable(
+          'Sync service is temporarily unavailable.',
+        );
       }
     });
 

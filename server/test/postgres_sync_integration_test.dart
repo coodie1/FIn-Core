@@ -2534,5 +2534,78 @@ void main() {
       expect((bills.first['members'] as List).length, equals(2));
       expect(bills.first['created_at'], isNotNull);
     });
+
+    test('Phase 4R: linked ledger_transaction and shared_expense persist atomically in dependency order without FK rejection', () async {
+      final txId = uuid.v4();
+      final expId = uuid.v4();
+      final pushReq = Request(
+        'POST',
+        Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+        body: jsonEncode({
+          'changes': [
+            {
+              'entity_type': 'transaction',
+              'entity_id': txId,
+              'action': 'upsert',
+              'client_version': 1,
+              'client_timestamp': '2026-12-25T08:00:00.000Z',
+              'data': {
+                'id': txId,
+                'workspace_id': ws1Id,
+                'type': 'sharedExpense',
+                'description': 'Phase 4R Linked Dinner',
+                'amount_paisa': 12345,
+                'currency_code': 'PKR',
+                'date': '2026-12-25T08:00:00.000Z',
+                'status': 'confirmed',
+                'parties': [
+                  {
+                    'person_id': person1Id,
+                    'role': 'payer',
+                    'amount_paisa': 12345,
+                    'currency_code': 'PKR',
+                  },
+                ],
+              },
+            },
+            {
+              'entity_type': 'shared_expense',
+              'entity_id': expId,
+              'action': 'upsert',
+              'client_version': 1,
+              'client_timestamp': '2026-12-25T08:00:00.000001Z',
+              'data': {
+                'id': expId,
+                'workspace_id': ws1Id,
+                'transaction_id': txId,
+                'description': 'Phase 4R Linked Dinner',
+                'total_paisa': 12345,
+                'currency_code': 'PKR',
+                'split_method': 'equal',
+                'date': '2026-12-25T08:00:00.000Z',
+                'participants': [
+                  {
+                    'person_id': person1Id,
+                    'assigned_share_paisa': 12345,
+                    'actual_contribution_paisa': 12345,
+                    'currency_code': 'PKR',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        headers: {
+          'Authorization': 'Bearer $tokenUser1',
+          'content-type': 'application/json',
+        },
+      );
+
+      final res = await app.handler(pushReq);
+      expect(res.statusCode, equals(200));
+      final body = jsonDecode(await res.readAsString());
+      expect(body['conflicts'], isEmpty);
+      expect(body['accepted'], hasLength(2));
+    });
   });
 }

@@ -19,6 +19,8 @@ class PendingSyncOperation {
   final int clientVersion;
   final DateTime createdAt;
   final int retryCount;
+  final int transientRetryCount;
+  final bool staged;
   final String workspaceId;
   final String? userId;
   final String? storageKey;
@@ -33,6 +35,8 @@ class PendingSyncOperation {
     required this.clientVersion,
     required this.createdAt,
     this.retryCount = 0,
+    this.transientRetryCount = 0,
+    this.staged = false,
     required this.workspaceId,
     this.userId,
     this.storageKey,
@@ -43,6 +47,8 @@ class PendingSyncOperation {
 
   PendingSyncOperation copyWith({
     int? retryCount,
+    int? transientRetryCount,
+    bool? staged,
     String? userId,
     String? storageKey,
     String? rawPayload,
@@ -56,6 +62,8 @@ class PendingSyncOperation {
       clientVersion: clientVersion,
       createdAt: createdAt,
       retryCount: retryCount ?? this.retryCount,
+      transientRetryCount: transientRetryCount ?? this.transientRetryCount,
+      staged: staged ?? this.staged,
       workspaceId: workspaceId,
       userId: userId ?? this.userId,
       storageKey: storageKey ?? this.storageKey,
@@ -64,6 +72,12 @@ class PendingSyncOperation {
   }
 
   factory PendingSyncOperation.fromJson(Map<String, dynamic> json) {
+    final rawStaged = json['staged'];
+    if (rawStaged != null && rawStaged is! bool) {
+      throw const FormatException(
+        'Invalid staged flag in PendingSyncOperation JSON.',
+      );
+    }
     return PendingSyncOperation(
       id: json['id'] as String,
       entityType: json['entity_type'] as String,
@@ -73,6 +87,8 @@ class PendingSyncOperation {
       clientVersion: json['client_version'] as int? ?? 1,
       createdAt: DateTime.parse(json['created_at'] as String),
       retryCount: json['retry_count'] as int? ?? 0,
+      transientRetryCount: json['transient_retry_count'] as int? ?? 0,
+      staged: rawStaged == true,
       workspaceId: json['workspace_id'] as String,
       userId: json['user_id'] as String?,
     );
@@ -87,6 +103,9 @@ class PendingSyncOperation {
         'client_version': clientVersion,
         'created_at': createdAt.toIso8601String(),
         'retry_count': retryCount,
+        if (transientRetryCount > 0)
+          'transient_retry_count': transientRetryCount,
+        if (staged) 'staged': true,
         'workspace_id': workspaceId,
         if (userId != null) 'user_id': userId,
       };

@@ -1,8 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:uuid/uuid.dart';
 
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
+import '../../data/repositories/hybrid_repositories.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
@@ -268,8 +270,40 @@ class _AddSharedExpenseDialogWidgetState
       AdvancedSplitType.shares => SplitMethod.custom,
     };
 
-    final sharedExpense = SharedExpense(
+    const uuid = Uuid();
+    final txId = uuid.v4();
+    final expenseId = uuid.v4();
+
+    final linkedTransaction = LedgerTransaction(
+      id: txId,
       workspaceId: _selectedWorkspaceId,
+      type: TransactionType.sharedExpense,
+      description: desc,
+      amount: total,
+      category: _selectedCategory,
+      date: _selectedDate,
+      parties: [
+        for (final p in participants) ...[
+          if (p.actualContribution.paisa > 0)
+            TransactionParty(
+              personId: p.personId,
+              role: PartyRole.payer,
+              amount: p.actualContribution,
+            ),
+          if (p.assignedShare.paisa > 0)
+            TransactionParty(
+              personId: p.personId,
+              role: PartyRole.participant,
+              amount: p.assignedShare,
+            ),
+        ]
+      ],
+    );
+
+    final sharedExpense = SharedExpense(
+      id: expenseId,
+      workspaceId: _selectedWorkspaceId,
+      transactionId: txId,
       description: desc,
       totalAmount: total,
       splitMethod: splitMethodEnum,
@@ -282,44 +316,38 @@ class _AddSharedExpenseDialogWidgetState
     final messenger = ScaffoldMessenger.of(context);
 
     try {
-      await expRepo.save(sharedExpense);
-
-      // Save corresponding LedgerTransaction for bookkeeping
-      await txRepo.save(
-        LedgerTransaction(
-          workspaceId: _selectedWorkspaceId,
-          type: TransactionType.sharedExpense,
-          description: desc,
-          amount: total,
-          category: _selectedCategory,
-          date: _selectedDate,
-          parties: [
-            for (final p in participants) ...[
-              if (p.actualContribution.paisa > 0)
-                TransactionParty(
-                  personId: p.personId,
-                  role: PartyRole.payer,
-                  amount: p.actualContribution,
-                ),
-              if (p.assignedShare.paisa > 0)
-                TransactionParty(
-                  personId: p.personId,
-                  role: PartyRole.participant,
-                  amount: p.assignedShare,
-                ),
-            ]
-          ],
-        ),
+      await saveSharedExpenseWithTransaction(
+        txRepo: txRepo,
+        expRepo: expRepo,
+        transaction: linkedTransaction,
+        expense: sharedExpense,
       );
-
-      widget.onExpenseAdded();
-      if (mounted) Navigator.of(context).pop();
     } catch (e) {
       if (!mounted) return;
+      final message = e is PairedSaveException
+          ? e.message
+          : 'Could not save shared expense: $e';
       messenger.showSnackBar(
-        SnackBar(content: Text('Could not save shared expense: $e')),
+        SnackBar(content: Text(message)),
+      );
+      return;
+    }
+
+    // Post-save UI callbacks and navigation run strictly outside the financial
+    // rollback boundary so UI errors can never delete committed data.
+    try {
+      widget.onExpenseAdded();
+    } catch (uiErr, st) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: uiErr,
+          stack: st,
+          library: 'udhar_book',
+          context: ErrorDescription('while running onExpenseAdded callback'),
+        ),
       );
     }
+    if (mounted) Navigator.of(context).pop();
   }
 
   @override
