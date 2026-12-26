@@ -52,6 +52,9 @@ jobs:
           chmod +x scripts/test_postgres_rls.sh
           ./scripts/test_postgres_rls.sh
 
+      - name: Verify production server Docker image builds with pinned SDK and lockfile
+        run: docker build -f server/Dockerfile -t udharbook-server:ci .
+
   flutter-client-validation:
     name: Flutter Client Quality & Security Suite
     runs-on: ubuntu-latest

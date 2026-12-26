@@ -1995,5 +1995,115 @@ void main() {
       expect(res2.status, SessionRestoreStatus.reauthRequired);
       expect(refreshCalls, 1);
     });
+
+    test('Post-merge Task 5: lost refresh response after server rotation preserves encrypted data and terminates safely on replay rejection', () async {
+      final secureStoreBacking = InMemorySecureKeyStore();
+      final cipher =
+          await HiveEncryptionService(keyStore: secureStoreBacking).getCipher();
+      final boxes = await openAllEncryptedBoxes(cipher);
+      final queue =
+          HiveSyncQueue(boxes.syncQueueBox, quarantineBox: boxes.quarantineBox);
+      await boxes.transactions.put('tx-lost', '{"id":"tx-lost"}');
+      await boxes.quarantineBox.put('q-lost', '{"bad":"entry"}');
+      await queue.enqueue(
+        PendingSyncOperation(
+          id: 'op-lost',
+          entityType: 'transaction',
+          entityId: 'tx-lost',
+          action: 'upsert',
+          snapshot: {'id': 'tx-lost', 'amount_paisa': 25000},
+          clientVersion: 1,
+          createdAt: DateTime.now().toUtc(),
+          workspaceId: 'ws-lost',
+        ),
+      );
+
+      final sessionStore = SecureSessionStore(keyStore: secureStoreBacking);
+      await sessionStore.writeSession(
+        PersistedAuthSession(
+          accessToken: 'acc-expired',
+          refreshToken: 'ref-spent-lost',
+          sessionId: 'sess-lost',
+          deviceId: 'dev-lost',
+          backendUserId: 'user-lost',
+          firebaseUid: 'fb-lost',
+          displayName: 'Lost Resp User',
+          email: 'lost@udharbook.app',
+          workspaces: const {'ws-lost': 'owner'},
+          savedAt: DateTime.now().toUtc(),
+        ),
+      );
+      await sessionStore.writeStorageOwner(
+        const StorageOwnerRecord(
+          backendUserId: 'user-lost',
+          firebaseUid: 'fb-lost',
+          displayName: 'Lost Resp User',
+          email: 'lost@udharbook.app',
+        ),
+      );
+
+      // Simulate server state: ref-spent-lost gets consumed on attempt 1, response lost.
+      var tokenConsumedOnServer = false;
+      var familyRevokedOnServer = false;
+      var refreshCalls = 0;
+      final serverClient = MockClient((req) async {
+        if (req.url.path == '/api/v1/auth/me') {
+          return http.Response('{"error":"expired"}', 401);
+        }
+        if (req.url.path == '/api/v1/auth/refresh') {
+          refreshCalls++;
+          if (!tokenConsumedOnServer) {
+            tokenConsumedOnServer = true;
+            // Server committed rotation but response dropped in transit.
+            throw const SocketException('Connection reset before response');
+          }
+          // Second attempt replays spent token -> server revokes family & returns 401.
+          familyRevokedOnServer = true;
+          return http.Response('{"error":"Invalid or expired refresh token."}', 401);
+        }
+        return http.Response('{}', 404);
+      });
+
+      final fb = _TestFirebaseGateway(
+        currentUser: const FirebaseIdentityUser(
+          uid: 'fb-lost',
+          email: 'lost@udharbook.app',
+          emailVerified: true,
+        ),
+      );
+      final auth = AuthSessionService(
+        firebaseGateway: fb,
+        sessionStore: sessionStore,
+      );
+
+      // Attempt 1: lost response -> offlineRecoverable, all encrypted data preserved.
+      final res1 = await auth.restoreSession(client: serverClient);
+      expect(res1.status, SessionRestoreStatus.offlineRecoverable);
+      expect(tokenConsumedOnServer, isTrue);
+      expect(refreshCalls, 1);
+      expect(boxes.transactions.containsKey('tx-lost'), isTrue);
+      expect(boxes.quarantineBox.containsKey('q-lost'), isTrue);
+      expect(await queue.count(), 1);
+      expect((await sessionStore.readStorageOwner())?.backendUserId, 'user-lost');
+
+      // Attempt 2: replay triggers server family revocation -> reauthRequired & cleared.
+      final res2 = await auth.restoreSession(client: serverClient);
+      expect(res2.status, SessionRestoreStatus.reauthRequired);
+      expect(familyRevokedOnServer, isTrue);
+      expect(refreshCalls, 2);
+      expect((await sessionStore.readSession()).session, isNull);
+      expect(boxes.transactions.containsKey('tx-lost'), isTrue);
+      expect(boxes.quarantineBox.containsKey('q-lost'), isTrue);
+      expect(await queue.count(), 1);
+      expect((await sessionStore.readStorageOwner())?.backendUserId, 'user-lost');
+
+      // Attempt 3: restart never replays again.
+      final res3 = await AuthSessionService(
+        firebaseGateway: fb,
+        sessionStore: sessionStore,
+      ).restoreSession(client: serverClient);
+      expect(res3.status, SessionRestoreStatus.reauthRequired);
+      expect(refreshCalls, 2);
+    });
   });
 }
