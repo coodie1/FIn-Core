@@ -210,7 +210,7 @@ class AuthRoutes {
               'SELECT is_active FROM users WHERE id = \$1',
               parameters: [userId],
             );
-            if (activeResult.isNotEmpty && activeResult.first[0] == false) {
+            if (activeResult.isNotEmpty && activeResult.first[0] != true) {
               return null;
             }
             return await session.execute(
@@ -430,7 +430,7 @@ class AuthRoutes {
               String? email;
               if (userResult.isNotEmpty) {
                 email = userResult.first[0]?.toString();
-                if (userResult.first.length > 1 && userResult.first[1] == false) {
+                if (userResult.first.length > 1 && userResult.first[1] != true) {
                   await session.execute(
                     '''
                     UPDATE refresh_tokens

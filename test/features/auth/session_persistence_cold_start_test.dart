@@ -1917,6 +1917,83 @@ void main() {
       expect(auth.refreshToken, isNull);
       expect((await sessionStore.readSession()).session, isNull);
     });
+
+    test('Task 5A: writeSession failure during restoreSession clears old consumed credential so restart cannot replay it', () async {
+      final secureStoreBacking = InMemorySecureKeyStore();
+      final sessionStore = SecureSessionStore(keyStore: secureStoreBacking);
+      await sessionStore.writeSession(
+        PersistedAuthSession(
+          accessToken: 'acc-expired',
+          refreshToken: 'ref-consumed',
+          sessionId: 'sess-5a',
+          deviceId: 'dev-5a',
+          backendUserId: 'user-5a',
+          firebaseUid: 'fb-5a',
+          displayName: 'User 5A',
+          email: 'u5a@udharbook.app',
+          workspaces: const {'ws-1': 'owner'},
+          savedAt: DateTime.now().toUtc(),
+        ),
+      );
+      await sessionStore.writeStorageOwner(
+        const StorageOwnerRecord(
+          backendUserId: 'user-5a',
+          firebaseUid: 'fb-5a',
+          displayName: 'User 5A',
+          email: 'u5a@udharbook.app',
+        ),
+      );
+
+      final fb = _TestFirebaseGateway(
+        currentUser: const FirebaseIdentityUser(
+          uid: 'fb-5a',
+          email: 'u5a@udharbook.app',
+          emailVerified: true,
+        ),
+      );
+      final auth = AuthSessionService(
+        firebaseGateway: fb,
+        sessionStore: sessionStore,
+      );
+
+      var refreshCalls = 0;
+      secureStoreBacking.failWrites = true;
+      final res1 = await auth.restoreSession(
+        client: MockClient((req) async {
+          if (req.url.path == '/api/v1/auth/me') {
+            return http.Response('{"error":"expired"}', 401);
+          }
+          if (req.url.path == '/api/v1/auth/refresh') {
+            refreshCalls++;
+            return http.Response(
+              jsonEncode({'access_token': 'acc-new', 'refresh_token': 'ref-new'}),
+              200,
+              headers: {'content-type': 'application/json'},
+            );
+          }
+          return http.Response('{}', 404);
+        }),
+      );
+      secureStoreBacking.failWrites = false;
+
+      expect(refreshCalls, 1);
+      expect(res1.status, SessionRestoreStatus.reauthRequired);
+      expect((await sessionStore.readSession()).session, isNull);
+      expect((await sessionStore.readStorageOwner())?.backendUserId, 'user-5a');
+
+      // Simulated cold restart must NOT replay ref-consumed.
+      final auth2 = AuthSessionService(
+        firebaseGateway: fb,
+        sessionStore: sessionStore,
+      );
+      final res2 = await auth2.restoreSession(
+        client: MockClient((_) async {
+          refreshCalls++;
+          return http.Response('{}', 200);
+        }),
+      );
+      expect(res2.status, SessionRestoreStatus.reauthRequired);
+      expect(refreshCalls, 1);
+    });
   });
 }
-

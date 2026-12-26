@@ -93,7 +93,7 @@ class RbacGuard {
             WHERE wm.workspace_id = $1::uuid
               AND wm.user_id = $2::uuid
               AND wm.is_active = TRUE
-              AND COALESCE(u.is_active, TRUE) IS TRUE
+              AND u.is_active IS TRUE
             ''',
             parameters: [workspaceId, auth.userId],
           );

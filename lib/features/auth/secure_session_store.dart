@@ -389,4 +389,3 @@ class SecureSessionStore {
   /// Removes storage ownership metadata after deliberate local data wipe.
   Future<void> clearStorageOwner() => _deleteVerified(storageOwnerKey);
 }
-

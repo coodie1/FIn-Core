@@ -723,5 +723,98 @@ void main() {
       expect(res.statusCode, equals(403));
       expect(familyRevoked, isTrue);
     });
+
+    test('POST /api/v1/auth/login and /refresh fail closed (403) when users.is_active IS NULL', () async {
+      final userId = uuid.v4();
+      final tokenId = uuid.v4();
+      final familyId = uuid.v4();
+      final pair = jwtService.generateTokenPair(
+        JwtUserClaims(
+          userId: userId,
+          email: 'nullactive@udharbook.app',
+          workspaces: const {},
+          deviceId: 'dev-null',
+        ),
+        jti: tokenId,
+        familyId: familyId,
+      );
+      var familyRevoked = false;
+
+      final spyDb = _SpyDbService(
+        testConfig,
+        onPoolExecute: (query, params) async {
+          if (query.toString().contains('upsert_authenticated_user')) {
+            return _fakeResult([
+              [userId],
+            ]);
+          }
+          return _fakeResult(const []);
+        },
+        onUserContextExecute: (uid, query, params) async {
+          final q = query.toString();
+          if (q.contains('SELECT is_active FROM users')) {
+            return _fakeResult([
+              [null],
+            ]);
+          }
+          if (q.contains('SELECT id, user_id, family_id')) {
+            return _fakeResult([
+              [
+                tokenId,
+                userId,
+                familyId,
+                'dev-null',
+                false,
+                false,
+                DateTime.now().add(const Duration(days: 7)),
+              ],
+            ]);
+          }
+          if (q.contains('SELECT email, is_active FROM users')) {
+            return _fakeResult([
+              ['nullactive@udharbook.app', null],
+            ]);
+          }
+          if (q.contains('SET is_revoked = TRUE')) {
+            familyRevoked = true;
+            return _fakeResult(const []);
+          }
+          return _fakeResult(const []);
+        },
+      );
+
+      final authRoutes = AuthRoutes(
+        firebaseVerifier: FirebaseVerifier(testConfig),
+        jwtService: jwtService,
+        dbService: spyDb,
+        auditService: AuditService(dbService: spyDb),
+      );
+
+      final loginRes = await authRoutes.router.call(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/auth/login'),
+          body: jsonEncode({
+            'idToken': 'mock-null-uid:nullactive@udharbook.app:Null Active',
+          }),
+          headers: {'content-type': 'application/json'},
+        ),
+      );
+      expect(loginRes.statusCode, equals(403));
+
+      final refreshRes = await authRoutes.router.call(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/auth/refresh'),
+          body: jsonEncode({
+            'refreshToken': pair.refreshToken,
+            'deviceId': 'dev-null',
+          }),
+          headers: {'content-type': 'application/json'},
+        ),
+      );
+      expect(refreshRes.statusCode, equals(403));
+      expect(familyRevoked, isTrue);
+    });
   });
 }

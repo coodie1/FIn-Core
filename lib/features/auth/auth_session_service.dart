@@ -785,7 +785,24 @@ class AuthSessionService extends ChangeNotifier {
           refreshToken: refreshOutcome.refreshToken,
           savedAt: DateTime.now().toUtc(),
         );
-        await _sessionStore.writeSession(activeSession);
+        try {
+          await _sessionStore.writeSession(activeSession);
+        } catch (_) {
+          // Server already consumed the old refresh token; clear it so a
+          // subsequent restart cannot replay the spent credential.
+          try {
+            await _sessionStore.clearSession();
+          } catch (_) {}
+          _securityManager?.markSessionRevoked();
+          const res = SessionRestoreResult(
+            status: SessionRestoreStatus.reauthRequired,
+            message:
+                'Could not save renewed session securely. Please sign in again. Your local data is preserved.',
+          );
+          _lastRestoreResult = res;
+          notifyListeners();
+          return res;
+        }
 
         meOutcome = await _validateWithMeEndpoint(
           activeSession.accessToken,

@@ -94,9 +94,9 @@ class DbService {
         if (rows.isEmpty) {
           return UserActiveStatus.inactive;
         }
-        return rows.first[0] == false
-            ? UserActiveStatus.inactive
-            : UserActiveStatus.active;
+        return rows.first[0] == true
+            ? UserActiveStatus.active
+            : UserActiveStatus.inactive;
       } catch (_) {
         return UserActiveStatus.unavailable;
       }
