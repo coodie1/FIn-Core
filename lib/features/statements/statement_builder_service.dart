@@ -116,6 +116,7 @@ class StatementBuilderService {
     StatementPeriod period = StatementPeriod.thisMonth,
     PaymentDetails? paymentDetails,
     DateTime? referenceDate,
+    bool filterByWorkspace = true,
   }) {
     final now = referenceDate ?? DateTime.now();
     DateTime startDate;
@@ -136,13 +137,13 @@ class StatementBuilderService {
     }
 
     final wsTxs = allTransactions.where((t) {
-      return t.workspaceId == workspace.id &&
+      return (!filterByWorkspace || t.workspaceId == workspace.id) &&
           !t.date.isBefore(startDate) &&
           !t.date.isAfter(endDate);
     }).toList();
 
     final wsPeriodExpenses = sharedExpenses.where((e) {
-      return e.workspaceId == workspace.id &&
+      return (!filterByWorkspace || e.workspaceId == workspace.id) &&
           !e.date.isBefore(startDate) &&
           !e.date.isAfter(endDate);
     }).toList();
@@ -199,7 +200,7 @@ class StatementBuilderService {
     // member isPaid flags.
     final scheduledObligations = <ScheduledBillObligation>[];
     for (final b in recurringBills) {
-      if (b.workspaceId != workspace.id) continue;
+      if (filterByWorkspace && b.workspaceId != workspace.id) continue;
       if (b.nextDueDate.isBefore(startDate) || b.nextDueDate.isAfter(endDate)) {
         continue;
       }

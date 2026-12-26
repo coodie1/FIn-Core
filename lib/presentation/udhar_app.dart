@@ -771,142 +771,271 @@ class _UdharAppState extends State<UdharApp> {
         ? _activeWorkspaceName
         : 'All workspaces';
 
-    return Padding(
-      padding: EdgeInsets.fromLTRB(
-          wide ? 28 : 16, wide ? 16 : 12, wide ? 32 : 16, 12),
-      child: Row(
-        children: [
-          if (!wide) ...[
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: AppTheme.emerald,
-                borderRadius: BorderRadius.circular(10),
-                boxShadow: [
-                  BoxShadow(
-                    color: AppTheme.emerald.withValues(alpha: 0.3),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
+    final workspaceDropdown = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+      decoration: BoxDecoration(
+        color: AppTheme.surfaceCard,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: AppTheme.borderColor),
+      ),
+      child: DropdownButtonHideUnderline(
+        child: DropdownButton<String>(
+          dropdownColor: AppTheme.darkTeal,
+          value: value,
+          isDense: true,
+          items: names.map((x) {
+            return DropdownMenuItem(
+              value: x,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.grid_view_rounded,
+                      size: 13, color: AppTheme.brightEmerald),
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: wide ? 140 : 120),
+                    child: Text(
+                      x,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600),
+                    ),
                   ),
                 ],
               ),
-              child: const Icon(Icons.account_balance_wallet_rounded,
-                  color: Colors.white, size: 18),
-            ),
-            const SizedBox(width: 8),
-            const Text('udharbook',
-                style: TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5)),
-            const Spacer(),
-          ] else ...[
-            Text(_todayLabel(),
-                style: const TextStyle(
-                    color: AppTheme.mutedLight,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500)),
-            const Spacer(),
-          ],
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-            decoration: BoxDecoration(
-              color: AppTheme.surfaceCard,
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppTheme.borderColor),
-            ),
-            child: DropdownButtonHideUnderline(
-              child: DropdownButton<String>(
-                dropdownColor: AppTheme.darkTeal,
-                value: value,
-                isDense: true,
-                items: names.map((x) {
-                  return DropdownMenuItem(
-                    value: x,
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const Icon(Icons.grid_view_rounded,
-                            size: 13, color: AppTheme.brightEmerald),
-                        const SizedBox(width: 6),
-                        ConstrainedBox(
-                          constraints:
-                              BoxConstraints(maxWidth: wide ? 140 : 85),
-                          child: Text(
-                            x,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                }).toList(),
-                onChanged: (v) => setState(
-                    () => _activeWorkspaceName = v ?? 'All workspaces'),
+            );
+          }).toList(),
+          onChanged: (v) =>
+              setState(() => _activeWorkspaceName = v ?? 'All workspaces'),
+        ),
+      ),
+    );
+
+    final syncIndicator = SyncStatusIndicator(
+      syncEngine: context.watch<SyncEngine>(),
+      activeWorkspaceId: workspaces
+              .where((w) => w.name == _activeWorkspaceName)
+              .firstOrNull
+              ?.id ??
+          'default-workspace',
+    );
+
+    final workspaceActions = <Widget>[
+      if (workspaces.any((w) => w.name == _activeWorkspaceName)) ...[
+        IconButton(
+          tooltip: 'Invite member to workspace',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.group_add_rounded,
+              size: 19, color: AppTheme.brightEmerald),
+          onPressed: () {
+            final ws =
+                workspaces.firstWhere((w) => w.name == _activeWorkspaceName);
+            InvitationDialogs.showInviteModal(
+              context,
+              workspaceId: ws.id,
+              workspaceName: ws.name,
+              authService: context.read<AuthSessionService>(),
+            );
+          },
+        ),
+        IconButton(
+          tooltip: 'Manage workspace members',
+          visualDensity: VisualDensity.compact,
+          icon: const Icon(Icons.people_outline_rounded,
+              size: 19, color: AppTheme.mutedLight),
+          onPressed: () {
+            final ws =
+                workspaces.firstWhere((w) => w.name == _activeWorkspaceName);
+            InvitationDialogs.showManageMembersModal(
+              context,
+              workspaceId: ws.id,
+              workspaceName: ws.name,
+              authService: context.read<AuthSessionService>(),
+            );
+          },
+        ),
+      ],
+      IconButton(
+        tooltip: 'Join workspace with code',
+        visualDensity: VisualDensity.compact,
+        icon: const Icon(Icons.vpn_key_outlined,
+            size: 18, color: AppTheme.mutedLight),
+        onPressed: () {
+          InvitationDialogs.showJoinModal(
+            context,
+            authService: context.read<AuthSessionService>(),
+            onJoined: () => setState(() {}),
+          );
+        },
+      ),
+    ];
+
+    final settingsButton = PopupMenuButton<String>(
+      tooltip: 'Settings & data',
+      icon: const Icon(Icons.settings_outlined,
+          size: 20, color: AppTheme.mutedLight),
+      padding: EdgeInsets.zero,
+      color: AppTheme.darkTeal,
+      constraints: const BoxConstraints(),
+      onSelected: (action) {
+        if (action == 'export' && isBackupIoSupported) _exportBackup();
+        if (action == 'import' && isBackupIoSupported) _importBackup();
+        if (action == 'reset' && kDebugMode) _confirmResetData();
+        if (action == 'audit_log') {
+          if (workspaces.isEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                    'Create or join a workspace to view its audit trail.'),
+              ),
+            );
+            return;
+          }
+          final ws = workspaces.firstWhere(
+            (w) => w.name == _activeWorkspaceName,
+            orElse: () => workspaces.first,
+          );
+          AuditLogDialog.show(
+            context,
+            workspaceId: ws.id,
+            workspaceName: ws.name,
+            authService: context.read<AuthSessionService>(),
+          );
+        }
+      },
+      itemBuilder: (context) => [
+        if (!wide && kDebugMode)
+          const PopupMenuItem(
+              value: 'reset',
+              child: Text('Reset sample data',
+                  style: TextStyle(color: Colors.white))),
+        if (isBackupIoSupported) ...[
+          const PopupMenuItem(
+              value: 'export',
+              child: Text('Export backup',
+                  style: TextStyle(color: Colors.white))),
+          const PopupMenuItem(
+              value: 'import',
+              child: Text('Import backup',
+                  style: TextStyle(color: Colors.white))),
+        ],
+        const PopupMenuItem(
+            value: 'audit_log',
+            child: Row(
+              children: [
+                Icon(Icons.security_rounded,
+                    size: 16, color: AppTheme.softEmerald),
+                SizedBox(width: 8),
+                Text('Audit Trail', style: TextStyle(color: Colors.white)),
+              ],
+            )),
+      ],
+    );
+
+    final avatarButton = Consumer<AuthSessionService>(
+      builder: (context, auth, _) {
+        return InkWell(
+          borderRadius: BorderRadius.circular(16),
+          onTap: () {
+            if (auth.isAuthenticated) {
+              AuthDialogs.showProfileModal(context, auth);
+            } else {
+              AuthDialogs.showLoginModal(context, auth);
+            }
+          },
+          child: CircleAvatar(
+            radius: 14,
+            backgroundColor: auth.isAuthenticated
+                ? AppTheme.emerald
+                : AppTheme.surfaceCard,
+            child: Text(
+              auth.currentUser?.displayName.isNotEmpty == true
+                  ? auth.currentUser!.displayName[0].toUpperCase()
+                  : 'U',
+              style: TextStyle(
+                color: auth.isAuthenticated
+                    ? Colors.white
+                    : AppTheme.brightEmerald,
+                fontWeight: FontWeight.bold,
+                fontSize: 11,
               ),
             ),
           ),
-          const SizedBox(width: 8),
-          SyncStatusIndicator(
-            syncEngine: context.watch<SyncEngine>(),
-            activeWorkspaceId: workspaces
-                    .where((w) => w.name == _activeWorkspaceName)
-                    .firstOrNull
-                    ?.id ??
-                'default-workspace',
-          ),
-          if (workspaces.any((w) => w.name == _activeWorkspaceName)) ...[
-            const SizedBox(width: 4),
-            IconButton(
-              tooltip: 'Invite member to workspace',
-              icon: const Icon(Icons.group_add_rounded,
-                  size: 19, color: AppTheme.brightEmerald),
-              onPressed: () {
-                final ws = workspaces
-                    .firstWhere((w) => w.name == _activeWorkspaceName);
-                InvitationDialogs.showInviteModal(
-                  context,
-                  workspaceId: ws.id,
-                  workspaceName: ws.name,
-                  authService: context.read<AuthSessionService>(),
-                );
-              },
+        );
+      },
+    );
+
+    if (!wide) {
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Container(
+                  width: 32,
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: AppTheme.emerald,
+                    borderRadius: BorderRadius.circular(10),
+                    boxShadow: [
+                      BoxShadow(
+                        color: AppTheme.emerald.withValues(alpha: 0.3),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: const Icon(Icons.account_balance_wallet_rounded,
+                      color: Colors.white, size: 18),
+                ),
+                const SizedBox(width: 8),
+                const Text('udharbook',
+                    style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.5)),
+                const Spacer(),
+                syncIndicator,
+                const SizedBox(width: 8),
+                settingsButton,
+                const SizedBox(width: 8),
+                avatarButton,
+              ],
             ),
-            IconButton(
-              tooltip: 'Manage workspace members',
-              icon: const Icon(Icons.people_outline_rounded,
-                  size: 19, color: AppTheme.mutedLight),
-              onPressed: () {
-                final ws = workspaces
-                    .firstWhere((w) => w.name == _activeWorkspaceName);
-                InvitationDialogs.showManageMembersModal(
-                  context,
-                  workspaceId: ws.id,
-                  workspaceName: ws.name,
-                  authService: context.read<AuthSessionService>(),
-                );
-              },
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Flexible(child: workspaceDropdown),
+                const Spacer(),
+                ...workspaceActions,
+              ],
             ),
           ],
-          IconButton(
-            tooltip: 'Join workspace with code',
-            icon: const Icon(Icons.vpn_key_outlined,
-                size: 18, color: AppTheme.mutedLight),
-            onPressed: () {
-              InvitationDialogs.showJoinModal(
-                context,
-                authService: context.read<AuthSessionService>(),
-                onJoined: () => setState(() {}),
-              );
-            },
-          ),
-          if (wide && kDebugMode) ...[
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(28, 16, 32, 12),
+      child: Row(
+        children: [
+          Text(_todayLabel(),
+              style: const TextStyle(
+                  color: AppTheme.mutedLight,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500)),
+          const Spacer(),
+          workspaceDropdown,
+          const SizedBox(width: 8),
+          syncIndicator,
+          const SizedBox(width: 4),
+          ...workspaceActions,
+          if (kDebugMode) ...[
             const SizedBox(width: 4),
             IconButton(
               tooltip: 'Reset sample data',
@@ -915,100 +1044,9 @@ class _UdharAppState extends State<UdharApp> {
               onPressed: _confirmResetData,
             ),
           ],
-          PopupMenuButton<String>(
-            tooltip: 'Settings & data',
-            icon: const Icon(Icons.settings_outlined,
-                size: 20, color: AppTheme.mutedLight),
-            padding: EdgeInsets.zero,
-            color: AppTheme.darkTeal,
-            constraints: const BoxConstraints(),
-            onSelected: (action) {
-              if (action == 'export' && isBackupIoSupported) _exportBackup();
-              if (action == 'import' && isBackupIoSupported) _importBackup();
-              if (action == 'reset' && kDebugMode) _confirmResetData();
-              if (action == 'audit_log') {
-                if (workspaces.isEmpty) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Create or join a workspace to view its audit trail.'),
-                    ),
-                  );
-                  return;
-                }
-                final ws = workspaces.firstWhere(
-                  (w) => w.name == _activeWorkspaceName,
-                  orElse: () => workspaces.first,
-                );
-                AuditLogDialog.show(
-                  context,
-                  workspaceId: ws.id,
-                  workspaceName: ws.name,
-                  authService: context.read<AuthSessionService>(),
-                );
-              }
-            },
-            itemBuilder: (context) => [
-              if (!wide && kDebugMode)
-                const PopupMenuItem(
-                    value: 'reset',
-                    child: Text('Reset sample data',
-                        style: TextStyle(color: Colors.white))),
-              if (isBackupIoSupported) ...[
-                const PopupMenuItem(
-                    value: 'export',
-                    child: Text('Export backup',
-                        style: TextStyle(color: Colors.white))),
-                const PopupMenuItem(
-                    value: 'import',
-                    child: Text('Import backup',
-                        style: TextStyle(color: Colors.white))),
-              ],
-              const PopupMenuItem(
-                  value: 'audit_log',
-                  child: Row(
-                    children: [
-                      Icon(Icons.security_rounded,
-                          size: 16, color: AppTheme.softEmerald),
-                      SizedBox(width: 8),
-                      Text('Audit Trail',
-                          style: TextStyle(color: Colors.white)),
-                    ],
-                  )),
-            ],
-          ),
+          settingsButton,
           const SizedBox(width: 6),
-          Consumer<AuthSessionService>(
-            builder: (context, auth, _) {
-              return InkWell(
-                borderRadius: BorderRadius.circular(16),
-                onTap: () {
-                  if (auth.isAuthenticated) {
-                    AuthDialogs.showProfileModal(context, auth);
-                  } else {
-                    AuthDialogs.showLoginModal(context, auth);
-                  }
-                },
-                child: CircleAvatar(
-                  radius: 14,
-                  backgroundColor: auth.isAuthenticated
-                      ? AppTheme.emerald
-                      : AppTheme.surfaceCard,
-                  child: Text(
-                    auth.currentUser?.displayName.isNotEmpty == true
-                        ? auth.currentUser!.displayName[0].toUpperCase()
-                        : 'U',
-                    style: TextStyle(
-                      color: auth.isAuthenticated
-                          ? Colors.white
-                          : AppTheme.brightEmerald,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 11,
-                    ),
-                  ),
-                ),
-              );
-            },
-          ),
+          avatarButton,
         ],
       ),
     );
@@ -1118,28 +1156,27 @@ class _UdharAppState extends State<UdharApp> {
         children: [
           AppStaggeredEntrance(
             index: 0,
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('Good afternoon, Umair',
-                          style: TextStyle(
-                              color: Colors.white,
-                              fontSize: wide ? 26 : 22,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.7)),
-                      const SizedBox(height: 4),
-                      const Text(
-                          'Keep every debt, payment, and split in clear view.',
-                          style: TextStyle(
-                              color: AppTheme.mutedLight, fontSize: 13)),
-                    ],
-                  ),
-                ),
-                Row(
-                  mainAxisSize: MainAxisSize.min,
+            child: Builder(
+              builder: (context) {
+                final greeting = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Good afternoon, Umair',
+                        style: TextStyle(
+                            color: Colors.white,
+                            fontSize: wide ? 26 : 22,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.7)),
+                    const SizedBox(height: 4),
+                    const Text(
+                        'Keep every debt, payment, and split in clear view.',
+                        style: TextStyle(
+                            color: AppTheme.mutedLight, fontSize: 13)),
+                  ],
+                );
+                final actions = Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
                   children: [
                     AppScaleTap(
                       onTap: () => showNoteImportDialog(
@@ -1165,13 +1202,13 @@ class _UdharAppState extends State<UdharApp> {
                           backgroundColor: AppTheme.glassEmerald,
                           foregroundColor: Colors.white,
                           side: BorderSide(
-                              color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
+                              color: AppTheme.brightEmerald
+                                  .withValues(alpha: 0.3)),
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14)),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 8),
                     AppScaleTap(
                       onTap: () => _showAddPersonDialog(context),
                       child: OutlinedButton.icon(
@@ -1179,7 +1216,8 @@ class _UdharAppState extends State<UdharApp> {
                         icon: const Icon(Icons.person_add_alt_1,
                             size: 15, color: AppTheme.brightEmerald),
                         label: const Text('Add person',
-                            style: TextStyle(fontSize: 12, color: Colors.white)),
+                            style:
+                                TextStyle(fontSize: 12, color: Colors.white)),
                         style: OutlinedButton.styleFrom(
                           backgroundColor: AppTheme.surfaceCard,
                           side: const BorderSide(color: AppTheme.borderColor),
@@ -1189,8 +1227,25 @@ class _UdharAppState extends State<UdharApp> {
                       ),
                     ),
                   ],
-                ),
-              ],
+                );
+                if (!wide) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      greeting,
+                      const SizedBox(height: 12),
+                      actions,
+                    ],
+                  );
+                }
+                return Row(
+                  children: [
+                    Expanded(child: greeting),
+                    const SizedBox(width: 12),
+                    actions,
+                  ],
+                );
+              },
             ),
           ),
           const SizedBox(height: 20),
@@ -2800,8 +2855,9 @@ class _UdharAppState extends State<UdharApp> {
         _buildPageHeader(
           'People & ledgers',
           'Track open debts, repayments, and full contact transaction history.',
-          action: Row(
-            mainAxisSize: MainAxisSize.min,
+          action: Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               AppScaleTap(
                 onTap: () => showNoteImportDialog(
@@ -2833,7 +2889,6 @@ class _UdharAppState extends State<UdharApp> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
               AppScaleTap(
                 onTap: () => _showAddPersonDialog(context),
                 child: OutlinedButton.icon(
@@ -3376,8 +3431,9 @@ class _UdharAppState extends State<UdharApp> {
         _buildPageHeader(
           'Transaction ledger',
           '${filtered.length} entries matching filters • Total volume: ${Money.fromPaisa(totalPaisa).formatted}',
-          action: Row(
-            mainAxisSize: MainAxisSize.min,
+          action: Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               AppScaleTap(
                 onTap: () => showStatementExportDialog(
@@ -3401,7 +3457,6 @@ class _UdharAppState extends State<UdharApp> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
               AppScaleTap(
                 onTap: () => showNoteImportDialog(
                   context,
@@ -3432,7 +3487,6 @@ class _UdharAppState extends State<UdharApp> {
                   ),
                 ),
               ),
-              const SizedBox(width: 8),
               FilledButton.icon(
                 onPressed: () =>
                     _showAddTransactionDialog(context, people, workspaces),
@@ -4789,27 +4843,41 @@ class _UdharAppState extends State<UdharApp> {
 
   Widget _buildPageHeader(String title, String subtitle, {Widget? action}) {
     final wide = MediaQuery.sizeOf(context).width >= 940;
+    final titleBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title,
+            style: const TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                color: Colors.white)),
+        const SizedBox(height: 4),
+        Text(subtitle,
+            style: const TextStyle(fontSize: 12, color: AppTheme.mutedLight)),
+      ],
+    );
     return Padding(
       padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 4, wide ? 32 : 16, 16),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
+      child: wide
+          ? Row(
+              children: [
+                Expanded(child: titleBlock),
+                if (action != null) ...[
+                  const SizedBox(width: 12),
+                  action,
+                ],
+              ],
+            )
+          : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(title,
-                    style: const TextStyle(
-                        fontSize: 22, fontWeight: FontWeight.w800, color: Colors.white)),
-                const SizedBox(height: 4),
-                Text(subtitle,
-                    style: const TextStyle(
-                        fontSize: 12, color: AppTheme.mutedLight)),
+                titleBlock,
+                if (action != null) ...[
+                  const SizedBox(height: 12),
+                  action,
+                ],
               ],
             ),
-          ),
-          if (action != null) action,
-        ],
-      ),
     );
   }
 
@@ -5426,14 +5494,18 @@ class _UdharAppState extends State<UdharApp> {
                     color: AppTheme.brightEmerald, size: 16),
               ),
               const SizedBox(width: 8),
-              Text(
-                'Automated Bot Reminders Due (${due.length})',
-                style: const TextStyle(
-                    fontWeight: FontWeight.w800,
-                    fontSize: 13,
-                    color: AppTheme.brightEmerald),
+              Expanded(
+                child: Text(
+                  'Automated Bot Reminders Due (${due.length})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                      color: AppTheme.brightEmerald),
+                ),
               ),
-              const Spacer(),
+              const SizedBox(width: 8),
               Container(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 6, vertical: 2),

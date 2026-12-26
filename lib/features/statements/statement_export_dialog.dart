@@ -96,10 +96,8 @@ class _StatementExportDialogWidgetState
         paymentDetails: payment,
       );
     } else {
-      // Default to general workspace statement
-      final ws = widget.transactions.isNotEmpty
-          ? Workspace(name: 'General Ledger', type: WorkspaceType.personal)
-          : Workspace(name: 'General Ledger', type: WorkspaceType.personal);
+      // Aggregate across all passed records when no single workspace is selected.
+      final ws = Workspace(name: 'General Ledger', type: WorkspaceType.personal);
       return StatementBuilderService.buildWorkspaceStatement(
         workspace: ws,
         allTransactions: widget.transactions,
@@ -107,6 +105,7 @@ class _StatementExportDialogWidgetState
         recurringBills: widget.recurringBills,
         period: _selectedPeriod,
         paymentDetails: payment,
+        filterByWorkspace: false,
       );
     }
   }

@@ -69,6 +69,22 @@ To scale beyond a single container, the following distributed components are sch
 | **Session Stickiness** | Not required | Ingress hash-based affinity on `workspace_id` |
 | **Audit Trail** | PostgreSQL `audit_log` (append-only) | PostgreSQL `audit_log` (append-only) |
 
+### 2.1 Cloud Hosting Compatibility Spec (Derived from Runtime)
+
+| Requirement | Concrete Value / Source |
+|---|---|
+| **Container Image** | `server/Dockerfile` (`FROM scratch`, static AOT binary `/app/bin/server`, Dart `3.13.3`) |
+| **Bind Address & Port** | `HOST=0.0.0.0`, `PORT=8080` (`EnvConfig`, `server/bin/server.dart`) |
+| **Bundled Runtime Assets** | `/app/lib/db/migrations/` (`001`–`013`), `/app/docs/openapi.yaml` |
+| **Startup Dependency** | Fails fast (`exit 1`) in `ENVIRONMENT=production` if PostgreSQL is unreachable or mandatory env vars are missing/default |
+| **Health / Readiness Probe** | `GET /health` → HTTP `200` (`status: "healthy"`, `database: "connected"`) or `503` when DB unavailable in production |
+| **Schema Version Check** | `GET /api/v1/version` → `supported_migrations` and `applied_migrations` (`1`–`13`) |
+| **DB Connection Pool** | Up to `15` connections per process (`DbService`, `PoolSettings(maxConnectionCount: 15)`) |
+| **DB TLS Mode** | `DB_SSL=true` uses **`SslMode.require`** (encrypted transport; **no** server CA/hostname verification — unlike `SslMode.verifyFull`). Keep DB on a private network/VPC where possible |
+| **Graceful Shutdown** | Handles `SIGTERM` (non-Windows) / `SIGINT` with a bounded `5s` `HttpServer.close` timeout (`shutdownServerGracefully`) |
+| **In-Memory State Caveat** | Rate limiter and WebSocket hub are process-local; keep strictly single-instance (`1` replica) during v1.0 |
+| **Compatible Hosts** | Single-container VM (Docker Compose / systemd) or managed container service (Fly.io 1 machine, Render 1 service, Cloud Run `--max-instances 1` with rollout overlap awareness) |
+
 ---
 
 ## 3. Recommended Production Run Configuration
@@ -88,3 +104,5 @@ gcloud run deploy udharbook-api \
 ```
 
 > **Operational Warning:** Setting `--max-instances > 1` on RC1 is strictly unsupported until the Phase 9 Redis rate-limiting and pub/sub broker module is integrated.
+>
+> **Important Cloud Run caveat:** On Google Cloud Run, `--max-instances 1` is enforced per revision and is **not an absolute guarantee of single-process exclusivity** — temporary overlap can occur during revision rollouts or sudden traffic spikes, briefly splitting in-memory rate-limit counters, WebSocket notifications, and doubling PostgreSQL pool usage (up to 15 connections per instance). Use a single-container VM / container host if strict zero-overlap exclusivity is required.

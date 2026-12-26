@@ -98,5 +98,49 @@ void main() {
         equals(Money.fromRupees(1000)),
       );
     });
+
+    test('general ledger export includes all workspaces only when filterByWorkspace is false', () {
+      final now = DateTime.now();
+      final syntheticWs = Workspace(name: 'General Ledger', type: WorkspaceType.personal);
+      final txs = [
+        LedgerTransaction(
+          workspaceId: 'ws-personal',
+          type: TransactionType.debtGiven,
+          description: 'Lent to friend',
+          amount: Money.fromPaisa(500000),
+          date: now.subtract(const Duration(days: 1)),
+        ),
+        LedgerTransaction(
+          workspaceId: 'ws-rental',
+          type: TransactionType.repaymentReceived,
+          description: 'Partial repayment',
+          amount: Money.fromPaisa(200000),
+          date: now,
+        ),
+      ];
+
+      final isolated = StatementBuilderService.buildWorkspaceStatement(
+        workspace: syntheticWs,
+        allTransactions: txs,
+        sharedExpenses: const [],
+        recurringBills: const [],
+        period: StatementPeriod.allTime,
+      );
+      expect(isolated.items, isEmpty);
+      expect(isolated.closingBalance, equals(Money.fromPaisa(0)));
+
+      final combined = StatementBuilderService.buildWorkspaceStatement(
+        workspace: syntheticWs,
+        allTransactions: txs,
+        sharedExpenses: const [],
+        recurringBills: const [],
+        period: StatementPeriod.allTime,
+        filterByWorkspace: false,
+      );
+      expect(combined.items.length, equals(2));
+      expect(combined.totalDebit, equals(Money.fromPaisa(500000)));
+      expect(combined.totalCredit, equals(Money.fromPaisa(200000)));
+      expect(combined.closingBalance, equals(Money.fromPaisa(300000)));
+    });
   });
 }
