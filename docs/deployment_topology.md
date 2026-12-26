@@ -83,8 +83,8 @@ gcloud run deploy udharbook-api \
     --max-instances 1 \
     --memory 1Gi \
     --cpu 1 \
-    --set-env-vars ENVIRONMENT=production,DB_HOST=10.0.0.5,DB_PORT=5432,DB_NAME=udharbook_prod,DB_USER=udhar_app,DB_SSL=true,TRUSTED_PROXIES="127.0.0.1,::1,169.254.8.1" \
-    --set-secrets JWT_SECRET=udhar-jwt-secret:latest,REFRESH_SECRET=udhar-refresh-secret:latest,DB_PASSWORD=udhar-db-password:latest
+    --set-env-vars ENVIRONMENT=production,HOST=0.0.0.0,DB_HOST=<postgres-host>,DB_PORT=5432,DB_NAME=udharbook_prod,DB_USER=<migration-owner-role>,APP_DB_USER=udharbook_app,DB_SSL=true,ENABLE_MOCK_AUTH=false,FIREBASE_PROJECT_ID=<firebase-project-id>,TRUSTED_PROXIES="127.0.0.1,::1,169.254.8.1",CORS_ALLOWED_ORIGINS="" \
+    --set-secrets JWT_SECRET=udhar-jwt-secret:latest,REFRESH_SECRET=udhar-refresh-secret:latest,DB_PASSWORD=udhar-db-password:latest,APP_DB_PASSWORD=udhar-app-db-password:latest
 ```
 
 > **Operational Warning:** Setting `--max-instances > 1` on RC1 is strictly unsupported until the Phase 9 Redis rate-limiting and pub/sub broker module is integrated.
