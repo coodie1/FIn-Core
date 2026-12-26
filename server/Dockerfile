@@ -1,11 +1,11 @@
 # Build from repository root:
 #   docker build -f server/Dockerfile -t udharbook-server .
-FROM dart:stable AS build
+FROM dart:3.13.3 AS build
 
 # Resolve app dependencies.
 WORKDIR /app
 COPY server/pubspec.* ./
-RUN dart pub get
+RUN dart pub get --enforce-lockfile
 
 # Copy server source, SQL migrations, and OpenAPI spec, then AOT-compile.
 COPY server/bin/ ./bin/
