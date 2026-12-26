@@ -111,6 +111,13 @@ class _StatementExportDialogWidgetState
     }
   }
 
+  String _generateWhatsAppText(StatementReportData reportData) {
+    if (reportData.type == StatementType.workspaceSummary) {
+      return WhatsAppStatementService.generateWorkspaceWhatsAppText(reportData);
+    }
+    return WhatsAppStatementService.generatePersonWhatsAppText(reportData);
+  }
+
   @override
   Widget build(BuildContext context) {
     final reportData = _generateReportData();
@@ -386,7 +393,7 @@ class _StatementExportDialogWidgetState
                         ),
                       ),
                       child: SelectableText(
-                        WhatsAppStatementService.generatePersonWhatsAppText(reportData),
+                        _generateWhatsAppText(reportData),
                         style: const TextStyle(
                           color: Colors.white,
                           fontSize: 12,
@@ -460,6 +467,17 @@ class _StatementExportDialogWidgetState
                             'Generates a high-contrast, emerald-accented A4 PDF document with table of entries, opening balance, and payment coordinates.',
                             style: TextStyle(fontSize: 11, color: AppTheme.mutedLight, height: 1.3),
                           ),
+                          if (reportData.scheduledObligations.isNotEmpty) ...[
+                            const SizedBox(height: 10),
+                            Text(
+                              'Scheduled obligations (not included in recorded spending): ${reportData.scheduledObligations.length} bill(s), ${reportData.scheduledObligationsTotal.formatted} unpaid.',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                color: AppTheme.amber,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),
@@ -541,7 +559,7 @@ class _StatementExportDialogWidgetState
                     OutlinedButton.icon(
                       onPressed: () => WhatsAppStatementService.copyToClipboard(
                         context,
-                        WhatsAppStatementService.generatePersonWhatsAppText(reportData),
+                        _generateWhatsAppText(reportData),
                       ),
                       icon: const Icon(Icons.copy_rounded, size: 14),
                       label: const Text('Copy Text'),
@@ -554,13 +572,13 @@ class _StatementExportDialogWidgetState
                     AppScaleTap(
                       onTap: () => WhatsAppStatementService.sendViaWhatsApp(
                         context: context,
-                        text: WhatsAppStatementService.generatePersonWhatsAppText(reportData),
+                        text: _generateWhatsAppText(reportData),
                         phoneNumber: widget.person?.phone,
                       ),
                       child: FilledButton.icon(
                         onPressed: () => WhatsAppStatementService.sendViaWhatsApp(
                           context: context,
-                          text: WhatsAppStatementService.generatePersonWhatsAppText(reportData),
+                          text: _generateWhatsAppText(reportData),
                           phoneNumber: widget.person?.phone,
                         ),
                         icon: const Icon(Icons.send_rounded, size: 16),

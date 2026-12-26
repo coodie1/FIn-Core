@@ -846,7 +846,17 @@ void main() {
       });
       await auth.loginWithIdToken('fb-token', client: loginClient);
 
-      // Rejection (401)
+      // Transient network failure preserves existing tokens
+      final offlineClient = MockClient((request) async {
+        throw const SocketException('Network down');
+      });
+      final offlineResult = await auth.refreshSession(client: offlineClient);
+      expect(offlineResult, isFalse);
+      expect(auth.isAuthenticated, isTrue);
+      expect(auth.accessToken, equals('tok-1'));
+      expect(auth.refreshToken, equals('ref-1'));
+
+      // Explicit rejection (401) MUST clear tokens and transition out of authenticated state
       final rejectClient = MockClient((request) async {
         return http.Response(
           jsonEncode({'error': {'message': 'Token revoked'}}),
@@ -856,9 +866,9 @@ void main() {
       });
       final rejectResult = await auth.refreshSession(client: rejectClient);
       expect(rejectResult, isFalse);
-      // Existing tokens preserved
-      expect(auth.accessToken, equals('tok-1'));
-      expect(auth.refreshToken, equals('ref-1'));
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.accessToken, isNull);
+      expect(auth.refreshToken, isNull);
     });
   });
 }

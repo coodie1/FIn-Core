@@ -33,15 +33,15 @@ android {
 
     signingConfigs {
         create("release") {
-            val storeFileEnv = System.getenv("KEYSTORE_PATH")
-            val storePassEnv = System.getenv("KEYSTORE_PASSWORD")
-            val keyAliasEnv = System.getenv("KEY_ALIAS")
-            val keyPassEnv = System.getenv("KEY_PASSWORD")
+            val storeFileEnv = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+            val storePassEnv = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
+            val keyAliasEnv = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+            val keyPassEnv = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() }
 
-            val storeFilePath = storeFileEnv ?: keystoreProperties.getProperty("storeFile")
-            val storePasswordProp = storePassEnv ?: keystoreProperties.getProperty("storePassword")
-            val keyAliasProp = keyAliasEnv ?: keystoreProperties.getProperty("keyAlias")
-            val keyPasswordProp = keyPassEnv ?: keystoreProperties.getProperty("keyPassword")
+            val storeFilePath = (storeFileEnv ?: keystoreProperties.getProperty("storeFile"))?.takeIf { it.isNotBlank() }
+            val storePasswordProp = (storePassEnv ?: keystoreProperties.getProperty("storePassword"))?.takeIf { it.isNotBlank() }
+            val keyAliasProp = (keyAliasEnv ?: keystoreProperties.getProperty("keyAlias"))?.takeIf { it.isNotBlank() }
+            val keyPasswordProp = (keyPassEnv ?: keystoreProperties.getProperty("keyPassword"))?.takeIf { it.isNotBlank() }
 
             if (storeFilePath != null && storePasswordProp != null && keyAliasProp != null && keyPasswordProp != null) {
                 val resolvedStoreFile = rootProject.file(storeFilePath)
@@ -101,4 +101,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+if (file("google-services.json").exists()) {
+    apply(plugin = "com.google.gms.google-services")
 }

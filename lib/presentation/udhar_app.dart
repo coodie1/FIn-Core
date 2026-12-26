@@ -1,6 +1,7 @@
 // ignore_for_file: curly_braces_in_flow_control_structures
 
 import 'dart:ui';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
@@ -9,6 +10,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../core/domain/entities.dart';
 import '../core/domain/money.dart';
 import '../data/seed_data.dart';
+import '../data/services/backup_io.dart';
 import '../data/services/data_migration_service.dart';
 import '../data/services/settlement_service.dart';
 import '../data/services/contact_ledger_calculator.dart';
@@ -24,9 +26,11 @@ import '../theme/app_theme.dart';
 import '../theme/app_animations.dart';
 import '../features/import_notes/note_import_dialog.dart';
 import '../features/shared_expenses/shared_finance_dashboard_view.dart';
+import '../features/shared_expenses/shared_expense_dedup.dart';
 import '../features/shared_expenses/shared_expense_models.dart';
 import '../features/statements/statement_export_dialog.dart';
 import '../features/budgeting/budget_models.dart';
+import '../core/security/session_security_manager.dart';
 import '../core/sync/sync_engine.dart';
 import '../features/auth/auth_session_service.dart';
 import '../features/auth/auth_dialogs.dart';
@@ -54,6 +58,7 @@ class _UdharAppState extends State<UdharApp> {
   NlpIntent? _overrideIntent;
   bool _saving = false;
   bool _resetting = false;
+  bool _erasingDeviceData = false;
 
   String _ledgerSearchQuery = '';
   TransactionType? _ledgerFilterType;
@@ -64,6 +69,203 @@ class _UdharAppState extends State<UdharApp> {
     _inputController.dispose();
     _ledgerSearchController.dispose();
     super.dispose();
+  }
+
+  Widget _buildLockedAccountGate(
+    BuildContext context,
+    AuthSessionService authService,
+    SessionSecurityManager securityManager,
+  ) {
+    final owner = securityManager.activeStorageOwner;
+    final restoreResult = authService.lastRestoreResult;
+    final canRetry = restoreResult?.canRetry == true;
+    final ownerLabel = (owner?.email != null && owner!.email!.isNotEmpty)
+        ? owner.email!
+        : (owner?.displayName ?? 'Previous Account');
+
+    return Scaffold(
+      backgroundColor: AppTheme.canvas,
+      body: Container(
+        decoration: const BoxDecoration(gradient: AppTheme.backgroundGradient),
+        child: SafeArea(
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 420),
+              child: Padding(
+                padding: const EdgeInsets.all(24.0),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 68,
+                      height: 68,
+                      decoration: BoxDecoration(
+                        color: AppTheme.emerald.withValues(alpha: 0.2),
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                            color: AppTheme.emerald.withValues(alpha: 0.4)),
+                      ),
+                      child: Icon(
+                        canRetry
+                            ? Icons.cloud_off_rounded
+                            : Icons.lock_outline_rounded,
+                        color: AppTheme.softEmerald,
+                        size: 34,
+                      ),
+                    ),
+                    const SizedBox(height: 20),
+                    Text(
+                      canRetry
+                          ? 'Offline — Local Data Preserved'
+                          : 'Sign In Required',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.bold,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      restoreResult?.message ??
+                          'Encrypted financial records on this device belong to $ownerLabel. Sign in to unlock your ledger and pending sync queue.',
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                        height: 1.5,
+                      ),
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 24),
+                    if (canRetry) ...[
+                      SizedBox(
+                        width: double.infinity,
+                        height: 46,
+                        child: ElevatedButton(
+                          onPressed: () async {
+                            await authService.restoreSession();
+                            if (mounted) setState(() {});
+                          },
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: AppTheme.emerald,
+                            foregroundColor: Colors.white,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          child: const Text('Retry Connection & Restore Session'),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                    ],
+                    SizedBox(
+                      width: double.infinity,
+                      height: 46,
+                      child: ElevatedButton(
+                        onPressed: () => AuthDialogs.showLoginModal(
+                          context,
+                          authService,
+                        ),
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: canRetry
+                              ? Colors.white.withValues(alpha: 0.12)
+                              : AppTheme.emerald,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: Text('Sign In as $ownerLabel'),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    TextButton(
+                      onPressed: _erasingDeviceData
+                          ? null
+                          : () => _confirmAndEraseLockedData(
+                                context,
+                                securityManager,
+                              ),
+                      child: _erasingDeviceData
+                          ? const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.redAccent,
+                                  ),
+                                ),
+                                SizedBox(width: 8),
+                                Text(
+                                  'Erasing Device Data...',
+                                  style: TextStyle(color: Colors.redAccent),
+                                ),
+                              ],
+                            )
+                          : const Text(
+                              'Erase Local Device Data',
+                              style: TextStyle(color: Colors.redAccent),
+                            ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmAndEraseLockedData(
+    BuildContext context,
+    SessionSecurityManager securityManager,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Erase Local Device Data?'),
+        content: const Text(
+          'This will permanently delete all encrypted offline ledger records, '
+          'contacts, workspaces, and pending sync queue operations stored on '
+          'this device. This action cannot be undone.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            child: const Text('Erase Data'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+    final messenger = ScaffoldMessenger.of(this.context);
+    setState(() => _erasingDeviceData = true);
+    try {
+      await securityManager.eraseLockedPreviousAccountData();
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(
+            backgroundColor: Colors.redAccent,
+            content: Text('Failed to erase device data: $e'),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _erasingDeviceData = false);
+      }
+    }
   }
 
   Future<void> _onInputChanged(String text) async {
@@ -107,6 +309,13 @@ class _UdharAppState extends State<UdharApp> {
 
   @override
   Widget build(BuildContext context) {
+    final authService = context.watch<AuthSessionService>();
+    final securityManager = context.read<SessionSecurityManager>();
+    if (!authService.isAuthenticated &&
+        (securityManager.hasLockedOwnerData || _erasingDeviceData)) {
+      return _buildLockedAccountGate(context, authService, securityManager);
+    }
+
     final wide = MediaQuery.sizeOf(context).width >= 940;
     final txRepo = context.read<ITransactionRepository>();
     final personRepo = context.read<IPersonRepository>();
@@ -142,6 +351,67 @@ class _UdharAppState extends State<UdharApp> {
                     setRepo.getAll(),
                   ]),
                   builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 420),
+                            child: Container(
+                              padding: const EdgeInsets.all(24),
+                              decoration: BoxDecoration(
+                                color: AppTheme.surfaceCard,
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: AppTheme.amber.withValues(alpha: 0.45),
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const Icon(
+                                    Icons.error_outline_rounded,
+                                    color: AppTheme.amber,
+                                    size: 40,
+                                  ),
+                                  const SizedBox(height: 12),
+                                  const Text(
+                                    'Could not load ledger data',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 17,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    '${snapshot.error}',
+                                    textAlign: TextAlign.center,
+                                    maxLines: 4,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                      color: AppTheme.mutedLight,
+                                      fontSize: 12,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 18),
+                                  FilledButton.icon(
+                                    onPressed: () => setState(() {}),
+                                    style: FilledButton.styleFrom(
+                                      backgroundColor: AppTheme.emerald,
+                                      foregroundColor: Colors.white,
+                                    ),
+                                    icon: const Icon(Icons.refresh_rounded),
+                                    label: const Text('Retry'),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    }
                     if (!snapshot.hasData) {
                       return const Center(child: CircularProgressIndicator());
                     }
@@ -344,73 +614,78 @@ class _UdharAppState extends State<UdharApp> {
           _buildNavItem(Icons.call_split_outlined, 'Shared expenses', 2),
           _buildNavItem(Icons.grid_view_rounded, 'Workspaces', 3),
           const Spacer(),
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppTheme.surfaceCard,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppTheme.borderColor),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(
-                  children: [
-                    Icon(Icons.shield_outlined,
-                        size: 14, color: AppTheme.brightEmerald),
-                    SizedBox(width: 6),
-                    Text(
-                      'LOCAL PROTOTYPE',
+          if (kDebugMode || isBackupIoSupported)
+            Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: AppTheme.surfaceCard,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppTheme.borderColor),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (kDebugMode) ...[
+                    const Row(
+                      children: [
+                        Icon(Icons.shield_outlined,
+                            size: 14, color: AppTheme.brightEmerald),
+                        SizedBox(width: 6),
+                        Text(
+                          'LOCAL PROTOTYPE',
+                          style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 1.1,
+                            color: AppTheme.brightEmerald,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'Debug mode sample controls.',
                       style: TextStyle(
-                        fontSize: 9,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 1.1,
-                        color: AppTheme.brightEmerald,
+                          fontSize: 10, color: AppTheme.mutedLight, height: 1.3),
+                    ),
+                    const SizedBox(height: 8),
+                    TextButton.icon(
+                      onPressed: _resetting ? null : _confirmResetData,
+                      icon: const Icon(Icons.refresh, size: 13),
+                      label: Text(_resetting ? 'Resetting…' : 'Reset sample data',
+                          style: const TextStyle(fontSize: 10)),
+                      style: TextButton.styleFrom(
+                        padding: EdgeInsets.zero,
+                        visualDensity: VisualDensity.compact,
+                        foregroundColor: AppTheme.amber,
                       ),
                     ),
                   ],
-                ),
-                const SizedBox(height: 6),
-                const Text(
-                  'Records are stored locally in your browser IndexedDB. No cloud sync.',
-                  style: TextStyle(
-                      fontSize: 10, color: AppTheme.mutedLight, height: 1.3),
-                ),
-                const SizedBox(height: 8),
-                TextButton.icon(
-                  onPressed: _resetting ? null : _confirmResetData,
-                  icon: const Icon(Icons.refresh, size: 13),
-                  label: Text(_resetting ? 'Resetting…' : 'Reset sample data',
-                      style: const TextStyle(fontSize: 10)),
-                  style: TextButton.styleFrom(
-                    padding: EdgeInsets.zero,
-                    visualDensity: VisualDensity.compact,
-                    foregroundColor: AppTheme.amber,
-                  ),
-                ),
-                TextButton.icon(
-                  onPressed: _exportBackup,
-                  icon: const Icon(Icons.download_outlined, size: 13),
-                  label: const Text('Export backup',
-                      style: TextStyle(fontSize: 10)),
-                  style: TextButton.styleFrom(
-                      padding: EdgeInsets.zero,
-                      foregroundColor: AppTheme.mutedLight,
-                      visualDensity: VisualDensity.compact),
-                ),
-                TextButton.icon(
-                  onPressed: _importBackup,
-                  icon: const Icon(Icons.upload_file_outlined, size: 13),
-                  label: const Text('Import backup',
-                      style: TextStyle(fontSize: 10)),
-                  style: TextButton.styleFrom(
-                      padding: EdgeInsets.zero,
-                      foregroundColor: AppTheme.mutedLight,
-                      visualDensity: VisualDensity.compact),
-                ),
-              ],
+                  if (isBackupIoSupported) ...[
+                    TextButton.icon(
+                      onPressed: _exportBackup,
+                      icon: const Icon(Icons.download_outlined, size: 13),
+                      label: const Text('Export backup',
+                          style: TextStyle(fontSize: 10)),
+                      style: TextButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          foregroundColor: AppTheme.mutedLight,
+                          visualDensity: VisualDensity.compact),
+                    ),
+                    TextButton.icon(
+                      onPressed: _importBackup,
+                      icon: const Icon(Icons.upload_file_outlined, size: 13),
+                      label: const Text('Import backup',
+                          style: TextStyle(fontSize: 10)),
+                      style: TextButton.styleFrom(
+                          padding: EdgeInsets.zero,
+                          foregroundColor: AppTheme.mutedLight,
+                          visualDensity: VisualDensity.compact),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ),
         ],
       ),
     );
@@ -631,7 +906,7 @@ class _UdharAppState extends State<UdharApp> {
               );
             },
           ),
-          if (wide) ...[
+          if (wide && kDebugMode) ...[
             const SizedBox(width: 4),
             IconButton(
               tooltip: 'Reset sample data',
@@ -648,15 +923,21 @@ class _UdharAppState extends State<UdharApp> {
             color: AppTheme.darkTeal,
             constraints: const BoxConstraints(),
             onSelected: (action) {
-              if (action == 'export') _exportBackup();
-              if (action == 'import') _importBackup();
-              if (action == 'reset') _confirmResetData();
+              if (action == 'export' && isBackupIoSupported) _exportBackup();
+              if (action == 'import' && isBackupIoSupported) _importBackup();
+              if (action == 'reset' && kDebugMode) _confirmResetData();
               if (action == 'audit_log') {
+                if (workspaces.isEmpty) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text('Create or join a workspace to view its audit trail.'),
+                    ),
+                  );
+                  return;
+                }
                 final ws = workspaces.firstWhere(
                   (w) => w.name == _activeWorkspaceName,
-                  orElse: () => workspaces.isNotEmpty
-                      ? workspaces.first
-                      : Workspace(id: 'default-workspace', name: 'Default'),
+                  orElse: () => workspaces.first,
                 );
                 AuditLogDialog.show(
                   context,
@@ -667,19 +948,21 @@ class _UdharAppState extends State<UdharApp> {
               }
             },
             itemBuilder: (context) => [
-              if (!wide)
+              if (!wide && kDebugMode)
                 const PopupMenuItem(
                     value: 'reset',
                     child: Text('Reset sample data',
                         style: TextStyle(color: Colors.white))),
-              const PopupMenuItem(
-                  value: 'export',
-                  child: Text('Export backup',
-                      style: TextStyle(color: Colors.white))),
-              const PopupMenuItem(
-                  value: 'import',
-                  child: Text('Import backup',
-                      style: TextStyle(color: Colors.white))),
+              if (isBackupIoSupported) ...[
+                const PopupMenuItem(
+                    value: 'export',
+                    child: Text('Export backup',
+                        style: TextStyle(color: Colors.white))),
+                const PopupMenuItem(
+                    value: 'import',
+                    child: Text('Import backup',
+                        style: TextStyle(color: Colors.white))),
+              ],
               const PopupMenuItem(
                   value: 'audit_log',
                   child: Row(
@@ -1488,17 +1771,27 @@ class _UdharAppState extends State<UdharApp> {
                               final personRepo =
                                   context.read<IPersonRepository>();
                               final messenger = ScaffoldMessenger.of(context);
-                              final newPerson =
-                                  Person(name: effectivePersonName.trim());
-                              await personRepo.save(newPerson);
-                              if (mounted) {
-                                setState(() =>
-                                    _selectedPersonName = newPerson.name);
-                                messenger.showSnackBar(
-                                  SnackBar(
-                                      content: Text(
-                                          'Added "${newPerson.name}" to contacts.')),
-                                );
+                              try {
+                                final newPerson =
+                                    Person(name: effectivePersonName.trim());
+                                await personRepo.save(newPerson);
+                                if (mounted) {
+                                  setState(() =>
+                                      _selectedPersonName = newPerson.name);
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                        content: Text(
+                                            'Added "${newPerson.name}" to contacts.')),
+                                  );
+                                }
+                              } catch (e) {
+                                if (mounted) {
+                                  messenger.showSnackBar(
+                                    SnackBar(
+                                        content: Text(
+                                            'Could not add contact: $e')),
+                                  );
+                                }
                               }
                             },
                           ),
@@ -1510,13 +1803,24 @@ class _UdharAppState extends State<UdharApp> {
                             const Text('New', style: TextStyle(fontSize: 11)),
                         onPressed: () async {
                           final personRepo = context.read<IPersonRepository>();
+                          final messenger = ScaffoldMessenger.of(context);
                           final name =
                               await _promptString(context, 'Add contact name');
                           if (name != null && name.isNotEmpty) {
-                            final newPerson = Person(name: name);
-                            await personRepo.save(newPerson);
-                            if (mounted) {
-                              setState(() => _selectedPersonName = name);
+                            try {
+                              final newPerson = Person(name: name);
+                              await personRepo.save(newPerson);
+                              if (mounted) {
+                                setState(() => _selectedPersonName = name);
+                              }
+                            } catch (e) {
+                              if (mounted) {
+                                messenger.showSnackBar(
+                                  SnackBar(
+                                      content:
+                                          Text('Could not add contact: $e')),
+                                );
+                              }
                             }
                           }
                         },
@@ -2397,6 +2701,12 @@ class _UdharAppState extends State<UdharApp> {
           ),
         );
       }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Could not save shared split: $e')),
+        );
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -2464,6 +2774,12 @@ class _UdharAppState extends State<UdharApp> {
           const SnackBar(
               content:
                   Text('Transaction confirmed and saved to local ledger.')),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Could not save transaction: $e')),
         );
       }
     } finally {
@@ -3555,16 +3871,44 @@ class _UdharAppState extends State<UdharApp> {
     List<Person> people,
     List<Workspace> workspaces,
   ) async {
+    final expRepo = context.read<ISharedExpenseRepository>();
+    final txRepoForLink = context.read<ITransactionRepository>();
+    final workspaceExpenses = await expRepo.getAll(workspaceId: t.workspaceId);
+    final workspaceTransactions =
+        await txRepoForLink.getAll(workspaceId: t.workspaceId);
+    if (!context.mounted) return;
+
+    final linkResolution = resolveSharedExpenseLinkForTransaction(
+      transaction: t,
+      workspaceExpenses: workspaceExpenses,
+      workspaceTransactions: workspaceTransactions,
+    );
+    final hasMultipleParties = t.parties.length > 1;
+    final isExplicitlyLinked =
+        linkResolution.status == LegacyExpenseLinkStatus.explicit;
+    final isUniquelyLegacyLinked =
+        linkResolution.status == LegacyExpenseLinkStatus.legacyUnique;
+    final isAmbiguousLegacyLink =
+        linkResolution.status == LegacyExpenseLinkStatus.ambiguous;
+    final isLinkedToSharedExpense = isExplicitlyLinked;
+    final lockAllEdits = isUniquelyLegacyLinked || isAmbiguousLegacyLink;
+    final lockFinancialFields =
+        hasMultipleParties || isLinkedToSharedExpense || lockAllEdits;
+
     final descCtrl = TextEditingController(text: t.description);
-    final amtCtrl = TextEditingController(text: '${t.amount.rupees}');
+    final initialAmountText = t.amount.toDecimalString();
+    final amtCtrl = TextEditingController(text: initialAmountText);
     TransactionType selectedType = t.type;
     String? selectedPersonId =
         t.parties.isNotEmpty ? t.parties.first.personId : null;
     String? selectedWorkspaceId = t.workspaceId;
+    bool isSaving = false;
 
     await showAppDialog(
       context: context,
-      builder: (dialogCtx) => StatefulBuilder(
+      builder: (dialogCtx) => _DialogControllerScope(
+        controllers: [descCtrl, amtCtrl],
+        builder: (_) => StatefulBuilder(
         builder: (context, setDialogState) {
           return AlertDialog(
             backgroundColor: AppTheme.darkTeal,
@@ -3597,6 +3941,34 @@ class _UdharAppState extends State<UdharApp> {
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    if (lockFinancialFields) ...[
+                      Container(
+                        width: double.infinity,
+                        margin: const EdgeInsets.only(bottom: 12),
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: AppTheme.amber.withValues(alpha: 0.12),
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: AppTheme.amber.withValues(alpha: 0.45),
+                          ),
+                        ),
+                        child: Text(
+                          isAmbiguousLegacyLink
+                              ? 'This transaction matches multiple shared expenses. Editing is locked to avoid double-counting or corrupting allocations.'
+                              : isUniquelyLegacyLinked
+                                  ? 'This legacy transaction is paired with an unlinked shared expense. Editing is disabled here to prevent duplicate charges or stale sync updates.'
+                                  : isLinkedToSharedExpense
+                                      ? 'This transaction is linked to a shared expense. Only the description can be edited here to keep allocations consistent.'
+                                      : 'This transaction has multiple parties. Only the description can be edited here to keep party allocations consistent.',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: AppTheme.amber,
+                            height: 1.35,
+                          ),
+                        ),
+                      ),
+                    ],
                     const Text('Description / Note',
                         style: TextStyle(
                             fontSize: 11,
@@ -3605,6 +3977,7 @@ class _UdharAppState extends State<UdharApp> {
                     const SizedBox(height: 6),
                     TextField(
                       controller: descCtrl,
+                      enabled: !lockAllEdits,
                       style:
                           const TextStyle(fontSize: 13, color: Colors.white),
                       decoration: InputDecoration(
@@ -3626,7 +3999,9 @@ class _UdharAppState extends State<UdharApp> {
                     const SizedBox(height: 6),
                     TextField(
                       controller: amtCtrl,
-                      keyboardType: TextInputType.number,
+                      enabled: !lockFinancialFields,
+                      keyboardType:
+                          const TextInputType.numberWithOptions(decimal: true),
                       style:
                           const TextStyle(fontSize: 13, color: Colors.white),
                       decoration: InputDecoration(
@@ -3677,11 +4052,13 @@ class _UdharAppState extends State<UdharApp> {
                                   fontSize: 12, color: Colors.white)),
                         );
                       }).toList(),
-                      onChanged: (val) {
-                        if (val != null) {
-                          setDialogState(() => selectedType = val);
-                        }
-                      },
+                      onChanged: lockFinancialFields
+                          ? null
+                          : (val) {
+                              if (val != null) {
+                                setDialogState(() => selectedType = val);
+                              }
+                            },
                     ),
                     const SizedBox(height: 14),
                     const Text('Associated Contact',
@@ -3718,9 +4095,11 @@ class _UdharAppState extends State<UdharApp> {
                           );
                         }),
                       ],
-                      onChanged: (val) {
-                        setDialogState(() => selectedPersonId = val);
-                      },
+                      onChanged: lockFinancialFields
+                          ? null
+                          : (val) {
+                              setDialogState(() => selectedPersonId = val);
+                            },
                     ),
                     const SizedBox(height: 14),
                     const Text('Workspace',
@@ -3757,9 +4136,11 @@ class _UdharAppState extends State<UdharApp> {
                           );
                         }),
                       ],
-                      onChanged: (val) {
-                        setDialogState(() => selectedWorkspaceId = val);
-                      },
+                      onChanged: lockFinancialFields
+                          ? null
+                          : (val) {
+                              setDialogState(() => selectedWorkspaceId = val);
+                            },
                     ),
                   ],
                 ),
@@ -3776,9 +4157,8 @@ class _UdharAppState extends State<UdharApp> {
                   _confirmDeleteTransaction(context, t);
                 },
               ),
-              const Spacer(),
               TextButton(
-                onPressed: () => Navigator.pop(dialogCtx),
+                onPressed: isSaving ? null : () => Navigator.pop(dialogCtx),
                 child: const Text('Cancel'),
               ),
               FilledButton(
@@ -3786,56 +4166,120 @@ class _UdharAppState extends State<UdharApp> {
                   backgroundColor: AppTheme.emerald,
                   foregroundColor: Colors.white,
                 ),
-                onPressed: () async {
+                onPressed: (lockAllEdits || isSaving)
+                    ? null
+                    : () async {
                   final desc = descCtrl.text.trim();
-                  final rupees = int.tryParse(amtCtrl.text.trim());
-                  if (desc.isEmpty || rupees == null || rupees <= 0) {
+                  if (desc.isEmpty) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
-                          content: Text(
-                              'Please enter a valid description and amount.')),
+                          content: Text('Please enter a valid description.')),
                     );
                     return;
                   }
 
-                  final newAmount = Money.fromPaisa(rupees * 100);
+                  final amountInput = amtCtrl.text.trim();
+                  final Money newAmount;
+                  if (lockFinancialFields || amountInput == initialAmountText) {
+                    newAmount = t.amount;
+                  } else {
+                    final parsed = Money.tryParsePkr(amountInput);
+                    if (parsed == null) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text(
+                            'Enter a positive PKR amount with up to 2 decimal places.',
+                          ),
+                        ),
+                      );
+                      return;
+                    }
+                    newAmount = parsed;
+                  }
+
                   final txRepo = context.read<ITransactionRepository>();
+
+                  final List<TransactionParty> updatedParties;
+                  if (lockFinancialFields) {
+                    // Preserve exact party list, roles, ordering, and paisa allocations.
+                    updatedParties = List<TransactionParty>.of(t.parties);
+                  } else if (selectedPersonId == null) {
+                    updatedParties = const [];
+                  } else if (t.parties.length == 1) {
+                    final first = t.parties.first;
+                    final financialUnchanged = newAmount == t.amount &&
+                        selectedType == t.type &&
+                        selectedWorkspaceId == t.workspaceId &&
+                        selectedPersonId == first.personId;
+                    updatedParties = [
+                      TransactionParty(
+                        personId: selectedPersonId!,
+                        role: first.role,
+                        // Preserve exact allocation (including null or custom amount
+                        // differing from total) when only description changed.
+                        amount: financialUnchanged ? first.amount : newAmount,
+                      ),
+                    ];
+                  } else {
+                    updatedParties = [
+                      TransactionParty(
+                        personId: selectedPersonId!,
+                        role: PartyRole.participant,
+                        amount: newAmount,
+                      ),
+                    ];
+                  }
 
                   final updated = LedgerTransaction(
                     id: t.id,
-                    workspaceId: selectedWorkspaceId,
-                    type: selectedType,
+                    workspaceId:
+                        lockFinancialFields ? t.workspaceId : selectedWorkspaceId,
+                    type: lockFinancialFields ? t.type : selectedType,
                     description: desc,
                     amount: newAmount,
                     date: t.date,
+                    paymentMethod: t.paymentMethod,
                     status: t.status,
                     category: t.category,
-                    parties: selectedPersonId != null
-                        ? [
-                            TransactionParty(
-                              personId: selectedPersonId!,
-                              role: PartyRole.participant,
-                              amount: newAmount,
-                            ),
-                          ]
-                        : const [],
+                    createdBy: t.createdBy,
+                    createdAt: t.createdAt,
+                    updatedAt: DateTime.now().toUtc(),
+                    parties: updatedParties,
+                    relatedTransactionId: t.relatedTransactionId,
+                    notes: t.notes,
+                    isDemo: t.isDemo,
                   );
 
-                  await txRepo.save(updated);
-                  if (dialogCtx.mounted) Navigator.pop(dialogCtx);
-                  if (context.mounted) {
-                    setState(() {});
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(
-                          content: Text('Transaction updated successfully.')),
-                    );
+                  final messenger = ScaffoldMessenger.of(context);
+                  setDialogState(() => isSaving = true);
+                  try {
+                    await txRepo.save(updated);
+                    if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                    if (mounted) {
+                      setState(() {});
+                      messenger.showSnackBar(
+                        const SnackBar(
+                            content: Text('Transaction updated successfully.')),
+                      );
+                    }
+                  } catch (e) {
+                    if (dialogCtx.mounted) {
+                      setDialogState(() => isSaving = false);
+                    }
+                    if (context.mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(
+                            content: Text('Could not update transaction: $e')),
+                      );
+                    }
                   }
                 },
-                child: const Text('Save Changes'),
+                child: Text(isSaving ? 'Saving…' : 'Save Changes'),
               ),
             ],
           );
         },
+        ),
       ),
     );
   }
@@ -3869,14 +4313,22 @@ class _UdharAppState extends State<UdharApp> {
 
     final txRepo = context.read<ITransactionRepository>();
     final messenger = ScaffoldMessenger.of(context);
-    await txRepo.delete(t.id);
-    if (mounted) {
-      setState(() {});
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text('Deleted transaction: ${t.description}'),
-        ),
-      );
+    try {
+      await txRepo.delete(t.id);
+      if (mounted) {
+        setState(() {});
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Deleted transaction: ${t.description}'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Could not delete transaction: $e')),
+        );
+      }
     }
   }
 
@@ -3893,10 +4345,13 @@ class _UdharAppState extends State<UdharApp> {
         .where((w) => w.name == _activeWorkspaceName)
         .firstOrNull
         ?.id;
+    bool isSaving = false;
 
     await showAppDialog(
       context: context,
-      builder: (dialogCtx) => StatefulBuilder(
+      builder: (dialogCtx) => _DialogControllerScope(
+        controllers: [descCtrl, amtCtrl],
+        builder: (_) => StatefulBuilder(
         builder: (context, setDialogState) {
           return AlertDialog(
             backgroundColor: AppTheme.darkTeal,
@@ -4105,7 +4560,7 @@ class _UdharAppState extends State<UdharApp> {
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.pop(dialogCtx),
+                onPressed: isSaving ? null : () => Navigator.pop(dialogCtx),
                 child: const Text('Cancel'),
               ),
               FilledButton(
@@ -4113,19 +4568,20 @@ class _UdharAppState extends State<UdharApp> {
                   backgroundColor: AppTheme.emerald,
                   foregroundColor: Colors.white,
                 ),
-                onPressed: () async {
+                onPressed: isSaving
+                    ? null
+                    : () async {
                   final desc = descCtrl.text.trim();
-                  final rupees = int.tryParse(amtCtrl.text.trim());
-                  if (desc.isEmpty || rupees == null || rupees <= 0) {
+                  final newAmount = Money.tryParsePkr(amtCtrl.text.trim());
+                  if (desc.isEmpty || newAmount == null) {
                     ScaffoldMessenger.of(context).showSnackBar(
                       const SnackBar(
                           content: Text(
-                              'Please enter a valid description and amount.')),
+                              'Please enter a valid description and positive PKR amount.')),
                     );
                     return;
                   }
 
-                  final newAmount = Money.fromPaisa(rupees * 100);
                   final txRepo = context.read<ITransactionRepository>();
 
                   final newTx = LedgerTransaction(
@@ -4144,22 +4600,37 @@ class _UdharAppState extends State<UdharApp> {
                         : const [],
                   );
 
-                  await txRepo.save(newTx);
-                  if (dialogCtx.mounted) Navigator.pop(dialogCtx);
-                  if (context.mounted) {
-                    setState(() {});
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                          content: Text(
-                              'Added transaction: $desc (${newAmount.formatted})')),
-                    );
+                  final messenger = ScaffoldMessenger.of(context);
+                  setDialogState(() => isSaving = true);
+                  try {
+                    await txRepo.save(newTx);
+                    if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                    if (mounted) {
+                      setState(() {});
+                      messenger.showSnackBar(
+                        SnackBar(
+                            content: Text(
+                                'Added transaction: $desc (${newAmount.formatted})')),
+                      );
+                    }
+                  } catch (e) {
+                    if (dialogCtx.mounted) {
+                      setDialogState(() => isSaving = false);
+                    }
+                    if (context.mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(
+                            content: Text('Could not add transaction: $e')),
+                      );
+                    }
                   }
                 },
-                child: const Text('Add Transaction'),
+                child: Text(isSaving ? 'Adding…' : 'Add Transaction'),
               ),
             ],
           );
         },
+        ),
       ),
     );
   }
@@ -4244,9 +4715,19 @@ class _UdharAppState extends State<UdharApp> {
     );
   }
 
+  Color _parseWorkspaceColor(String raw) {
+    final normalized = raw.trim().replaceFirst('#', '');
+    if (RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(normalized)) {
+      return Color(int.parse(normalized, radix: 16) + 0xFF000000);
+    }
+    if (RegExp(r'^[0-9a-fA-F]{8}$').hasMatch(normalized)) {
+      return Color(int.parse(normalized, radix: 16));
+    }
+    return AppTheme.emerald;
+  }
+
   Widget _buildWorkspaceCard(Workspace w) {
-    final color =
-        Color(int.parse(w.color.substring(1), radix: 16) + 0xFF000000);
+    final color = _parseWorkspaceColor(w.color);
     final active = _activeWorkspaceName == w.name;
     return AppScaleTap(
       onTap: () => setState(() => _activeWorkspaceName = w.name),
@@ -4343,8 +4824,17 @@ class _UdharAppState extends State<UdharApp> {
   Future<void> _showAddPersonDialog(BuildContext context) async {
     final name = await _promptString(context, 'Add contact name');
     if (name != null && name.trim().isNotEmpty && context.mounted) {
-      await context.read<IPersonRepository>().save(Person(name: name.trim()));
-      setState(() {});
+      final messenger = ScaffoldMessenger.of(context);
+      try {
+        await context.read<IPersonRepository>().save(Person(name: name.trim()));
+        if (mounted) setState(() {});
+      } catch (e) {
+        if (context.mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Could not save contact: $e')),
+          );
+        }
+      }
     }
   }
 
@@ -4353,81 +4843,147 @@ class _UdharAppState extends State<UdharApp> {
     final amountController = TextEditingController();
     final descriptionController = TextEditingController(
         text: isGiving ? 'Debt given' : 'Repayment received');
+    bool isSaving = false;
+    String? errorText;
 
-    final confirmed = await showAppDialog<bool>(
+    await showAppDialog<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(
-            '${isGiving ? "Give money to" : "Receive money from"} ${person.name}'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: amountController,
-              keyboardType: TextInputType.number,
-              autofocus: true,
-              decoration: const InputDecoration(
-                  prefixText: 'Rs ', labelText: 'Amount in Rupees'),
+      barrierDismissible: false,
+      builder: (dialogCtx) => _DialogControllerScope(
+        controllers: [amountController, descriptionController],
+        builder: (_) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Text(
+                '${isGiving ? "Give money to" : "Receive money from"} ${person.name}'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: amountController,
+                  enabled: !isSaving,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                      prefixText: 'Rs ', labelText: 'Amount in Rupees'),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: descriptionController,
+                  enabled: !isSaving,
+                  decoration:
+                      const InputDecoration(labelText: 'Description / Note'),
+                ),
+                if (errorText != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    errorText!,
+                    style: const TextStyle(
+                      color: Colors.redAccent,
+                      fontSize: 12,
+                    ),
+                  ),
+                ],
+              ],
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: descriptionController,
-              decoration:
-                  const InputDecoration(labelText: 'Description / Note'),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.emerald),
-            child: const Text('Save Entry'),
+            actions: [
+              TextButton(
+                  onPressed: isSaving ? null : () => Navigator.pop(dialogCtx),
+                  child: const Text('Cancel')),
+              FilledButton(
+                onPressed: isSaving
+                    ? null
+                    : () async {
+                        final amount =
+                            Money.tryParsePkr(amountController.text.trim());
+                        final desc = descriptionController.text.trim();
+                        if (amount == null || desc.isEmpty) {
+                          setDialogState(() {
+                            errorText =
+                                'Please enter a valid positive PKR amount and description.';
+                          });
+                          return;
+                        }
+                        final tx = LedgerTransaction(
+                          type: isGiving
+                              ? TransactionType.debtGiven
+                              : TransactionType.repaymentReceived,
+                          description: desc,
+                          amount: amount,
+                          parties: [
+                            TransactionParty(
+                              personId: person.id,
+                              role: isGiving
+                                  ? PartyRole.recipient
+                                  : PartyRole.payer,
+                            ),
+                          ],
+                        );
+                        final txRepo = context.read<ITransactionRepository>();
+                        final messenger = ScaffoldMessenger.of(context);
+                        setDialogState(() {
+                          isSaving = true;
+                          errorText = null;
+                        });
+                        try {
+                          await txRepo.save(tx);
+                          if (dialogCtx.mounted) Navigator.pop(dialogCtx);
+                          if (mounted) {
+                            setState(() {});
+                            messenger.showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  '${isGiving ? "Recorded loan" : "Recorded repayment"}: ${amount.formatted}',
+                                ),
+                              ),
+                            );
+                          }
+                        } catch (e) {
+                          if (dialogCtx.mounted) {
+                            setDialogState(() {
+                              isSaving = false;
+                              errorText = 'Could not save ledger entry: $e';
+                            });
+                          }
+                        }
+                      },
+                style: FilledButton.styleFrom(
+                    backgroundColor: AppTheme.emerald),
+                child: Text(isSaving ? 'Saving…' : 'Save Entry'),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
     );
-
-    if (confirmed == true && context.mounted) {
-      final rupees = int.tryParse(amountController.text.trim());
-      if (rupees != null && rupees > 0) {
-        final tx = LedgerTransaction(
-          type: isGiving
-              ? TransactionType.debtGiven
-              : TransactionType.repaymentReceived,
-          description: descriptionController.text.trim(),
-          amount: Money.fromRupees(rupees),
-          parties: [
-            TransactionParty(
-              personId: person.id,
-              role: isGiving ? PartyRole.recipient : PartyRole.payer,
-            ),
-          ],
-        );
-        await context.read<ITransactionRepository>().save(tx);
-        setState(() {});
-      }
-    }
   }
 
   Future<void> _showAddWorkspaceDialog(BuildContext context) async {
     final name = await _promptString(
         context, 'Workspace name (e.g. Flat, Office, Freelance)');
     if (name != null && name.trim().isNotEmpty && context.mounted) {
+      final messenger = ScaffoldMessenger.of(context);
       final ws = Workspace(
         name: name.trim(),
         type: WorkspaceType.household,
         color: '#18765E',
       );
-      await context.read<IWorkspaceRepository>().save(ws);
-      setState(() => _activeWorkspaceName = name.trim());
+      try {
+        await context.read<IWorkspaceRepository>().save(ws);
+        if (mounted) setState(() => _activeWorkspaceName = name.trim());
+      } catch (e) {
+        if (context.mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Could not create workspace: $e')),
+          );
+        }
+      }
     }
   }
 
   Future<void> _confirmResetData() async {
+    if (!kDebugMode) return;
     final confirmed = await showAppDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -4454,8 +5010,10 @@ class _UdharAppState extends State<UdharApp> {
       final tRepo = context.read<ITransactionRepository>();
       final wRepo = context.read<IWorkspaceRepository>();
       final eRepo = context.read<ISharedExpenseRepository>();
+      final sRepo = context.read<ISettlementRepository>();
       final remRepo = context.read<IReminderRepository>();
       final billRepo = context.read<IRecurringBillRepository>();
+      final budgetRepo = context.read<IBudgetRepository>();
       setState(() => _resetting = true);
       try {
         await SeedData.reset(
@@ -4463,12 +5021,20 @@ class _UdharAppState extends State<UdharApp> {
           transactions: tRepo,
           workspaces: wRepo,
           expenses: eRepo,
+          settlements: sRepo,
           reminders: remRepo,
           recurringBills: billRepo,
+          budgets: budgetRepo,
         );
         if (mounted) {
           messenger.showSnackBar(
             const SnackBar(content: Text('Sample data successfully restored.')),
+          );
+        }
+      } catch (e) {
+        if (mounted) {
+          messenger.showSnackBar(
+            SnackBar(content: Text('Could not reset sample data: $e')),
           );
         }
       } finally {
@@ -4477,26 +5043,29 @@ class _UdharAppState extends State<UdharApp> {
     }
   }
 
-  Future<String?> _promptString(BuildContext context, String title) {
+  Future<String?> _promptString(BuildContext context, String title) async {
     final ctrl = TextEditingController();
     return showAppDialog<String>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: Text(title),
-        content: TextField(
-            controller: ctrl,
-            autofocus: true,
-            decoration: const InputDecoration(hintText: 'Enter text')),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
-            style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.emerald),
-            child: const Text('Continue'),
-          ),
-        ],
+      builder: (ctx) => _DialogControllerScope(
+        controllers: [ctrl],
+        builder: (_) => AlertDialog(
+          title: Text(title),
+          content: TextField(
+              controller: ctrl,
+              autofocus: true,
+              decoration: const InputDecoration(hintText: 'Enter text')),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, ctrl.text.trim()),
+              style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.emerald),
+              child: const Text('Continue'),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -4507,54 +5076,57 @@ class _UdharAppState extends State<UdharApp> {
     int min = 1,
     String? hintText,
     String prefix = '',
-  }) {
+  }) async {
     final ctrl = TextEditingController();
     String? errorText;
 
     return showAppDialog<int>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: Text(title),
-          content: TextField(
-            controller: ctrl,
-            autofocus: true,
-            keyboardType: TextInputType.number,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            decoration: InputDecoration(
-              prefixText: prefix.isNotEmpty ? prefix : null,
-              hintText: hintText ?? 'Enter a number',
-              errorText: errorText,
-            ),
-            onSubmitted: (val) {
-              final parsed = int.tryParse(val.trim());
-              if (parsed == null || parsed < min) {
-                setDialogState(() => errorText = 'Minimum value is $min');
-              } else {
-                Navigator.pop(ctx, parsed);
-              }
-            },
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final parsed = int.tryParse(ctrl.text.trim());
+      builder: (ctx) => _DialogControllerScope(
+        controllers: [ctrl],
+        builder: (_) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: Text(title),
+            content: TextField(
+              controller: ctrl,
+              autofocus: true,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: InputDecoration(
+                prefixText: prefix.isNotEmpty ? prefix : null,
+                hintText: hintText ?? 'Enter a number',
+                errorText: errorText,
+              ),
+              onSubmitted: (val) {
+                final parsed = int.tryParse(val.trim());
                 if (parsed == null || parsed < min) {
                   setDialogState(() => errorText = 'Minimum value is $min');
                 } else {
                   Navigator.pop(ctx, parsed);
                 }
               },
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.emerald,
-              ),
-              child: const Text('Confirm'),
             ),
-          ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () {
+                  final parsed = int.tryParse(ctrl.text.trim());
+                  if (parsed == null || parsed < min) {
+                    setDialogState(() => errorText = 'Minimum value is $min');
+                  } else {
+                    Navigator.pop(ctx, parsed);
+                  }
+                },
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.emerald,
+                ),
+                child: const Text('Confirm'),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -4563,68 +5135,69 @@ class _UdharAppState extends State<UdharApp> {
   Future<({String name, Money amount})?> _showCustomContributorDialog(
     BuildContext context, {
     required Money remainingGap,
-  }) {
+  }) async {
     final nameCtrl = TextEditingController();
-    final amtCtrl = TextEditingController(text: remainingGap.rupees.toString());
+    final amtCtrl = TextEditingController(text: remainingGap.toDecimalString());
     String? errorText;
 
     return showAppDialog<({String name, Money amount})>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDialogState) => AlertDialog(
-          title: const Text('Add Contributor'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: nameCtrl,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  labelText: 'Person Name',
-                  hintText: 'e.g. Bilal, Usman',
+      builder: (ctx) => _DialogControllerScope(
+        controllers: [nameCtrl, amtCtrl],
+        builder: (_) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: const Text('Add Contributor'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: nameCtrl,
+                  autofocus: true,
+                  decoration: const InputDecoration(
+                    labelText: 'Person Name',
+                    hintText: 'e.g. Bilal, Usman',
+                  ),
                 ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: amtCtrl,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: InputDecoration(
+                    labelText: 'Amount Contributed',
+                    prefixText: 'Rs ',
+                    errorText: errorText,
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancel'),
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: amtCtrl,
-                keyboardType: TextInputType.number,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: InputDecoration(
-                  labelText: 'Amount Contributed',
-                  prefixText: 'Rs ',
-                  errorText: errorText,
+              FilledButton(
+                onPressed: () {
+                  final name = nameCtrl.text.trim();
+                  final parsedAmount = Money.tryParsePkr(amtCtrl.text.trim());
+                  if (name.isEmpty) {
+                    setDialogState(() => errorText = 'Name cannot be empty');
+                    return;
+                  }
+                  if (parsedAmount == null) {
+                    setDialogState(
+                        () => errorText = 'Enter a valid positive PKR amount');
+                    return;
+                  }
+                  Navigator.pop(ctx, (name: name, amount: parsedAmount));
+                },
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppTheme.emerald,
                 ),
+                child: const Text('Add Contribution'),
               ),
             ],
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () {
-                final name = nameCtrl.text.trim();
-                final rupees = int.tryParse(amtCtrl.text.trim()) ?? 0;
-                if (name.isEmpty) {
-                  setDialogState(() => errorText = 'Name cannot be empty');
-                  return;
-                }
-                if (rupees <= 0) {
-                  setDialogState(
-                      () => errorText = 'Amount must be greater than 0');
-                  return;
-                }
-                Navigator.pop(
-                    ctx, (name: name, amount: Money.fromRupees(rupees)));
-              },
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.emerald,
-              ),
-              child: const Text('Add Contribution'),
-            ),
-          ],
         ),
       ),
     );
@@ -4636,7 +5209,7 @@ class _UdharAppState extends State<UdharApp> {
     required Money amount,
     String? reason,
     String? phoneNumber,
-  }) {
+  }) async {
     const reminderService = ReminderService();
     var language = ReminderLanguage.english;
     final messageCtrl = TextEditingController(
@@ -4648,9 +5221,11 @@ class _UdharAppState extends State<UdharApp> {
       ),
     );
 
-    return showAppDialog<void>(
+    await showAppDialog<void>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
+      builder: (ctx) => _DialogControllerScope(
+        controllers: [messageCtrl],
+        builder: (_) => StatefulBuilder(
         builder: (ctx, setDialogState) {
           void updateLang(ReminderLanguage newLang) {
             setDialogState(() {
@@ -4775,17 +5350,34 @@ class _UdharAppState extends State<UdharApp> {
                     message: messageCtrl.text,
                     phoneNumber: phoneNumber,
                   );
-                  if (await canLaunchUrl(uri)) {
-                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  } else {
-                    Clipboard.setData(ClipboardData(text: messageCtrl.text));
+                  var launched = false;
+                  try {
+                    launched = await launchUrl(
+                      uri,
+                      mode: LaunchMode.externalApplication,
+                    );
+                  } catch (_) {
+                    launched = false;
+                  }
+                  if (!launched) {
+                    await Clipboard.setData(
+                      ClipboardData(text: messageCtrl.text),
+                    );
                     if (context.mounted) {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(
-                            content: Text(
-                                'Could not launch WhatsApp. Copied to clipboard!')),
+                          content: Text(
+                            'Could not launch WhatsApp. Reminder copied to clipboard.',
+                          ),
+                        ),
                       );
                     }
+                  } else if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(
+                        content: Text('Opened WhatsApp reminder draft.'),
+                      ),
+                    );
                   }
                   if (ctx.mounted) Navigator.pop(ctx);
                 },
@@ -4793,6 +5385,7 @@ class _UdharAppState extends State<UdharApp> {
             ],
           );
         },
+        ),
       ),
     );
   }
@@ -4932,19 +5525,27 @@ class _UdharAppState extends State<UdharApp> {
 
     // Update status to dispatched
     final updated = reminder.copyWith(status: ReminderStatus.dispatched);
-    await remRepo.save(updated);
+    try {
+      await remRepo.save(updated);
 
-    if (context.mounted) {
-      setState(() {});
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            sent
-                ? 'Automated bot notice dispatched for ${reminder.recipientName} (${reminder.referenceId})!'
-                : 'Bot notice copied for ${reminder.recipientName} (${reminder.referenceId}).',
+      if (context.mounted) {
+        setState(() {});
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(
+              sent
+                  ? 'Automated bot notice dispatched for ${reminder.recipientName} (${reminder.referenceId})!'
+                  : 'Bot notice copied for ${reminder.recipientName} (${reminder.referenceId}).',
+            ),
           ),
-        ),
-      );
+        );
+      }
+    } catch (e) {
+      if (context.mounted) {
+        messenger.showSnackBar(
+          SnackBar(content: Text('Could not update reminder: $e')),
+        );
+      }
     }
   }
 
@@ -5182,17 +5783,28 @@ class _UdharAppState extends State<UdharApp> {
                     intervalLabel: selectedInterval,
                     referenceId: refId,
                   );
-                  await remRepo.save(reminder);
-                  if (ctx.mounted) Navigator.pop(ctx);
-                  if (context.mounted) {
-                    setState(() {});
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(
-                        content: Text(
-                          'Automated Bot Reminder scheduled for $recipientName ($selectedInterval).',
+                  final messenger = ScaffoldMessenger.of(context);
+                  try {
+                    await remRepo.save(reminder);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (context.mounted) {
+                      setState(() {});
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text(
+                            'Automated Bot Reminder scheduled for $recipientName ($selectedInterval).',
+                          ),
                         ),
-                      ),
-                    );
+                      );
+                    }
+                  } catch (e) {
+                    if (context.mounted) {
+                      messenger.showSnackBar(
+                        SnackBar(
+                          content: Text('Could not schedule reminder: $e'),
+                        ),
+                      );
+                    }
                   }
                 },
               ),
@@ -5202,4 +5814,32 @@ class _UdharAppState extends State<UdharApp> {
       ),
     );
   }
+}
+
+/// Owns ephemeral dialog controllers until the dialog route finishes unmounting
+/// (after exit animation completes), preventing "used after being disposed" errors.
+class _DialogControllerScope extends StatefulWidget {
+  final List<ChangeNotifier> controllers;
+  final Widget Function(BuildContext context) builder;
+
+  const _DialogControllerScope({
+    required this.controllers,
+    required this.builder,
+  });
+
+  @override
+  State<_DialogControllerScope> createState() => _DialogControllerScopeState();
+}
+
+class _DialogControllerScopeState extends State<_DialogControllerScope> {
+  @override
+  void dispose() {
+    for (final controller in widget.controllers) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
 }

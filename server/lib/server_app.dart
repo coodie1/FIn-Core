@@ -10,6 +10,7 @@ import 'auth/jwt_service.dart';
 import 'config/env_config.dart';
 import 'db/db_service.dart';
 import 'middleware/rate_limit_middleware.dart';
+import 'models/api_error.dart';
 import 'rbac/rbac_middleware.dart';
 import 'routes/auth_routes.dart';
 import 'routes/docs_routes.dart';
@@ -62,6 +63,7 @@ class ServerApp {
     final audit = AuditService(
       dbService: db,
       syncService: sync,
+      trustedProxies: cfg.trustedProxies,
     );
     final wsHandler = SyncWebSocketHandler(
       sync,
@@ -121,14 +123,25 @@ class ServerApp {
     appRouter.mount('/', syncRoutes.router.call);
     appRouter.mount('/', docsRoutes.router.call);
 
-    // Build pipeline with secure CORS middleware
+    // Build pipeline with secure CORS middleware, JSON error boundary,
+    // pre-auth IP rate limiting on public/auth paths, JWT auth verification,
+    // and post-auth per-user rate limiting on authenticated routes.
+    final publicRateLimiter = RateLimiter();
+    final userRateLimiter = RateLimiter();
     final pipeline = Pipeline()
         .addMiddleware(secureCorsMiddleware(config))
+        .addMiddleware(jsonErrorMiddleware(isProduction: config.isProduction))
         .addMiddleware(logRequests())
-        .addMiddleware(rateLimitMiddleware(null, config.trustedProxies))
+        .addMiddleware(
+          publicIpRateLimitMiddleware(
+            publicRateLimiter,
+            config.trustedProxies,
+          ),
+        )
         .addMiddleware(
           authMiddleware(
             jwtService,
+            userActiveChecker: dbService.checkUserActive,
             publicPaths: {
               '/health',
               '/api/v1/auth/login',
@@ -142,9 +155,57 @@ class ServerApp {
             },
           ),
         )
+        .addMiddleware(
+          rateLimitMiddleware(
+            userRateLimiter,
+            config.trustedProxies,
+            true,
+          ),
+        )
         .addHandler(appRouter.call);
 
     return pipeline;
+  }
+
+  bool _shuttingDown = false;
+
+  /// Releases WebSocket, sync stream, and database resources idempotently.
+  Future<void> dispose() async {
+    if (_shuttingDown) return;
+    _shuttingDown = true;
+    webSocketHandler.dispose();
+    syncService.dispose();
+    await dbService.close();
+  }
+
+  /// Catches unhandled route/middleware exceptions and returns a structured JSON
+  /// 500 error envelope without leaking stack traces in production.
+  ///
+  /// Rethrows [HijackException] so WebSocket upgrade handshakes succeed.
+  static Middleware jsonErrorMiddleware({bool isProduction = false}) {
+    return (Handler innerHandler) {
+      return (Request request) async {
+        try {
+          return await innerHandler(request);
+        } on HijackException {
+          rethrow;
+        } catch (e, st) {
+          if (!isProduction) {
+            // Avoid leaking internals in production responses
+            // ignore: avoid_print
+            print('[ERROR] Unhandled exception on ${request.method} ${request.requestedUri.path}: $e\n$st');
+          } else {
+            // ignore: avoid_print
+            print('[ERROR] Unhandled exception on ${request.method} ${request.requestedUri.path}: ${e.runtimeType}');
+          }
+          return ApiError.internal(
+            isProduction
+                ? 'An unexpected internal error occurred.'
+                : 'Internal server error: $e',
+          );
+        }
+      };
+    };
   }
 
   /// Configures strict, non-wildcard CORS middleware backed by [EnvConfig].

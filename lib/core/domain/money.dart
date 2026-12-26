@@ -18,6 +18,55 @@ class Money implements Comparable<Money> {
 
   factory Money.fromRupees(int rupees) => Money.fromPaisa(_checked(rupees * 100));
 
+  /// Parses a PKR decimal string (up to 2 decimal places) using exact integer
+  /// arithmetic. Returns `null` for malformed input, unsupported precision,
+  /// non-positive amounts (unless [allowZero]/[allowNegative] are set), or
+  /// values outside `[minPaisa, maxPaisa]`.
+  static Money? tryParsePkr(
+    String raw, {
+    bool allowZero = false,
+    bool allowNegative = false,
+  }) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    // Validate grouping and decimal precision BEFORE stripping separators.
+    final match = RegExp(
+      r'^(-)?(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d{1,2}))?$',
+    ).firstMatch(trimmed);
+    if (match == null) return null;
+
+    final isNeg = match.group(1) != null;
+    if (isNeg && !allowNegative) return null;
+
+    final wholeDigits = match.group(2)!.replaceAll(',', '');
+    final wholePart = int.tryParse(wholeDigits);
+    if (wholePart == null) return null;
+
+    final fracRaw = match.group(3) ?? '';
+    final fracPadded = fracRaw.padRight(2, '0');
+    final fracPart = int.tryParse(fracPadded);
+    if (fracPart == null) return null;
+
+    if (wholePart > maxPaisa ~/ 100) return null;
+    final magnitude = wholePart * 100 + fracPart;
+    if (magnitude > maxPaisa) return null;
+
+    final signed = isNeg ? -magnitude : magnitude;
+    if (signed == 0 && !allowZero) return null;
+    return Money.fromPaisa(signed);
+  }
+
+  /// Renders the exact PKR amount for editable text fields without truncating
+  /// fractional paisa (e.g. `12345` -> `'123.45'`, `50000` -> `'500'`).
+  String toDecimalString() {
+    final sign = isNegative ? '-' : '';
+    final absVal = paisa.abs();
+    final whole = absVal ~/ 100;
+    final cents = absVal % 100;
+    if (cents == 0) return '$sign$whole';
+    return '$sign$whole.${cents.toString().padLeft(2, '0')}';
+  }
+
   static int _checked(int value) {
     if (value < minPaisa || value > maxPaisa) {
       throw RangeError('Money operation exceeds the supported PKR range.');

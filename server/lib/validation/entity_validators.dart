@@ -75,44 +75,54 @@ class EntityValidators {
   static const int maxAmountPaisa = 99999999999;
   static const int minAmountPaisa = -99999999999;
 
+  static String? _asStringOrNull(Object? value) =>
+      value is String ? value : null;
+
   /// Validate Person entity payload
   static ValidationResult validatePerson(Map<String, dynamic> data) {
     final result = ValidationResult();
 
     // ID
-    final id = data['id'] as String?;
+    final rawId = data['id'];
+    final id = _asStringOrNull(rawId);
     if (!Validator.isValidUuid(id)) {
-      result.addError('id', 'must be a valid UUID v4', id);
+      result.addError('id', 'must be a valid UUID v4', rawId);
     }
 
     // Workspace ID
-    final workspaceId = data['workspace_id'] as String?;
+    final rawWorkspaceId = data['workspace_id'];
+    final workspaceId = _asStringOrNull(rawWorkspaceId);
     if (!Validator.isValidUuid(workspaceId)) {
-      result.addError('workspace_id', 'must be a valid UUID v4', workspaceId);
+      result.addError('workspace_id', 'must be a valid UUID v4', rawWorkspaceId);
     }
 
     // Name
-    final name = (data['name'] as String?)?.trim() ?? '';
+    final rawName = data['name'];
+    final name = rawName is String ? rawName.trim() : '';
     if (name.isEmpty) {
-      result.addError('name', 'cannot be empty', name);
+      result.addError('name', 'cannot be empty', rawName);
     } else if (name.length > 200) {
       result.addError('name', 'max length is 200 characters', name.length);
     }
 
     // Email
-    final email = data['email'] as String?;
-    if (email != null &&
-        email.trim().isNotEmpty &&
-        !Validator.isValidEmail(email)) {
-      result.addError('email', 'must be a valid email address', email);
+    final rawEmail = data['email'];
+    if (rawEmail != null) {
+      if (rawEmail is! String) {
+        result.addError('email', 'must be a string', rawEmail);
+      } else if (rawEmail.trim().isNotEmpty && !Validator.isValidEmail(rawEmail)) {
+        result.addError('email', 'must be a valid email address', rawEmail);
+      }
     }
 
     // Phone
-    final phone = data['phone'] as String?;
-    if (phone != null &&
-        phone.trim().isNotEmpty &&
-        !Validator.isValidPhone(phone)) {
-      result.addError('phone', 'must be a valid phone number (E.164)', phone);
+    final rawPhone = data['phone'];
+    if (rawPhone != null) {
+      if (rawPhone is! String) {
+        result.addError('phone', 'must be a string', rawPhone);
+      } else if (rawPhone.trim().isNotEmpty && !Validator.isValidPhone(rawPhone)) {
+        result.addError('phone', 'must be a valid phone number (E.164)', rawPhone);
+      }
     }
 
     return result;
@@ -123,21 +133,24 @@ class EntityValidators {
     final result = ValidationResult();
 
     // ID
-    final id = data['id'] as String?;
+    final rawId = data['id'];
+    final id = _asStringOrNull(rawId);
     if (!Validator.isValidUuid(id)) {
-      result.addError('id', 'must be a valid UUID v4', id);
+      result.addError('id', 'must be a valid UUID v4', rawId);
     }
 
     // Workspace ID
-    final workspaceId = data['workspace_id'] as String?;
+    final rawWorkspaceId = data['workspace_id'];
+    final workspaceId = _asStringOrNull(rawWorkspaceId);
     if (!Validator.isValidUuid(workspaceId)) {
-      result.addError('workspace_id', 'must be a valid UUID v4', workspaceId);
+      result.addError('workspace_id', 'must be a valid UUID v4', rawWorkspaceId);
     }
 
     // Description
-    final description = (data['description'] as String?)?.trim() ?? '';
+    final rawDescription = data['description'];
+    final description = rawDescription is String ? rawDescription.trim() : '';
     if (description.isEmpty) {
-      result.addError('description', 'cannot be empty', description);
+      result.addError('description', 'cannot be empty', rawDescription);
     } else if (description.length > 500) {
       result.addError(
         'description',
@@ -168,12 +181,13 @@ class EntityValidators {
     }
 
     // Type
-    final type = data['type'] as String?;
+    final rawType = data['type'];
+    final type = _asStringOrNull(rawType);
     if (type == null || !allowedTransactionTypes.contains(type)) {
       result.addError(
         'type',
         'must be one of: ${allowedTransactionTypes.join(", ")}',
-        type,
+        rawType,
       );
     }
 
@@ -188,22 +202,24 @@ class EntityValidators {
     }
 
     // Status
-    final status = data['status'] as String? ?? 'confirmed';
-    if (!allowedTransactionStatuses.contains(status)) {
+    final rawStatus = data['status'];
+    if (rawStatus != null &&
+        (rawStatus is! String || !allowedTransactionStatuses.contains(rawStatus))) {
       result.addError(
         'status',
         'must be one of: ${allowedTransactionStatuses.join(", ")}',
-        status,
+        rawStatus,
       );
     }
 
     // Payment Method
-    final method = data['payment_method'] as String?;
-    if (method != null && !allowedPaymentMethods.contains(method)) {
+    final rawMethod = data['payment_method'];
+    if (rawMethod != null &&
+        (rawMethod is! String || !allowedPaymentMethods.contains(rawMethod))) {
       result.addError(
         'payment_method',
         'must be one of: ${allowedPaymentMethods.join(", ")}',
-        method,
+        rawMethod,
       );
     }
 
@@ -219,20 +235,22 @@ class EntityValidators {
             result.addError('parties[$i]', 'must be an object', p);
             continue;
           }
-          final personId = p['person_id'] as String?;
+          final rawPersonId = p['person_id'];
+          final personId = _asStringOrNull(rawPersonId);
           if (!Validator.isValidUuid(personId)) {
             result.addError(
               'parties[$i].person_id',
               'must be a valid UUID v4',
-              personId,
+              rawPersonId,
             );
           }
-          final role = p['role'] as String?;
+          final rawRole = p['role'];
+          final role = _asStringOrNull(rawRole);
           if (role == null || !allowedPartyRoles.contains(role)) {
             result.addError(
               'parties[$i].role',
               'must be one of: ${allowedPartyRoles.join(", ")}',
-              role,
+              rawRole,
             );
           }
           final amountPaisa = p['amount_paisa'];
@@ -255,15 +273,17 @@ class EntityValidators {
     final result = ValidationResult();
 
     // ID
-    final id = data['id'] as String?;
+    final rawId = data['id'];
+    final id = _asStringOrNull(rawId);
     if (!Validator.isValidUuid(id)) {
-      result.addError('id', 'must be a valid UUID v4', id);
+      result.addError('id', 'must be a valid UUID v4', rawId);
     }
 
     // Description
-    final description = (data['description'] as String?)?.trim() ?? '';
+    final rawDescription = data['description'];
+    final description = rawDescription is String ? rawDescription.trim() : '';
     if (description.isEmpty) {
-      result.addError('description', 'cannot be empty', description);
+      result.addError('description', 'cannot be empty', rawDescription);
     }
 
     // Total Paisa (> 0)
@@ -277,12 +297,13 @@ class EntityValidators {
     }
 
     // Split Method
-    final splitMethod = data['split_method'] as String?;
+    final rawSplitMethod = data['split_method'];
+    final splitMethod = _asStringOrNull(rawSplitMethod);
     if (splitMethod == null || !allowedSplitMethods.contains(splitMethod)) {
       result.addError(
         'split_method',
         'must be one of: ${allowedSplitMethods.join(", ")}',
-        splitMethod,
+        rawSplitMethod,
       );
     }
 
@@ -309,12 +330,13 @@ class EntityValidators {
       for (int i = 0; i < participants.length; i++) {
         final p = participants[i];
         if (p is Map) {
-          final personId = p['person_id'] as String?;
+          final rawPersonId = p['person_id'];
+          final personId = _asStringOrNull(rawPersonId);
           if (!Validator.isValidUuid(personId)) {
             result.addError(
               'participants[$i].person_id',
               'must be a valid UUID v4',
-              personId,
+              rawPersonId,
             );
           }
           final share = p['assigned_share_paisa'];
@@ -349,23 +371,26 @@ class EntityValidators {
   static ValidationResult validateSettlement(Map<String, dynamic> data) {
     final result = ValidationResult();
 
-    final id = data['id'] as String?;
+    final rawId = data['id'];
+    final id = _asStringOrNull(rawId);
     if (!Validator.isValidUuid(id)) {
-      result.addError('id', 'must be a valid UUID v4', id);
+      result.addError('id', 'must be a valid UUID v4', rawId);
     }
 
-    final fromPersonId = data['from_person_id'] as String?;
-    final toPersonId = data['to_person_id'] as String?;
+    final rawFromPersonId = data['from_person_id'];
+    final rawToPersonId = data['to_person_id'];
+    final fromPersonId = _asStringOrNull(rawFromPersonId);
+    final toPersonId = _asStringOrNull(rawToPersonId);
 
     if (!Validator.isValidUuid(fromPersonId)) {
       result.addError(
         'from_person_id',
         'must be a valid UUID v4',
-        fromPersonId,
+        rawFromPersonId,
       );
     }
     if (!Validator.isValidUuid(toPersonId)) {
-      result.addError('to_person_id', 'must be a valid UUID v4', toPersonId);
+      result.addError('to_person_id', 'must be a valid UUID v4', rawToPersonId);
     }
 
     if (fromPersonId != null &&
@@ -374,7 +399,7 @@ class EntityValidators {
       result.addError(
         'to_person_id',
         'payer and recipient cannot be the same person',
-        toPersonId,
+        rawToPersonId,
       );
     }
 
@@ -394,14 +419,16 @@ class EntityValidators {
   static ValidationResult validateCategoryBudget(Map<String, dynamic> data) {
     final result = ValidationResult();
 
-    final id = data['id'] as String?;
+    final rawId = data['id'];
+    final id = _asStringOrNull(rawId);
     if (!Validator.isValidUuid(id)) {
-      result.addError('id', 'must be a valid UUID v4', id);
+      result.addError('id', 'must be a valid UUID v4', rawId);
     }
 
-    final category = (data['category'] as String?)?.trim() ?? '';
+    final rawCategory = data['category'];
+    final category = rawCategory is String ? rawCategory.trim() : '';
     if (category.isEmpty) {
-      result.addError('category', 'cannot be empty', category);
+      result.addError('category', 'cannot be empty', rawCategory);
     }
 
     final month = data['month'];
@@ -642,14 +669,16 @@ class EntityValidators {
   static ValidationResult validateReminder(Map<String, dynamic> data) {
     final result = ValidationResult();
 
-    final id = data['id'] as String?;
+    final rawId = data['id'];
+    final id = _asStringOrNull(rawId);
     if (!Validator.isValidUuid(id)) {
-      result.addError('id', 'must be a valid UUID v4', id);
+      result.addError('id', 'must be a valid UUID v4', rawId);
     }
 
-    final recipientName = (data['recipient_name'] as String?)?.trim() ?? '';
+    final rawRecipientName = data['recipient_name'];
+    final recipientName = rawRecipientName is String ? rawRecipientName.trim() : '';
     if (recipientName.isEmpty) {
-      result.addError('recipient_name', 'cannot be empty', recipientName);
+      result.addError('recipient_name', 'cannot be empty', rawRecipientName);
     }
 
     final amountPaisa = data['amount_paisa'];
@@ -670,12 +699,13 @@ class EntityValidators {
       );
     }
 
-    final status = data['status'] as String? ?? 'scheduled';
-    if (!allowedReminderStatuses.contains(status)) {
+    final rawStatus = data['status'];
+    if (rawStatus != null &&
+        (rawStatus is! String || !allowedReminderStatuses.contains(rawStatus))) {
       result.addError(
         'status',
         'must be one of: ${allowedReminderStatuses.join(", ")}',
-        status,
+        rawStatus,
       );
     }
 

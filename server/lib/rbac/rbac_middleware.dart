@@ -16,8 +16,21 @@ class RbacGuard {
   final RoleResolver? customResolver;
   final Map<String, Map<String, WorkspaceRole>> _inMemoryMemberships = {};
   final Set<String> _revokedMemberships = {};
+  final Set<String> _deactivatedUsers = {};
 
   RbacGuard({this.dbService, this.customResolver});
+
+  void markUserDeactivated(String userId) {
+    _deactivatedUsers.add(userId);
+  }
+
+  void reactivateUser(String userId) {
+    _deactivatedUsers.remove(userId);
+  }
+
+  bool isUserDeactivated(String userId) {
+    return _deactivatedUsers.contains(userId);
+  }
 
   void addMembership(String workspaceId, String userId, WorkspaceRole role) {
     _revokedMemberships.remove('$workspaceId:$userId');
@@ -49,6 +62,11 @@ class RbacGuard {
     JwtUserClaims auth,
     String workspaceId,
   ) async {
+    // 0. Deactivated users immediately lose workspace authorization.
+    if (isUserDeactivated(auth.userId)) {
+      return null;
+    }
+
     // 1. Check custom resolver if provided (e.g. for testing)
     if (customResolver != null) {
       return await customResolver!(auth.userId, workspaceId);
@@ -68,7 +86,15 @@ class RbacGuard {
           session,
         ) async {
           return await session.execute(
-            r'SELECT role::text FROM workspace_memberships WHERE workspace_id = $1::uuid AND user_id = $2::uuid AND is_active = TRUE',
+            r'''
+            SELECT wm.role::text
+            FROM workspace_memberships wm
+            JOIN users u ON u.id = wm.user_id
+            WHERE wm.workspace_id = $1::uuid
+              AND wm.user_id = $2::uuid
+              AND wm.is_active = TRUE
+              AND u.is_active IS TRUE
+            ''',
             parameters: [workspaceId, auth.userId],
           );
         });
@@ -85,7 +111,13 @@ class RbacGuard {
       }
     }
 
-    // 3. In-memory / fallback mode (when database is not available)
+    // 3. Fail closed in production when PostgreSQL is unavailable (never fall back
+    // to in-memory memberships or unverified JWT workspace claims).
+    if (dbService != null && dbService!.isProduction) {
+      return null;
+    }
+
+    // 4. In-memory / fallback mode (development/test only when database is not available)
     if (isRevoked(workspaceId, auth.userId)) {
       return null;
     }
@@ -114,6 +146,15 @@ class RbacGuard {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
+
+      if (customResolver == null &&
+          dbService != null &&
+          dbService!.isProduction &&
+          !dbService!.isReady) {
+        return ApiError.serviceUnavailable(
+          'Database persistence is unavailable.',
+        );
       }
 
       final role = await resolveRole(auth, workspaceId);
@@ -148,6 +189,15 @@ class RbacGuard {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
+
+      if (customResolver == null &&
+          dbService != null &&
+          dbService!.isProduction &&
+          !dbService!.isReady) {
+        return ApiError.serviceUnavailable(
+          'Database persistence is unavailable.',
+        );
       }
 
       final role = await resolveRole(auth, workspaceId);

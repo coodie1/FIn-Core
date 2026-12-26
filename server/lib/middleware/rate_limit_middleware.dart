@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:shelf/shelf.dart';
+import '../auth/jwt_service.dart';
 
 class RateLimitPolicy {
   final int maxRequests;
@@ -17,6 +18,8 @@ class RateLimiter {
   final RateLimitPolicy pushPolicy;
   final RateLimitPolicy pullPolicy;
   final RateLimitPolicy defaultPolicy;
+  final int maxKeys;
+  int _evalCount = 0;
 
   // Key -> List of timestamps
   final Map<String, List<int>> _hits = {};
@@ -26,7 +29,25 @@ class RateLimiter {
     this.pushPolicy = const RateLimitPolicy(maxRequests: 60, window: Duration(minutes: 1)),
     this.pullPolicy = const RateLimitPolicy(maxRequests: 120, window: Duration(minutes: 1)),
     this.defaultPolicy = const RateLimitPolicy(maxRequests: 300, window: Duration(minutes: 1)),
+    this.maxKeys = 10000,
   });
+
+  /// Current number of tracked rate-limit buckets (exposed for diagnostics/tests).
+  int get trackedKeyCount => _hits.length;
+
+  /// Removes all buckets whose latest timestamp is strictly older than [nowMs]
+  /// minus the bucket's policy window.
+  void evictExpired([int? nowMs]) {
+    final now = nowMs ?? DateTime.now().millisecondsSinceEpoch;
+    _hits.removeWhere((key, timestamps) {
+      final sepIdx = key.indexOf(':');
+      final secondSep = sepIdx >= 0 ? key.indexOf(':', sepIdx + 1) : -1;
+      final path = secondSep >= 0 ? key.substring(secondSep + 1) : '';
+      final cutoff = now - policyFor(path).window.inMilliseconds;
+      timestamps.removeWhere((ts) => ts < cutoff);
+      return timestamps.isEmpty;
+    });
+  }
 
   RateLimitPolicy policyFor(String path) {
     if (path.contains('/auth/')) return authPolicy;
@@ -43,6 +64,15 @@ class RateLimiter {
     final now = DateTime.now().millisecondsSinceEpoch;
     final windowMs = policy.window.inMilliseconds;
     final cutoff = now - windowMs;
+
+    _evalCount++;
+    if (_evalCount % 256 == 0 || _hits.length >= maxKeys) {
+      evictExpired(now);
+      if (_hits.length >= maxKeys) {
+        final oldestKey = _hits.keys.first;
+        _hits.remove(oldestKey);
+      }
+    }
 
     final key = '$clientKey:$path';
     final timestamps = _hits.putIfAbsent(key, () => []);
@@ -141,9 +171,13 @@ String resolveClientIp(
   return 'anonymous-client';
 }
 
+/// Evaluates rate limits using verified authenticated user identity when
+/// available (`request.context['auth']` or legacy `request.context['userId']`),
+/// otherwise falls back to trusted-proxy-aware client IP.
 Middleware rateLimitMiddleware([
   RateLimiter? limiter,
   List<String> trustedProxies = const ['127.0.0.1', '::1'],
+  bool authenticatedOnly = false,
 ]) {
   final activeLimiter = limiter ?? RateLimiter();
 
@@ -156,11 +190,16 @@ Middleware rateLimitMiddleware([
         return innerHandler(request);
       }
 
-      // Determine client key: User ID if authenticated, else validated client IP
-      final userId = request.context['userId'] as String?;
-      final clientIp = resolveClientIp(request, trustedProxies: trustedProxies);
+      final claims = request.context['auth'] as JwtUserClaims?;
+      final userId = claims?.userId ?? request.context['userId'] as String?;
 
-      final clientKey = userId != null ? 'user:$userId' : 'ip:$clientIp';
+      if (authenticatedOnly && userId == null) {
+        return innerHandler(request);
+      }
+
+      final clientKey = userId != null
+          ? 'user:$userId'
+          : 'ip:${resolveClientIp(request, trustedProxies: trustedProxies)}';
 
       final blockedResponse = activeLimiter.evaluate(request, clientKey);
       if (blockedResponse != null) {
@@ -170,6 +209,44 @@ Middleware rateLimitMiddleware([
       final response = await innerHandler(request);
 
       // Attach RateLimit headers to response
+      final policy = activeLimiter.policyFor(request.url.path);
+      return response.change(headers: {
+        'RateLimit-Limit': '${policy.maxRequests}',
+      });
+    };
+  };
+}
+
+/// Pre-authentication IP limiter applied before [authMiddleware] strictly to
+/// auth and public paths so authenticated endpoints can be limited per verified
+/// user identity after JWT verification.
+Middleware publicIpRateLimitMiddleware([
+  RateLimiter? limiter,
+  List<String> trustedProxies = const ['127.0.0.1', '::1'],
+  Set<String> publicPaths = const {
+    '/api/v1/auth/login',
+    '/api/v1/auth/refresh',
+    '/api/v1/auth/logout',
+    '/api/v1/sync/ws',
+  },
+]) {
+  final activeLimiter = limiter ?? RateLimiter();
+
+  return (Handler innerHandler) {
+    return (Request request) async {
+      final path = request.requestedUri.path;
+      if (request.method == 'OPTIONS' ||
+          path == '/health' ||
+          path == '/api/v1/version' ||
+          !publicPaths.contains(path)) {
+        return innerHandler(request);
+      }
+
+      final clientIp = resolveClientIp(request, trustedProxies: trustedProxies);
+      final blocked = activeLimiter.evaluate(request, 'ip:$clientIp');
+      if (blocked != null) return blocked;
+
+      final response = await innerHandler(request);
       final policy = activeLimiter.policyFor(request.url.path);
       return response.change(headers: {
         'RateLimit-Limit': '${policy.maxRequests}',

@@ -64,6 +64,32 @@ class PaymentDetails {
       (easyPaisaNumber != null && easyPaisaNumber!.trim().isNotEmpty);
 }
 
+/// Informational summary of a scheduled recurring bill falling within a
+/// statement period. Never counted as recorded cash spending or closing balance.
+class ScheduledBillObligation {
+  const ScheduledBillObligation({
+    required this.title,
+    required this.category,
+    required this.dueDate,
+    required this.totalAmount,
+    required this.unpaidAmount,
+    required this.paidMembersCount,
+    required this.totalMembersCount,
+  });
+
+  final String title;
+  final String category;
+  final DateTime dueDate;
+  final Money totalAmount;
+  final Money unpaidAmount;
+  final int paidMembersCount;
+  final int totalMembersCount;
+
+  bool get isFullyUnpaid => paidMembersCount == 0 && totalMembersCount > 0;
+  bool get isPartiallyPaid =>
+      paidMembersCount > 0 && paidMembersCount < totalMembersCount;
+}
+
 class StatementReportData {
   StatementReportData({
     required this.type,
@@ -78,6 +104,7 @@ class StatementReportData {
     required this.totalCredit,
     required this.closingBalance,
     required this.items,
+    this.scheduledObligations = const [],
     this.paymentDetails,
     DateTime? generatedAt,
   }) : generatedAt = generatedAt ?? DateTime.now();
@@ -90,12 +117,20 @@ class StatementReportData {
   final Person? targetPerson;
   final Workspace? targetWorkspace;
   final Money openingBalance;
-  final Money totalDebit; // Money given out / expenses
-  final Money totalCredit; // Money received / repayments
+  final Money totalDebit; // Money given out / recorded expenses
+  final Money totalCredit; // Money received / recorded repayments
   final Money closingBalance;
   final List<StatementLineItem> items;
+  final List<ScheduledBillObligation> scheduledObligations;
   final PaymentDetails? paymentDetails;
   final DateTime generatedAt;
+
+  Money get scheduledObligationsTotal => Money.fromPaisa(
+        scheduledObligations.fold<int>(
+          0,
+          (sum, b) => sum + b.unpaidAmount.paisa,
+        ),
+      );
 
   bool get isReceivable => closingBalance.paisa > 0;
   bool get isPayable => closingBalance.paisa < 0;

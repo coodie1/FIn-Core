@@ -9,17 +9,88 @@ import '../../features/reminders/reminder_model.dart';
 import '../../features/shared_expenses/shared_expense_models.dart';
 import '../../features/budgeting/budget_models.dart';
 
-class HivePersonRepository implements IPersonRepository {
-  HivePersonRepository(this.box);
-  final Box<String> box;
-  @override
-  Future<List<Person>> getAll() async =>
-      box.values.map((s) => Person.fromJson(_decode(s))).toList();
-  @override
-  Future<Person?> getById(String id) async {
-    final s = box.get(id);
-    return s == null ? null : Person.fromJson(_decode(s));
+typedef CorruptRecordCallback = void Function(
+  String recordId,
+  Object error,
+  StackTrace stackTrace,
+);
+
+List<T> _readAllSafely<T>(
+  Box<String> box, {
+  required String repoName,
+  required T Function(Map<String, dynamic> decoded) parser,
+  bool Function(T value)? filter,
+  CorruptRecordCallback? onCorruptRecord,
+}) {
+  final list = <T>[];
+  for (final key in box.keys) {
+    final raw = box.get(key);
+    if (raw == null) continue;
+    try {
+      final decoded = _decode(raw);
+      final parsed = parser(decoded);
+      if (filter == null || filter(parsed)) {
+        list.add(parsed);
+      }
+    } catch (e, st) {
+      final recordId = key.toString();
+      developer.log(
+        'Corrupt or unreadable record "$recordId": $e',
+        name: repoName,
+        error: e,
+        stackTrace: st,
+      );
+      onCorruptRecord?.call(recordId, e, st);
+    }
   }
+  return list;
+}
+
+T? _readByIdSafely<T>(
+  Box<String> box,
+  String id, {
+  required String repoName,
+  required T Function(Map<String, dynamic> decoded) parser,
+  CorruptRecordCallback? onCorruptRecord,
+}) {
+  final raw = box.get(id);
+  if (raw == null) return null;
+  try {
+    final decoded = _decode(raw);
+    return parser(decoded);
+  } catch (e, st) {
+    developer.log(
+      'Corrupt or unreadable record "$id": $e',
+      name: repoName,
+      error: e,
+      stackTrace: st,
+    );
+    onCorruptRecord?.call(id, e, st);
+    return null;
+  }
+}
+
+class HivePersonRepository implements IPersonRepository {
+  HivePersonRepository(this.box, {this.onCorruptRecord});
+  final Box<String> box;
+  final CorruptRecordCallback? onCorruptRecord;
+
+  @override
+  Future<List<Person>> getAll() async => _readAllSafely(
+        box,
+        repoName: 'HivePersonRepository',
+        parser: Person.fromJson,
+        onCorruptRecord: onCorruptRecord,
+      );
+
+  @override
+  Future<Person?> getById(String id) async => _readByIdSafely(
+        box,
+        id,
+        repoName: 'HivePersonRepository',
+        parser: Person.fromJson,
+        onCorruptRecord: onCorruptRecord,
+      );
 
   @override
   Future<void> save(Person person) async =>
@@ -29,40 +100,34 @@ class HivePersonRepository implements IPersonRepository {
 }
 
 class HiveTransactionRepository implements ITransactionRepository {
-  HiveTransactionRepository(this.box);
+  HiveTransactionRepository(this.box, {this.onCorruptRecord});
   final Box<String> box;
+  final CorruptRecordCallback? onCorruptRecord;
+
   @override
   Future<List<LedgerTransaction>> getAll({String? workspaceId}) async {
-    final list = <LedgerTransaction>[];
-    for (final s in box.values) {
-      try {
-        final decoded = _decode(s);
-        final tx = TransactionSyncWireAdapter.isWirePayload(decoded)
-            ? TransactionSyncWireAdapter.wireToLocal(decoded)
-            : LedgerTransaction.fromJson(decoded);
-        if (workspaceId == null || tx.workspaceId == workspaceId) {
-          list.add(tx);
-        }
-      } catch (_) {
-        // Skip malformed records defensively so startup is never blocked
-      }
-    }
+    final list = _readAllSafely(
+      box,
+      repoName: 'HiveTransactionRepository',
+      parser: (decoded) => TransactionSyncWireAdapter.isWirePayload(decoded)
+          ? TransactionSyncWireAdapter.wireToLocal(decoded)
+          : LedgerTransaction.fromJson(decoded),
+      filter: (tx) => workspaceId == null || tx.workspaceId == workspaceId,
+      onCorruptRecord: onCorruptRecord,
+    );
     return list..sort((a, b) => b.date.compareTo(a.date));
   }
 
   @override
-  Future<LedgerTransaction?> getById(String id) async {
-    final s = box.get(id);
-    if (s == null) return null;
-    try {
-      final decoded = _decode(s);
-      return TransactionSyncWireAdapter.isWirePayload(decoded)
-          ? TransactionSyncWireAdapter.wireToLocal(decoded)
-          : LedgerTransaction.fromJson(decoded);
-    } catch (_) {
-      return null;
-    }
-  }
+  Future<LedgerTransaction?> getById(String id) async => _readByIdSafely(
+        box,
+        id,
+        repoName: 'HiveTransactionRepository',
+        parser: (decoded) => TransactionSyncWireAdapter.isWirePayload(decoded)
+            ? TransactionSyncWireAdapter.wireToLocal(decoded)
+            : LedgerTransaction.fromJson(decoded),
+        onCorruptRecord: onCorruptRecord,
+      );
 
   @override
   Future<void> save(LedgerTransaction transaction) async =>
@@ -73,16 +138,26 @@ class HiveTransactionRepository implements ITransactionRepository {
 }
 
 class HiveWorkspaceRepository implements IWorkspaceRepository {
-  HiveWorkspaceRepository(this.box);
+  HiveWorkspaceRepository(this.box, {this.onCorruptRecord});
   final Box<String> box;
+  final CorruptRecordCallback? onCorruptRecord;
+
   @override
-  Future<List<Workspace>> getAll() async =>
-      box.values.map((s) => Workspace.fromJson(_decode(s))).toList();
+  Future<List<Workspace>> getAll() async => _readAllSafely(
+        box,
+        repoName: 'HiveWorkspaceRepository',
+        parser: Workspace.fromJson,
+        onCorruptRecord: onCorruptRecord,
+      );
+
   @override
-  Future<Workspace?> getById(String id) async {
-    final s = box.get(id);
-    return s == null ? null : Workspace.fromJson(_decode(s));
-  }
+  Future<Workspace?> getById(String id) async => _readByIdSafely(
+        box,
+        id,
+        repoName: 'HiveWorkspaceRepository',
+        parser: Workspace.fromJson,
+        onCorruptRecord: onCorruptRecord,
+      );
 
   @override
   Future<void> save(Workspace workspace) async =>
@@ -92,13 +167,20 @@ class HiveWorkspaceRepository implements IWorkspaceRepository {
 }
 
 class HiveSharedExpenseRepository implements ISharedExpenseRepository {
-  HiveSharedExpenseRepository(this.box);
+  HiveSharedExpenseRepository(this.box, {this.onCorruptRecord});
   final Box<String> box;
+  final CorruptRecordCallback? onCorruptRecord;
+
   @override
-  Future<List<SharedExpense>> getAll({String? workspaceId}) async => box.values
-      .map((s) => SharedExpense.fromJson(_decode(s)))
-      .where((e) => workspaceId == null || e.workspaceId == workspaceId)
-      .toList();
+  Future<List<SharedExpense>> getAll({String? workspaceId}) async =>
+      _readAllSafely(
+        box,
+        repoName: 'HiveSharedExpenseRepository',
+        parser: SharedExpense.fromJson,
+        filter: (e) => workspaceId == null || e.workspaceId == workspaceId,
+        onCorruptRecord: onCorruptRecord,
+      );
+
   @override
   Future<void> save(SharedExpense expense) async =>
       box.put(expense.id, _encode(expense.toJson()));
@@ -107,11 +189,18 @@ class HiveSharedExpenseRepository implements ISharedExpenseRepository {
 }
 
 class HiveSettlementRepository implements ISettlementRepository {
-  HiveSettlementRepository(this.box);
+  HiveSettlementRepository(this.box, {this.onCorruptRecord});
   final Box<String> box;
+  final CorruptRecordCallback? onCorruptRecord;
+
   @override
-  Future<List<Settlement>> getAll() async =>
-      box.values.map((s) => Settlement.fromJson(_decode(s))).toList();
+  Future<List<Settlement>> getAll() async => _readAllSafely(
+        box,
+        repoName: 'HiveSettlementRepository',
+        parser: Settlement.fromJson,
+        onCorruptRecord: onCorruptRecord,
+      );
+
   @override
   Future<void> save(Settlement settlement) async =>
       box.put(settlement.id, _encode(settlement.toJson()));
@@ -120,14 +209,20 @@ class HiveSettlementRepository implements ISettlementRepository {
 }
 
 class HiveReminderRepository implements IReminderRepository {
-  HiveReminderRepository(this.box);
+  HiveReminderRepository(this.box, {this.onCorruptRecord});
   final Box<String> box;
+  final CorruptRecordCallback? onCorruptRecord;
 
   @override
-  Future<List<ScheduledReminder>> getAll() async => box.values
-      .map((s) => ScheduledReminder.fromJson(_decode(s)))
-      .toList()
-    ..sort((a, b) => a.scheduledDate.compareTo(b.scheduledDate));
+  Future<List<ScheduledReminder>> getAll() async {
+    final list = _readAllSafely(
+      box,
+      repoName: 'HiveReminderRepository',
+      parser: ScheduledReminder.fromJson,
+      onCorruptRecord: onCorruptRecord,
+    );
+    return list..sort((a, b) => a.scheduledDate.compareTo(b.scheduledDate));
+  }
 
   @override
   Future<List<ScheduledReminder>> getPendingReminders() async {
@@ -143,12 +238,6 @@ class HiveReminderRepository implements IReminderRepository {
   Future<void> delete(String id) async => box.delete(id);
 }
 
-typedef CorruptRecordCallback = void Function(
-  String recordId,
-  Object error,
-  StackTrace stackTrace,
-);
-
 class HiveRecurringBillRepository implements IRecurringBillRepository {
   HiveRecurringBillRepository(this.box, {this.onCorruptRecord});
   final Box<String> box;
@@ -156,48 +245,24 @@ class HiveRecurringBillRepository implements IRecurringBillRepository {
 
   @override
   Future<List<RecurringBill>> getAll({String? workspaceId}) async {
-    final list = <RecurringBill>[];
-    for (final key in box.keys) {
-      final raw = box.get(key);
-      if (raw == null) continue;
-      try {
-        final decoded = _decode(raw);
-        final bill = RecurringBillSyncWireAdapter.wireToLocal(decoded);
-        if (workspaceId == null || bill.workspaceId == workspaceId) {
-          list.add(bill);
-        }
-      } catch (e, st) {
-        final recordId = key.toString();
-        developer.log(
-          'Corrupt or unreadable recurring bill record "$recordId": $e',
-          name: 'HiveRecurringBillRepository',
-          error: e,
-          stackTrace: st,
-        );
-        onCorruptRecord?.call(recordId, e, st);
-      }
-    }
+    final list = _readAllSafely(
+      box,
+      repoName: 'HiveRecurringBillRepository',
+      parser: RecurringBillSyncWireAdapter.wireToLocal,
+      filter: (bill) => workspaceId == null || bill.workspaceId == workspaceId,
+      onCorruptRecord: onCorruptRecord,
+    );
     return list..sort((a, b) => a.nextDueDate.compareTo(b.nextDueDate));
   }
 
   @override
-  Future<RecurringBill?> getById(String id) async {
-    final raw = box.get(id);
-    if (raw == null) return null;
-    try {
-      final decoded = _decode(raw);
-      return RecurringBillSyncWireAdapter.wireToLocal(decoded);
-    } catch (e, st) {
-      developer.log(
-        'Corrupt or unreadable recurring bill record "$id": $e',
-        name: 'HiveRecurringBillRepository',
-        error: e,
-        stackTrace: st,
+  Future<RecurringBill?> getById(String id) async => _readByIdSafely(
+        box,
+        id,
+        repoName: 'HiveRecurringBillRepository',
+        parser: RecurringBillSyncWireAdapter.wireToLocal,
+        onCorruptRecord: onCorruptRecord,
       );
-      onCorruptRecord?.call(id, e, st);
-      return null;
-    }
-  }
 
   @override
   Future<void> save(RecurringBill bill) async =>
@@ -290,8 +355,9 @@ class HiveRecurringBillRepository implements IRecurringBillRepository {
 }
 
 class HiveBudgetRepository implements IBudgetRepository {
-  HiveBudgetRepository(this.box);
+  HiveBudgetRepository(this.box, {this.onCorruptRecord});
   final Box<String> box;
+  final CorruptRecordCallback? onCorruptRecord;
 
   @override
   Future<List<CategoryBudget>> getAll({
@@ -299,27 +365,33 @@ class HiveBudgetRepository implements IBudgetRepository {
     int? month,
     int? year,
   }) async {
-    return box.values
-        .map((s) => CategoryBudget.fromJson(_decode(s)))
-        .where((b) {
-          if (workspaceId != null &&
-              workspaceId != 'all' &&
-              b.workspaceId != null &&
-              b.workspaceId != workspaceId) {
-            return false;
-          }
-          if (month != null && b.month != month) return false;
-          if (year != null && b.year != year) return false;
-          return true;
-        })
-        .toList();
+    return _readAllSafely(
+      box,
+      repoName: 'HiveBudgetRepository',
+      parser: CategoryBudget.fromJson,
+      filter: (b) {
+        if (workspaceId != null &&
+            workspaceId != 'all' &&
+            b.workspaceId != null &&
+            b.workspaceId != workspaceId) {
+          return false;
+        }
+        if (month != null && b.month != month) return false;
+        if (year != null && b.year != year) return false;
+        return true;
+      },
+      onCorruptRecord: onCorruptRecord,
+    );
   }
 
   @override
-  Future<CategoryBudget?> getById(String id) async {
-    final s = box.get(id);
-    return s == null ? null : CategoryBudget.fromJson(_decode(s));
-  }
+  Future<CategoryBudget?> getById(String id) async => _readByIdSafely(
+        box,
+        id,
+        repoName: 'HiveBudgetRepository',
+        parser: CategoryBudget.fromJson,
+        onCorruptRecord: onCorruptRecord,
+      );
 
   @override
   Future<void> save(CategoryBudget budget) async =>

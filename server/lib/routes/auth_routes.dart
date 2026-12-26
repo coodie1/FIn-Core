@@ -55,6 +55,12 @@ class AuthRoutes {
               dbService: dbService,
             );
 
+  bool get _isProdDbUnavailable => dbService.isProduction && !dbService.isReady;
+
+  static Response _dbUnavailable() => ApiError.serviceUnavailable(
+        'Database persistence is unavailable. Authentication service offline.',
+      );
+
   static String hashRefreshToken(String token) {
     return sha256.convert(utf8.encode(token)).toString();
   }
@@ -168,6 +174,10 @@ class AuthRoutes {
         );
       }
 
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
+      }
+
       try {
         String userId;
         Map<String, String> userWorkspaces = {};
@@ -192,10 +202,17 @@ class AuthRoutes {
           );
           userId = upsertResult.first[0].toString();
 
-          // Fetch active memberships inside authenticated user RLS context
-          final memberships = await dbService.withUserContext(userId, (
+          // Verify account is active and fetch active memberships inside authenticated user RLS context
+          final accountRows = await dbService.withUserContext(userId, (
             session,
           ) async {
+            final activeResult = await session.execute(
+              'SELECT is_active FROM users WHERE id = \$1',
+              parameters: [userId],
+            );
+            if (activeResult.isNotEmpty && activeResult.first[0] != true) {
+              return null;
+            }
             return await session.execute(
               '''
               SELECT workspace_id::text, role::text FROM workspace_memberships
@@ -205,7 +222,11 @@ class AuthRoutes {
             );
           });
 
-          for (final row in memberships) {
+          if (accountRows == null) {
+            return ApiError.forbidden('Account has been deactivated.');
+          }
+
+          for (final row in accountRows) {
             final wsId = row[0].toString();
             final role = row[1].toString();
             userWorkspaces[wsId] = role;
@@ -323,6 +344,10 @@ class AuthRoutes {
         return ApiError.unauthorized('Invalid or expired refresh token.');
       }
 
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
+      }
+
       final tokenHash = hashRefreshToken(refreshToken);
 
       if (dbService.isAvailable && dbService.pool != null) {
@@ -397,14 +422,31 @@ class AuthRoutes {
                 parameters: [tokenId],
               );
 
-              // Query user email & active memberships
+              // Query user email, active status, & active memberships
               final userResult = await session.execute(
-                'SELECT email FROM users WHERE id = \$1',
+                'SELECT email, is_active FROM users WHERE id = \$1',
                 parameters: [userId],
               );
               String? email;
               if (userResult.isNotEmpty) {
                 email = userResult.first[0]?.toString();
+                if (userResult.first.length > 1 && userResult.first[1] != true) {
+                  await session.execute(
+                    '''
+                    UPDATE refresh_tokens
+                    SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
+                    WHERE family_id = \$1
+                    ''',
+                    parameters: [familyId],
+                  );
+                  for (final item in _inMemoryRefreshTokens.values) {
+                    if (item['family_id'] == familyId) {
+                      item['is_revoked'] = true;
+                      item['revoked_at'] = DateTime.now();
+                    }
+                  }
+                  return _RefreshResult.error(403, 'Account has been deactivated.');
+                }
               }
 
               final memberships = await session.execute(
@@ -477,6 +519,11 @@ class AuthRoutes {
           );
 
           if (refreshResult.statusCode != null) {
+            if (refreshResult.statusCode == 403) {
+              return ApiError.forbidden(
+                refreshResult.errorMessage ?? 'Account has been deactivated.',
+              );
+            }
             return ApiError.unauthorized(
               refreshResult.errorMessage ?? 'Invalid or expired refresh token.',
             );
@@ -616,6 +663,10 @@ class AuthRoutes {
         );
       }
 
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
+      }
+
       try {
         if (dbService.isAvailable && dbService.pool != null) {
           await dbService.withUserContext(userId, (session) async {
@@ -724,6 +775,10 @@ class AuthRoutes {
         return ApiError.unauthorized('Authentication required.');
       }
 
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
+      }
+
       try {
         final List<Map<String, dynamic>> sessions = [];
 
@@ -804,6 +859,10 @@ class AuthRoutes {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
+
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
       }
 
       try {
@@ -898,6 +957,10 @@ class AuthRoutes {
       final auth = request.context['auth'] as JwtUserClaims?;
       if (auth == null) {
         return ApiError.unauthorized('Authentication required.');
+      }
+
+      if (_isProdDbUnavailable) {
+        return _dbUnavailable();
       }
 
       try {

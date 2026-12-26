@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -6,6 +7,7 @@ import '../../core/domain/money.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
+import 'image_picker.dart';
 import 'note_import_models.dart';
 import 'note_parser_engine.dart';
 import 'screenshot_ocr_service.dart';
@@ -83,6 +85,7 @@ class _NoteImportDialogWidgetState extends State<_NoteImportDialogWidget>
 
   Future<void> _scanUploadedScreenshot() async {
     setState(() => _isScanning = true);
+    final messenger = ScaffoldMessenger.of(context);
     try {
       final result = await _ocrService.pickAndScanScreenshot();
       if (!mounted) return;
@@ -90,6 +93,18 @@ class _NoteImportDialogWidgetState extends State<_NoteImportDialogWidget>
         _textController.text = result.extractedText;
         _parseText(result.extractedText,
             source: 'Screenshot (${result.filename ?? 'Uploaded'})');
+      }
+    } on OcrUnavailableException catch (e) {
+      if (mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(e.message)));
+      }
+    } catch (_) {
+      if (mounted) {
+        messenger.showSnackBar(
+          const SnackBar(
+            content: Text('Could not read text from the selected screenshot. Please paste your notes manually.'),
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => _isScanning = false);
@@ -113,80 +128,90 @@ class _NoteImportDialogWidgetState extends State<_NoteImportDialogWidget>
     final personRepo = context.read<IPersonRepository>();
     final txRepo = context.read<ITransactionRepository>();
     final wsRepo = context.read<IWorkspaceRepository>();
-    final workspaces = await wsRepo.getAll();
-    final activeWsId = workspaces
-        .where((w) => w.name == widget.activeWorkspaceName)
-        .firstOrNull
-        ?.id;
+    final messenger = ScaffoldMessenger.of(context);
+    final navigator = Navigator.of(context);
+    try {
+      final workspaces = await wsRepo.getAll();
+      final activeWsId = workspaces
+          .where((w) => w.name == widget.activeWorkspaceName)
+          .firstOrNull
+          ?.id;
 
-    // Cache updated contacts list
-    final allPeople = List<Person>.from(await personRepo.getAll());
-    int importedCount = 0;
+      // Cache updated contacts list
+      final allPeople = List<Person>.from(await personRepo.getAll());
+      int importedCount = 0;
 
-    for (final item in itemsToImport) {
-      Person? targetPerson;
+      for (final item in itemsToImport) {
+        Person? targetPerson;
 
-      if (item.personName != null && item.personName!.trim().isNotEmpty) {
-        final existing = allPeople.where((p) {
-          if (item.matchedPersonId != null && p.id == item.matchedPersonId) {
-            return true;
+        if (item.personName != null && item.personName!.trim().isNotEmpty) {
+          final existing = allPeople.where((p) {
+            if (item.matchedPersonId != null && p.id == item.matchedPersonId) {
+              return true;
+            }
+            return p.name.trim().toLowerCase() ==
+                item.personName!.trim().toLowerCase();
+          }).firstOrNull;
+
+          if (existing != null) {
+            targetPerson = existing;
+          } else {
+            // Auto-create newly extracted contact
+            targetPerson = Person(name: item.personName!.trim());
+            await personRepo.save(targetPerson);
+            allPeople.add(targetPerson);
           }
-          return p.name.trim().toLowerCase() ==
-              item.personName!.trim().toLowerCase();
-        }).firstOrNull;
-
-        if (existing != null) {
-          targetPerson = existing;
-        } else {
-          // Auto-create newly extracted contact
-          targetPerson = Person(name: item.personName!.trim());
-          await personRepo.save(targetPerson);
-          allPeople.add(targetPerson);
         }
+
+        final transaction = LedgerTransaction(
+          workspaceId: activeWsId,
+          type: item.toTransactionType(),
+          description: item.description.isNotEmpty
+              ? item.description
+              : (item.rawLine.isNotEmpty ? item.rawLine : 'Imported Note Entry'),
+          amount: item.amount ?? Money.fromRupees(100),
+          date: item.date ?? DateTime.now(),
+          category: item.category,
+          parties: targetPerson != null
+              ? [
+                  TransactionParty(
+                    personId: targetPerson.id,
+                    role: item.direction == ImportedItemDirection.received
+                        ? PartyRole.payer
+                        : PartyRole.participant,
+                    amount: item.amount,
+                  ),
+                ]
+              : const [],
+        );
+
+        await txRepo.save(transaction);
+        importedCount++;
       }
 
-      final transaction = LedgerTransaction(
-        workspaceId: activeWsId,
-        type: item.toTransactionType(),
-        description: item.description.isNotEmpty
-            ? item.description
-            : (item.rawLine.isNotEmpty ? item.rawLine : 'Imported Note Entry'),
-        amount: item.amount ?? Money.fromRupees(100),
-        date: item.date ?? DateTime.now(),
-        category: item.category,
-        parties: targetPerson != null
-            ? [
-                TransactionParty(
-                  personId: targetPerson.id,
-                  role: item.direction == ImportedItemDirection.received
-                      ? PartyRole.payer
-                      : PartyRole.participant,
-                  amount: item.amount,
-                ),
-              ]
-            : const [],
-      );
+      if (!mounted) return;
+      navigator.pop();
+      widget.onImportSuccess();
 
-      await txRepo.save(transaction);
-      importedCount++;
-    }
-
-    if (!mounted) return;
-    Navigator.pop(context);
-    widget.onImportSuccess();
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(Icons.check_circle_rounded,
-                color: AppTheme.brightEmerald, size: 18),
-            const SizedBox(width: 10),
-            Text('Successfully imported $importedCount records from $_sourceLabel!'),
-          ],
+      messenger.showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              const Icon(Icons.check_circle_rounded,
+                  color: AppTheme.brightEmerald, size: 18),
+              const SizedBox(width: 10),
+              Text(
+                  'Successfully imported $importedCount records from $_sourceLabel!'),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('Failed to import records: $e')),
+      );
+    }
   }
 
   @override
@@ -332,40 +357,42 @@ class _NoteImportDialogWidgetState extends State<_NoteImportDialogWidget>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              const Text(
-                'Quick Sample Presets:',
-                style: TextStyle(fontSize: 11, color: AppTheme.mutedLight),
-              ),
-              const Spacer(),
-              ActionChip(
-                avatar: const Icon(Icons.note_alt_outlined,
-                    size: 13, color: AppTheme.amber),
-                label: const Text('Google Keep Sample',
-                    style: TextStyle(fontSize: 10, color: Colors.white)),
-                backgroundColor: AppTheme.surfaceCard,
-                side: const BorderSide(color: AppTheme.borderColor),
-                onPressed: () {
-                  _textController.text = ScreenshotOcrService.sampleGoogleKeepText.trim();
-                  _parseText(_textController.text, source: 'Google Keep');
-                },
-              ),
-              const SizedBox(width: 8),
-              ActionChip(
-                avatar: const Icon(Icons.apple, size: 14, color: Colors.white),
-                label: const Text('Apple Notes Sample',
-                    style: TextStyle(fontSize: 10, color: Colors.white)),
-                backgroundColor: AppTheme.surfaceCard,
-                side: const BorderSide(color: AppTheme.borderColor),
-                onPressed: () {
-                  _textController.text = ScreenshotOcrService.sampleAppleNotesText.trim();
-                  _parseText(_textController.text, source: 'Apple Notes');
-                },
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
+          if (kDebugMode) ...[
+            Row(
+              children: [
+                const Text(
+                  'Quick Sample Presets:',
+                  style: TextStyle(fontSize: 11, color: AppTheme.mutedLight),
+                ),
+                const Spacer(),
+                ActionChip(
+                  avatar: const Icon(Icons.note_alt_outlined,
+                      size: 13, color: AppTheme.amber),
+                  label: const Text('Google Keep Sample',
+                      style: TextStyle(fontSize: 10, color: Colors.white)),
+                  backgroundColor: AppTheme.surfaceCard,
+                  side: const BorderSide(color: AppTheme.borderColor),
+                  onPressed: () {
+                    _textController.text = ScreenshotOcrService.sampleGoogleKeepText.trim();
+                    _parseText(_textController.text, source: 'Google Keep');
+                  },
+                ),
+                const SizedBox(width: 8),
+                ActionChip(
+                  avatar: const Icon(Icons.apple, size: 14, color: Colors.white),
+                  label: const Text('Apple Notes Sample',
+                      style: TextStyle(fontSize: 10, color: Colors.white)),
+                  backgroundColor: AppTheme.surfaceCard,
+                  side: const BorderSide(color: AppTheme.borderColor),
+                  onPressed: () {
+                    _textController.text = ScreenshotOcrService.sampleAppleNotesText.trim();
+                    _parseText(_textController.text, source: 'Apple Notes');
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+          ],
           Expanded(
             child: Container(
               decoration: BoxDecoration(
@@ -490,61 +517,67 @@ class _NoteImportDialogWidgetState extends State<_NoteImportDialogWidget>
                       ),
                     ),
                     const SizedBox(height: 4),
-                    const Text(
-                      'Supports PNG, JPG, and WebP screenshots',
+                    Text(
+                      isImagePickerSupported
+                          ? 'Supports PNG, JPG, and WebP screenshots'
+                          : 'Screenshot upload is unavailable on this platform. Paste notes text in the Paste tab.',
+                      textAlign: TextAlign.center,
                       style:
-                          TextStyle(fontSize: 11, color: AppTheme.mutedLight),
+                          const TextStyle(fontSize: 11, color: AppTheme.mutedLight),
                     ),
                     const SizedBox(height: 18),
-                    AppScaleTap(
-                      onTap: _isScanning ? () {} : _scanUploadedScreenshot,
-                      child: FilledButton.icon(
-                        onPressed:
-                            _isScanning ? null : _scanUploadedScreenshot,
-                        icon: const Icon(Icons.upload_file_rounded, size: 16),
-                        label: const Text('Browse Screenshot File'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppTheme.emerald,
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 12),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(12),
+                    if (isImagePickerSupported)
+                      AppScaleTap(
+                        onTap: _isScanning ? () {} : _scanUploadedScreenshot,
+                        child: FilledButton.icon(
+                          onPressed:
+                              _isScanning ? null : _scanUploadedScreenshot,
+                          icon: const Icon(Icons.upload_file_rounded, size: 16),
+                          label: const Text('Browse Screenshot File'),
+                          style: FilledButton.styleFrom(
+                            backgroundColor: AppTheme.emerald,
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 20, vertical: 12),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(12),
+                            ),
                           ),
                         ),
                       ),
-                    ),
                   ],
                 ),
               ),
             ),
           ),
-          const SizedBox(height: 12),
-          Row(
-            children: [
-              const Text('Or test with demo screenshot:',
-                  style: TextStyle(fontSize: 11, color: AppTheme.mutedLight)),
-              const Spacer(),
-              TextButton.icon(
-                icon: const Icon(Icons.preview_rounded, size: 14),
-                label: const Text('Google Keep Note OCR',
-                    style: TextStyle(fontSize: 11)),
-                onPressed: () {
-                  _parseText(ScreenshotOcrService.sampleGoogleKeepText.trim(),
-                      source: 'Google Keep Screenshot');
-                },
-              ),
-              TextButton.icon(
-                icon: const Icon(Icons.preview_rounded, size: 14),
-                label: const Text('Apple Note OCR',
-                    style: TextStyle(fontSize: 11)),
-                onPressed: () {
-                  _parseText(ScreenshotOcrService.sampleAppleNotesText.trim(),
-                      source: 'Apple Notes Screenshot');
-                },
-              ),
-            ],
-          ),
+          if (kDebugMode) ...[
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Text('Or test with demo screenshot:',
+                    style: TextStyle(fontSize: 11, color: AppTheme.mutedLight)),
+                const Spacer(),
+                TextButton.icon(
+                  icon: const Icon(Icons.preview_rounded, size: 14),
+                  label: const Text('Google Keep Note OCR',
+                      style: TextStyle(fontSize: 11)),
+                  onPressed: () {
+                    _parseText(ScreenshotOcrService.sampleGoogleKeepText.trim(),
+                        source: 'Google Keep Screenshot');
+                  },
+                ),
+                TextButton.icon(
+                  icon: const Icon(Icons.preview_rounded, size: 14),
+                  label: const Text('Apple Note OCR',
+                      style: TextStyle(fontSize: 11)),
+                  onPressed: () {
+                    _parseText(ScreenshotOcrService.sampleAppleNotesText.trim(),
+                        source: 'Apple Notes Screenshot');
+                  },
+                ),
+              ],
+            ),
+          ],
           const SizedBox(height: 12),
         ],
       ),

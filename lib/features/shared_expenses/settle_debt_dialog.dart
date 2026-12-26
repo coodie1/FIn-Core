@@ -247,19 +247,27 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
 
     final txRepo = context.read<ITransactionRepository>();
     final setRepo = context.read<ISettlementRepository>();
+    final messenger = ScaffoldMessenger.of(context);
 
-    await SettleDebtDialogHelper.recordGroupSettlement(
-      transactionRepository: txRepo,
-      settlementRepository: setRepo,
-      transfer: widget.transfer,
-      amount: amount,
-      workspaceId: wsId,
-      paymentMethod: _paymentMethod,
-      notes: _referenceController.text,
-    );
+    try {
+      await SettleDebtDialogHelper.recordGroupSettlement(
+        transactionRepository: txRepo,
+        settlementRepository: setRepo,
+        transfer: widget.transfer,
+        amount: amount,
+        workspaceId: wsId,
+        paymentMethod: _paymentMethod,
+        notes: _referenceController.text,
+      );
 
-    widget.onSettled();
-    if (mounted) Navigator.pop(context);
+      widget.onSettled();
+      if (mounted) Navigator.pop(context);
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('Could not record settlement: $e')),
+      );
+    }
   }
 
   @override

@@ -3,6 +3,8 @@
 import 'dart:async';
 import 'dart:html' as html;
 
+const bool isBackupIoSupported = true;
+
 Future<void> downloadBackupFile(String filename, String json) async {
   final blob = html.Blob([json], 'application/json');
   final url = html.Url.createObjectUrlFromBlob(blob);

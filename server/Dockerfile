@@ -1,20 +1,27 @@
-# Use latest stable channel SDK.
+# Build from repository root:
+#   docker build -f server/Dockerfile -t udharbook-server .
 FROM dart:stable AS build
 
 # Resolve app dependencies.
 WORKDIR /app
-COPY pubspec.* ./
+COPY server/pubspec.* ./
 RUN dart pub get
 
-# Copy app source code (except anything in .dockerignore) and AOT compile app.
-COPY . .
+# Copy server source, SQL migrations, and OpenAPI spec, then AOT-compile.
+COPY server/bin/ ./bin/
+COPY server/lib/ ./lib/
+COPY server/analysis_options.yaml ./
+COPY docs/openapi.yaml ./docs/openapi.yaml
 RUN dart build cli --target bin/server.dart -o output
 
 # Build minimal serving image from AOT-compiled `/server`
 # and the pre-built AOT-runtime in the `/runtime/` directory of the base image.
 FROM scratch
+WORKDIR /app
 COPY --from=build /runtime/ /
 COPY --from=build /app/output/bundle/ /app/
+COPY --from=build /app/lib/db/migrations/ /app/lib/db/migrations/
+COPY --from=build /app/docs/openapi.yaml /app/docs/openapi.yaml
 
 # Start server.
 EXPOSE 8080

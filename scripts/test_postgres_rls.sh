@@ -53,6 +53,6 @@ END \$\$;
 
 echo "[3/4] Running live RLS, migration, financial atomicity, and sync persistence test suite in strict mode..."
 cd server
-STRICT_RLS=true dart test test/postgres_rls_integration_test.dart test/postgres_sync_integration_test.dart
+STRICT_RLS=true dart test -j 1 test/postgres_rls_integration_test.dart test/postgres_sync_integration_test.dart
 
 echo "SUCCESS: PostgreSQL 16 integration suite completed with 100% live database validation."

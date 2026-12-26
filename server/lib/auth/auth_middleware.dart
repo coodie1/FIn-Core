@@ -3,8 +3,14 @@ import 'package:shelf/shelf.dart';
 import '../models/api_error.dart';
 import 'jwt_service.dart';
 
+/// Authoritative account active-status lookup result.
+enum UserActiveStatus { active, inactive, unavailable }
+
+typedef UserActiveChecker = Future<UserActiveStatus> Function(String userId);
+
 Middleware authMiddleware(
   JwtService jwtService, {
+  UserActiveChecker? userActiveChecker,
   Set<String> publicPaths = const {
     '/health',
     '/api/v1/auth/login',
@@ -65,6 +71,25 @@ Middleware authMiddleware(
         return ApiError.unauthorized(
           'Invalid or expired authentication token.',
         );
+      }
+
+      if (userActiveChecker != null) {
+        final UserActiveStatus activeStatus;
+        try {
+          activeStatus = await userActiveChecker(claims.userId);
+        } catch (_) {
+          return ApiError.serviceUnavailable(
+            'Authorization service is temporarily unavailable.',
+          );
+        }
+        if (activeStatus == UserActiveStatus.inactive) {
+          return ApiError.forbidden('Account has been deactivated.');
+        }
+        if (activeStatus == UserActiveStatus.unavailable) {
+          return ApiError.serviceUnavailable(
+            'Authorization service is temporarily unavailable.',
+          );
+        }
       }
 
       // Inject claims into context

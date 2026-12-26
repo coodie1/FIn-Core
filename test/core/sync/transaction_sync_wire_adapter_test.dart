@@ -512,6 +512,9 @@ class _FakeBox<T> implements Box<T> {
   final Map<dynamic, T> _storage = {};
 
   @override
+  Iterable<dynamic> get keys => _storage.keys;
+
+  @override
   Iterable<T> get values => _storage.values;
 
   @override

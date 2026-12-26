@@ -601,11 +601,15 @@ void main() {
       expect(res.statusCode, equals(200));
 
       final data = jsonDecode(await res.readAsString());
-      // Whole batch must be rolled back
+      // Whole batch must be rolled back. Missing FK (SQLSTATE 23503) is
+      // intentionally classified as retryable (Phase 4) so out-of-order
+      // child records wait for parent synchronization instead of being
+      // permanently rejected.
       expect(data['accepted'], isEmpty);
       expect(data['conflicts'].length, equals(1));
       expect(data['conflicts'].first['entity_id'], equals(failingSettlementId));
-      expect(data['conflicts'].first['resolution'], equals('rejected'));
+      expect(data['conflicts'].first['resolution'], equals('retryable'));
+      expect(data['conflicts'].first['server_state']['retryable'], isTrue);
       expect(data['rolled_back'], equals([validTxnId]));
 
       // Verify in PostgreSQL that validTxnId was NOT persisted
@@ -2533,6 +2537,79 @@ void main() {
       expect(bills.first['version'], equals(2));
       expect((bills.first['members'] as List).length, equals(2));
       expect(bills.first['created_at'], isNotNull);
+    });
+
+    test('Phase 4R: linked ledger_transaction and shared_expense persist atomically in dependency order without FK rejection', () async {
+      final txId = uuid.v4();
+      final expId = uuid.v4();
+      final pushReq = Request(
+        'POST',
+        Uri.parse('http://localhost/api/v1/workspaces/$ws1Id/sync/push'),
+        body: jsonEncode({
+          'changes': [
+            {
+              'entity_type': 'transaction',
+              'entity_id': txId,
+              'action': 'upsert',
+              'client_version': 1,
+              'client_timestamp': '2026-12-25T08:00:00.000Z',
+              'data': {
+                'id': txId,
+                'workspace_id': ws1Id,
+                'type': 'sharedExpense',
+                'description': 'Phase 4R Linked Dinner',
+                'amount_paisa': 12345,
+                'currency_code': 'PKR',
+                'date': '2026-12-25T08:00:00.000Z',
+                'status': 'confirmed',
+                'parties': [
+                  {
+                    'person_id': person1Id,
+                    'role': 'payer',
+                    'amount_paisa': 12345,
+                    'currency_code': 'PKR',
+                  },
+                ],
+              },
+            },
+            {
+              'entity_type': 'shared_expense',
+              'entity_id': expId,
+              'action': 'upsert',
+              'client_version': 1,
+              'client_timestamp': '2026-12-25T08:00:00.000001Z',
+              'data': {
+                'id': expId,
+                'workspace_id': ws1Id,
+                'transaction_id': txId,
+                'description': 'Phase 4R Linked Dinner',
+                'total_paisa': 12345,
+                'currency_code': 'PKR',
+                'split_method': 'equal',
+                'date': '2026-12-25T08:00:00.000Z',
+                'participants': [
+                  {
+                    'person_id': person1Id,
+                    'assigned_share_paisa': 12345,
+                    'actual_contribution_paisa': 12345,
+                    'currency_code': 'PKR',
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+        headers: {
+          'Authorization': 'Bearer $tokenUser1',
+          'content-type': 'application/json',
+        },
+      );
+
+      final res = await app.handler(pushReq);
+      expect(res.statusCode, equals(200));
+      final body = jsonDecode(await res.readAsString());
+      expect(body['conflicts'], isEmpty);
+      expect(body['accepted'], hasLength(2));
     });
   });
 }

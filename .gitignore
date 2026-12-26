@@ -47,6 +47,8 @@ undecorated_symbol_map.json
 *.jks
 android/key.properties
 key.properties
+android/app/google-services.json
+ios/Runner/GoogleService-Info.plist
 .env
 .env.*
 !server/.env.example

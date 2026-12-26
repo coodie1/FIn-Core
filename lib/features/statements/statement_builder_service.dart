@@ -1,6 +1,7 @@
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
 import '../../data/services/contact_ledger_calculator.dart';
+import '../shared_expenses/shared_expense_dedup.dart';
 import '../shared_expenses/shared_expense_models.dart';
 import 'statement_models.dart';
 
@@ -102,7 +103,11 @@ class StatementBuilderService {
     );
   }
 
-  /// Builds a workspace or flatmates summary statement
+  /// Builds a workspace or flatmates summary statement.
+  ///
+  /// Scheduled recurring bills falling inside the period are exposed
+  /// separately via [StatementReportData.scheduledObligations] and never
+  /// inflate recorded debit totals, repayment totals, or closing balances.
   static StatementReportData buildWorkspaceStatement({
     required Workspace workspace,
     required List<LedgerTransaction> allTransactions,
@@ -110,8 +115,9 @@ class StatementBuilderService {
     required List<RecurringBill> recurringBills,
     StatementPeriod period = StatementPeriod.thisMonth,
     PaymentDetails? paymentDetails,
+    DateTime? referenceDate,
   }) {
-    final now = DateTime.now();
+    final now = referenceDate ?? DateTime.now();
     DateTime startDate;
     DateTime endDate = DateTime(now.year, now.month, now.day, 23, 59, 59);
 
@@ -133,8 +139,98 @@ class StatementBuilderService {
       return t.workspaceId == workspace.id &&
           !t.date.isBefore(startDate) &&
           !t.date.isAfter(endDate);
-    }).toList()
-      ..sort((a, b) => a.date.compareTo(b.date));
+    }).toList();
+
+    final wsPeriodExpenses = sharedExpenses.where((e) {
+      return e.workspaceId == workspace.id &&
+          !e.date.isBefore(startDate) &&
+          !e.date.isAfter(endDate);
+    }).toList();
+
+    final standaloneExpenses = selectStandaloneSharedExpenses(
+      expenses: wsPeriodExpenses,
+      transactions: wsTxs,
+    );
+
+    // Collect recorded entries (transactions + non-duplicate shared expenses)
+    final rawEntries = <({
+      DateTime date,
+      String description,
+      String? category,
+      TransactionType type,
+      Money amount,
+      bool isDebit,
+      PaymentMethod? paymentMethod,
+      String? reference,
+    })>[];
+
+    for (final t in wsTxs) {
+      final isExpenseOrDebt = t.type == TransactionType.expense ||
+          t.type == TransactionType.sharedExpense ||
+          t.type == TransactionType.debtGiven ||
+          t.type == TransactionType.rentPayment;
+      rawEntries.add((
+        date: t.date,
+        description: t.description,
+        category: t.category,
+        type: t.type,
+        amount: t.amount,
+        isDebit: isExpenseOrDebt,
+        paymentMethod: t.paymentMethod,
+        reference: t.relatedTransactionId,
+      ));
+    }
+
+    for (final e in standaloneExpenses) {
+      rawEntries.add((
+        date: e.date,
+        description: e.description,
+        category: 'Shared Expense',
+        type: TransactionType.sharedExpense,
+        amount: e.totalAmount,
+        isDebit: true,
+        paymentMethod: null,
+        reference: e.transactionId,
+      ));
+    }
+
+    // Track recurring bills strictly as informational scheduled obligations.
+    // Never fabricate cash payments or debit entries from unpaid due dates or
+    // member isPaid flags.
+    final scheduledObligations = <ScheduledBillObligation>[];
+    for (final b in recurringBills) {
+      if (b.workspaceId != workspace.id) continue;
+      if (b.nextDueDate.isBefore(startDate) || b.nextDueDate.isAfter(endDate)) {
+        continue;
+      }
+      int unpaidPaisa = 0;
+      int paidCount = 0;
+      if (b.members.isEmpty) {
+        unpaidPaisa = b.totalAmount.paisa;
+      } else {
+        for (final m in b.members) {
+          if (m.isPaid) {
+            paidCount++;
+          } else {
+            unpaidPaisa += m.shareAmount.paisa;
+          }
+        }
+      }
+      scheduledObligations.add(
+        ScheduledBillObligation(
+          title: b.title,
+          category: b.category.name,
+          dueDate: b.nextDueDate,
+          totalAmount: b.totalAmount,
+          unpaidAmount: Money.fromPaisa(unpaidPaisa),
+          paidMembersCount: paidCount,
+          totalMembersCount: b.members.length,
+        ),
+      );
+    }
+    scheduledObligations.sort((a, b) => a.dueDate.compareTo(b.dueDate));
+
+    rawEntries.sort((a, b) => a.date.compareTo(b.date));
 
     int totalSpendPaisa = 0;
     int totalRepaidPaisa = 0;
@@ -142,30 +238,26 @@ class StatementBuilderService {
 
     final lineItems = <StatementLineItem>[];
 
-    for (final t in wsTxs) {
-      final isExpenseOrDebt = t.type == TransactionType.expense ||
-          t.type == TransactionType.sharedExpense ||
-          t.type == TransactionType.debtGiven ||
-          t.type == TransactionType.rentPayment;
-
-      if (isExpenseOrDebt) {
-        runningPaisa += t.amount.paisa;
-        totalSpendPaisa += t.amount.paisa;
+    for (final entry in rawEntries) {
+      if (entry.isDebit) {
+        runningPaisa += entry.amount.paisa;
+        totalSpendPaisa += entry.amount.paisa;
       } else {
-        runningPaisa -= t.amount.paisa;
-        totalRepaidPaisa += t.amount.paisa;
+        runningPaisa -= entry.amount.paisa;
+        totalRepaidPaisa += entry.amount.paisa;
       }
 
       lineItems.add(
         StatementLineItem(
-          date: t.date,
-          description: t.description,
-          category: t.category,
-          type: t.type,
-          amount: t.amount,
-          isDebit: isExpenseOrDebt,
+          date: entry.date,
+          description: entry.description,
+          category: entry.category,
+          type: entry.type,
+          amount: entry.amount,
+          isDebit: entry.isDebit,
           runningBalance: Money.fromPaisa(runningPaisa),
-          paymentMethod: t.paymentMethod,
+          paymentMethod: entry.paymentMethod,
+          reference: entry.reference,
         ),
       );
     }
@@ -182,6 +274,7 @@ class StatementBuilderService {
       totalCredit: Money.fromPaisa(totalRepaidPaisa),
       closingBalance: Money.fromPaisa(runningPaisa),
       items: lineItems,
+      scheduledObligations: scheduledObligations,
       paymentDetails: paymentDetails,
     );
   }

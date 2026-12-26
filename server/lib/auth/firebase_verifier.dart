@@ -77,6 +77,11 @@ class FirebaseVerifier {
       throw const FormatException('Mock authentication is disabled in current configuration');
     }
 
+    final projectId = config.firebaseProjectId.trim();
+    if (projectId.isEmpty) {
+      throw const FormatException('Firebase project ID is not configured');
+    }
+
     // 2. Validate JWT structure (3 dot-separated segments)
     final segments = trimmedToken.split('.');
     if (segments.length != 3) {
@@ -116,8 +121,8 @@ class FirebaseVerifier {
         publicKey,
         checkExpiresIn: true,
         checkHeaderType: false,
-        audience: Audience([config.firebaseProjectId]),
-        issuer: 'https://securetoken.google.com/${config.firebaseProjectId}',
+        audience: Audience([projectId]),
+        issuer: 'https://securetoken.google.com/$projectId',
       );
     } on JWTExpiredException {
       throw const FormatException('Firebase ID token has expired');
@@ -127,11 +132,32 @@ class FirebaseVerifier {
       throw FormatException('Firebase ID token verification failed: ${e.runtimeType}');
     }
 
-    final payload = verified.payload as Map<String, dynamic>;
+    final rawPayload = verified.payload;
+    if (rawPayload is! Map<String, dynamic>) {
+      throw const FormatException('Malformed Firebase ID token payload');
+    }
+    final payload = rawPayload;
 
-    // 6. Validate subject (Firebase UID)
-    final sub = payload['sub'] as String? ?? payload['user_id'] as String?;
-    if (sub == null || sub.trim().isEmpty) {
+    // 6. Validate subject (Firebase UID) and enforce consistency with user_id if both exist
+    String? optionalStringClaim(String key) {
+      final raw = payload[key];
+      if (raw == null) return null;
+      if (raw is! String) {
+        throw FormatException('Firebase ID token has invalid $key claim type');
+      }
+      final trimmed = raw.trim();
+      return trimmed.isEmpty ? null : trimmed;
+    }
+
+    final subClaim = optionalStringClaim('sub');
+    final userIdClaim = optionalStringClaim('user_id');
+    if (subClaim != null && userIdClaim != null && subClaim != userIdClaim) {
+      throw const FormatException(
+        'Firebase ID token has mismatched sub and user_id claims',
+      );
+    }
+    final sub = subClaim ?? userIdClaim;
+    if (sub == null || sub.isEmpty) {
       throw const FormatException('Firebase ID token missing valid sub (UID) claim');
     }
 
@@ -152,9 +178,7 @@ class FirebaseVerifier {
       throw const FormatException('Firebase ID token auth_time is in the future');
     }
 
-    final rawEmail = payload['email'] as String?;
-    final trimmedEmail =
-        (rawEmail != null && rawEmail.trim().isNotEmpty) ? rawEmail.trim() : null;
+    final trimmedEmail = optionalStringClaim('email');
     final hasVerifiedEmail =
         payload['email_verified'] == true && trimmedEmail != null;
 
@@ -163,9 +187,9 @@ class FirebaseVerifier {
       uid: sub,
       email: hasVerifiedEmail ? trimmedEmail : null,
       emailVerified: hasVerifiedEmail,
-      displayName: payload['name'] as String? ?? payload['display_name'] as String?,
-      phone: payload['phone_number'] as String?,
-      photoUrl: payload['picture'] as String?,
+      displayName: optionalStringClaim('name') ?? optionalStringClaim('display_name'),
+      phone: optionalStringClaim('phone_number'),
+      photoUrl: optionalStringClaim('picture'),
     );
   }
 }

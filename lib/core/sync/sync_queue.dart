@@ -128,6 +128,34 @@ class QuarantinedSyncOperation {
   }
 }
 
+int _syncEntityDependencyPriority(String entityType) {
+  switch (entityType) {
+    case 'person':
+    case 'persons':
+      return 0;
+    case 'transaction':
+    case 'transactions':
+    case 'ledger_transactions':
+      return 1;
+    case 'shared_expense':
+    case 'shared_expenses':
+      return 2;
+    default:
+      return 1;
+  }
+}
+
+int _compareSyncOperations(PendingSyncOperation a, PendingSyncOperation b) {
+  final comp = a.createdAt.compareTo(b.createdAt);
+  if (comp != 0) return comp;
+  // When timestamps match, keep parent entities (persons, transactions)
+  // ahead of dependent entities (shared_expenses) regardless of UUID order.
+  final prioComp = _syncEntityDependencyPriority(a.entityType)
+      .compareTo(_syncEntityDependencyPriority(b.entityType));
+  if (prioComp != 0) return prioComp;
+  return a.id.compareTo(b.id);
+}
+
 class HiveSyncQueue implements ISyncQueue {
   static const String defaultQuarantineBoxName = 'sync_queue_quarantine_v1';
 
@@ -147,6 +175,25 @@ class HiveSyncQueue implements ISyncQueue {
   @override
   Future<void> enqueue(PendingSyncOperation op) async {
     await box.put(op.id, op.serialize());
+  }
+
+  /// Writes multiple dependent operations together into the Hive box before
+  /// flushing so observers never see a partial pair persisted in-memory.
+  Future<void> enqueueBatch(List<PendingSyncOperation> ops) async {
+    if (ops.isEmpty) return;
+    await box.putAll({for (final op in ops) op.id: op.serialize()});
+    await box.flush();
+  }
+
+  /// Atomically marks previously staged operations as published (`staged: false`)
+  /// and flushes them so valid pairs survive restarts while incomplete/rolled-back
+  /// operations stay durably gated across session transitions and new engines.
+  Future<void> publishBatch(List<PendingSyncOperation> ops) async {
+    if (ops.isEmpty) return;
+    await box.putAll({
+      for (final op in ops) op.id: op.copyWith(staged: false).serialize(),
+    });
+    await box.flush();
   }
 
   @override
@@ -183,12 +230,8 @@ class HiveSyncQueue implements ISyncQueue {
       }
     }
 
-    // Strict FIFO ordering: createdAt ascending, deterministic tie-breaking on operation ID
-    validOps.sort((a, b) {
-      final comp = a.createdAt.compareTo(b.createdAt);
-      if (comp != 0) return comp;
-      return a.id.compareTo(b.id);
-    });
+    // Strict FIFO ordering: createdAt ascending, dependency order, then operation ID
+    validOps.sort(_compareSyncOperations);
 
     return validOps.take(limit).toList();
   }
@@ -202,15 +245,39 @@ class HiveSyncQueue implements ISyncQueue {
   @override
   Future<void> incrementRetry(String operationId) async {
     final raw = box.get(operationId);
-    if (raw != null) {
-      try {
-        final op = PendingSyncOperation.deserialize(raw);
-        final updated = op.copyWith(retryCount: op.retryCount + 1);
-        await box.put(operationId, updated.serialize());
-      } catch (_) {
-        await _quarantineEntry(operationId, raw);
-      }
+    if (raw == null) return;
+    final PendingSyncOperation op;
+    try {
+      op = PendingSyncOperation.deserialize(raw);
+    } catch (_) {
+      await _quarantineEntry(operationId, raw);
+      return;
     }
+    final updated = op.copyWith(retryCount: op.retryCount + 1);
+    // Let storage write failures propagate so valid records are never falsely
+    // quarantined as malformed.
+    await box.put(operationId, updated.serialize());
+  }
+
+  /// Records a temporary/transient retry attempt separately from the permanent
+  /// rejection budget while still advancing [PendingSyncOperation.retryCount].
+  Future<void> incrementTransientRetry(String operationId) async {
+    final raw = box.get(operationId);
+    if (raw == null) return;
+    final PendingSyncOperation op;
+    try {
+      op = PendingSyncOperation.deserialize(raw);
+    } catch (_) {
+      await _quarantineEntry(operationId, raw);
+      return;
+    }
+    final updated = op.copyWith(
+      retryCount: op.retryCount + 1,
+      transientRetryCount: op.transientRetryCount + 1,
+    );
+    // Let storage write failures propagate so valid records are never falsely
+    // quarantined as malformed.
+    await box.put(operationId, updated.serialize());
   }
 
   @override
@@ -414,6 +481,23 @@ class InMemorySyncQueue implements ISyncQueue {
     _items[op.id] = op;
   }
 
+  /// Inserts multiple dependent operations synchronously into the queue map.
+  Future<void> enqueueBatch(List<PendingSyncOperation> ops) async {
+    for (final op in ops) {
+      _items[op.id] = op;
+    }
+  }
+
+  /// Marks previously staged operations as published (`staged: false`).
+  Future<void> publishBatch(List<PendingSyncOperation> ops) async {
+    for (final op in ops) {
+      final existing = _items[op.id];
+      if (existing != null) {
+        _items[op.id] = existing.copyWith(staged: false);
+      }
+    }
+  }
+
   @override
   Future<List<PendingSyncOperation>> peekBatch({
     int limit = 50,
@@ -426,11 +510,7 @@ class InMemorySyncQueue implements ISyncQueue {
               rawPayload: e.value.serialize(),
             ))
         .toList();
-    ops.sort((a, b) {
-      final comp = a.createdAt.compareTo(b.createdAt);
-      if (comp != 0) return comp;
-      return a.id.compareTo(b.id);
-    });
+    ops.sort(_compareSyncOperations);
     return ops.take(limit).toList();
   }
 
@@ -446,6 +526,18 @@ class InMemorySyncQueue implements ISyncQueue {
     final op = _items[operationId];
     if (op != null) {
       _items[operationId] = op.copyWith(retryCount: op.retryCount + 1);
+    }
+  }
+
+  /// Records a temporary/transient retry attempt separately from the permanent
+  /// rejection budget while still advancing [PendingSyncOperation.retryCount].
+  Future<void> incrementTransientRetry(String operationId) async {
+    final op = _items[operationId];
+    if (op != null) {
+      _items[operationId] = op.copyWith(
+        retryCount: op.retryCount + 1,
+        transientRetryCount: op.transientRetryCount + 1,
+      );
     }
   }
 
@@ -489,4 +581,93 @@ class InMemorySyncQueue implements ISyncQueue {
   Future<List<QuarantinedSyncOperation>> getQuarantinedOperations() async =>
       _quarantined.values.toList();
   Future<void> clearQuarantine() async => _quarantined.clear();
+}
+
+/// Persists per-workspace incremental pull cursors so syncing Workspace A
+/// never advances or skips changes in Workspace B.
+abstract class ISyncCursorStore {
+  Future<int> readCursor(String workspaceId);
+  Future<void> writeCursor(String workspaceId, int version);
+  Future<Map<String, int>> readAllCursors();
+  Future<void> clearCursors();
+}
+
+/// Encrypted Hive-backed per-workspace sync cursor store.
+class HiveSyncCursorStore implements ISyncCursorStore {
+  static const String defaultBoxName = 'sync_cursors_v1';
+  static const String _keyPrefix = 'cursor::';
+
+  final Box<String> box;
+
+  HiveSyncCursorStore(this.box);
+
+  String _storageKey(String workspaceId) => '$_keyPrefix${workspaceId.trim()}';
+
+  @override
+  Future<int> readCursor(String workspaceId) async {
+    final trimmed = workspaceId.trim();
+    if (trimmed.isEmpty || !box.isOpen) return 0;
+    final raw = box.get(_storageKey(trimmed));
+    if (raw == null) return 0;
+    final parsed = int.tryParse(raw.trim());
+    return (parsed != null && parsed > 0) ? parsed : 0;
+  }
+
+  @override
+  Future<void> writeCursor(String workspaceId, int version) async {
+    final trimmed = workspaceId.trim();
+    if (trimmed.isEmpty || !box.isOpen) return;
+    final safeVersion = version < 0 ? 0 : version;
+    await box.put(_storageKey(trimmed), safeVersion.toString());
+    await box.flush();
+  }
+
+  @override
+  Future<Map<String, int>> readAllCursors() async {
+    if (!box.isOpen) return const {};
+    final result = <String, int>{};
+    for (final key in box.keys) {
+      final k = key.toString();
+      if (!k.startsWith(_keyPrefix)) continue;
+      final wsId = k.substring(_keyPrefix.length);
+      final raw = box.get(key);
+      final parsed = raw != null ? int.tryParse(raw.trim()) : null;
+      if (wsId.isNotEmpty && parsed != null && parsed >= 0) {
+        result[wsId] = parsed;
+      }
+    }
+    return Map.unmodifiable(result);
+  }
+
+  @override
+  Future<void> clearCursors() async {
+    if (!box.isOpen) return;
+    await box.clear();
+    await box.flush();
+  }
+}
+
+/// In-memory fallback cursor store for isolated unit tests.
+class InMemorySyncCursorStore implements ISyncCursorStore {
+  final Map<String, int> _cursors = {};
+
+  @override
+  Future<int> readCursor(String workspaceId) async {
+    final trimmed = workspaceId.trim();
+    if (trimmed.isEmpty) return 0;
+    return _cursors[trimmed] ?? 0;
+  }
+
+  @override
+  Future<void> writeCursor(String workspaceId, int version) async {
+    final trimmed = workspaceId.trim();
+    if (trimmed.isEmpty) return;
+    _cursors[trimmed] = version < 0 ? 0 : version;
+  }
+
+  @override
+  Future<Map<String, int>> readAllCursors() async => Map.unmodifiable(_cursors);
+
+  @override
+  Future<void> clearCursors() async => _cursors.clear();
 }

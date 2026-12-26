@@ -37,6 +37,17 @@ class PdfGeneratorService {
 
           // Transaction Table
           _buildTransactionTable(data, darkTeal, lightBg, borderGray, textDark, textMuted),
+          if (data.scheduledObligations.isNotEmpty) ...[
+            pw.SizedBox(height: 16),
+            _buildScheduledObligationsSection(
+              data,
+              darkTeal,
+              lightBg,
+              borderGray,
+              textDark,
+              textMuted,
+            ),
+          ],
           pw.SizedBox(height: 20),
 
           // Payment details instructions (if provided)
@@ -263,6 +274,70 @@ class PdfGeneratorService {
       ),
       oddRowDecoration: pw.BoxDecoration(color: lightBg),
       cellPadding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+    );
+  }
+
+  static pw.Widget _buildScheduledObligationsSection(
+    StatementReportData data,
+    PdfColor darkTeal,
+    PdfColor lightBg,
+    PdfColor borderGray,
+    PdfColor textDark,
+    PdfColor textMuted,
+  ) {
+    final headers = ['Due Date', 'Bill', 'Category', 'Status', 'Total', 'Unpaid'];
+    return pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.start,
+      children: [
+        pw.Text(
+          'Scheduled Obligations (Informational — not included in recorded spending)',
+          style: pw.TextStyle(
+            color: darkTeal,
+            fontSize: 9,
+            fontWeight: pw.FontWeight.bold,
+          ),
+        ),
+        pw.SizedBox(height: 6),
+        pw.TableHelper.fromTextArray(
+          headers: headers,
+          data: data.scheduledObligations.map((b) {
+            final status = b.totalMembersCount == 0
+                ? 'Scheduled'
+                : '${b.paidMembersCount}/${b.totalMembersCount} marked paid';
+            return [
+              _dateFormat.format(b.dueDate),
+              b.title,
+              b.category,
+              status,
+              b.totalAmount.formatted,
+              b.unpaidAmount.formatted,
+            ];
+          }).toList(),
+          headerStyle: pw.TextStyle(
+            color: PdfColors.white,
+            fontSize: 7.5,
+            fontWeight: pw.FontWeight.bold,
+          ),
+          headerDecoration: pw.BoxDecoration(color: darkTeal),
+          cellStyle: pw.TextStyle(color: textDark, fontSize: 7.5),
+          cellAlignments: {
+            4: pw.Alignment.centerRight,
+            5: pw.Alignment.centerRight,
+          },
+          rowDecoration: pw.BoxDecoration(
+            border: pw.Border(
+              bottom: pw.BorderSide(color: borderGray, width: 0.5),
+            ),
+          ),
+          oddRowDecoration: pw.BoxDecoration(color: lightBg),
+          cellPadding: const pw.EdgeInsets.symmetric(horizontal: 6, vertical: 5),
+        ),
+        pw.SizedBox(height: 4),
+        pw.Text(
+          'Total unpaid scheduled obligations: ${data.scheduledObligationsTotal.formatted}',
+          style: pw.TextStyle(color: textMuted, fontSize: 7.5),
+        ),
+      ],
     );
   }
 

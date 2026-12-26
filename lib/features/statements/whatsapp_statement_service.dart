@@ -83,9 +83,19 @@ class WhatsAppStatementService {
     buffer.writeln();
 
     if (data.items.isNotEmpty) {
-      buffer.writeln('📋 *Recent Bills Split:*');
+      buffer.writeln('📋 *Recorded Expenses:*');
       for (final item in data.items.take(6)) {
         buffer.writeln('• ${_dateFormat.format(item.date)}: ${item.description} — *${item.amount.formatted}*');
+      }
+    }
+
+    if (data.scheduledObligations.isNotEmpty) {
+      buffer.writeln();
+      buffer.writeln('🗓️ *Scheduled Obligations (not included in spending):*');
+      for (final b in data.scheduledObligations.take(6)) {
+        buffer.writeln(
+          '• ${_dateFormat.format(b.dueDate)}: ${b.title} — ${b.unpaidAmount.formatted} unpaid of ${b.totalAmount.formatted}',
+        );
       }
     }
 

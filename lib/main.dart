@@ -1,17 +1,20 @@
-import 'dart:convert';
 import 'dart:developer' as developer;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:provider/provider.dart';
+import 'core/config/api_config.dart';
+import 'core/sync/entity_sync_wire_adapters.dart';
 import 'core/sync/http_sync_transport.dart';
 import 'core/sync/sync_engine.dart';
 import 'core/sync/sync_queue.dart';
-import 'core/sync/transaction_sync_wire_adapter.dart';
 import 'data/repositories/hive_repositories.dart';
 import 'data/repositories/hybrid_repositories.dart';
 import 'data/seed_data.dart';
 import 'domain/repositories/repositories.dart';
 import 'features/auth/auth_session_service.dart';
+import 'features/auth/firebase_auth_gateway.dart';
+import 'features/auth/secure_session_store.dart';
 import 'features/nlp/llm_gateway.dart';
 import 'presentation/udhar_app.dart';
 import 'core/security/encryption_service.dart';
@@ -20,6 +23,40 @@ import 'theme/app_theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+
+  // Resolve and validate API_BASE_URL fail-closed before network or storage setup.
+  final String apiBaseUrl;
+  try {
+    apiBaseUrl = ApiConfig.resolve();
+  } catch (e) {
+    runApp(AuthConfigErrorApp(
+      title: 'API Configuration Invalid',
+      errorMessage: e.toString(),
+    ));
+    return;
+  }
+
+  // Initialize Firebase Core + Auth before user authentication flows.
+  // In production release builds, missing Firebase configuration fails closed.
+  final firebaseGateway = LiveFirebaseAuthGateway();
+  final firebaseReady = await initializeFirebaseForStartup(
+    firebaseGateway,
+    requireConfigured: kReleaseMode,
+  );
+  if (kReleaseMode && !firebaseReady) {
+    runApp(AuthConfigErrorApp(
+      errorMessage: firebaseGateway.initializationError ??
+          'Firebase project configuration is missing for this release build.',
+    ));
+    return;
+  }
+  if (!firebaseReady && firebaseGateway.initializationError != null) {
+    developer.log(
+      'Firebase initialization skipped in non-release mode: ${firebaseGateway.initializationError}',
+      name: 'UdharBook.Auth',
+    );
+  }
+
   await Hive.initFlutter();
 
   // Platform-backed AES-256 encryption for local Hive storage
@@ -42,6 +79,7 @@ Future<void> main() async {
   final Box<String> budgetsBox;
   final Box<String> syncQueueBox;
   final Box<String> syncQueueQuarantineBox;
+  final Box<String> syncCursorsBox;
 
   try {
     peopleBox =
@@ -64,6 +102,9 @@ Future<void> main() async {
         await Hive.openBox<String>('sync_queue_v1', encryptionCipher: cipher);
     syncQueueQuarantineBox = await Hive.openBox<String>(
         HiveSyncQueue.defaultQuarantineBoxName,
+        encryptionCipher: cipher);
+    syncCursorsBox = await Hive.openBox<String>(
+        HiveSyncCursorStore.defaultBoxName,
         encryptionCipher: cipher);
   } catch (e) {
     runApp(StorageErrorApp(
@@ -96,89 +137,51 @@ Future<void> main() async {
     syncQueueBox,
     quarantineBox: syncQueueQuarantineBox,
   );
-  final authService = AuthSessionService();
-  final syncTransport = HttpSyncTransport(
-    baseUrl: 'http://localhost:8080',
-    getAuthToken: () => authService.accessToken ?? '',
+  final syncCursorStore = HiveSyncCursorStore(syncCursorsBox);
+  final sessionStore = SecureSessionStore(keyStore: encryptionService.keyStore);
+  final authService = AuthSessionService(
+    apiBaseUrl: apiBaseUrl,
+    firebaseGateway: firebaseGateway,
+    sessionStore: sessionStore,
   );
+  final syncTransport = HttpSyncTransport(
+    baseUrl: apiBaseUrl,
+    getAuthToken: () => authService.accessToken ?? '',
+    authenticatedRequest: authService.sendAuthenticatedRequest,
+  );
+
+  final pulledBoxesByType = <String, Box<String>>{
+    'person': peopleBox,
+    'transaction': transactionsBox,
+    'shared_expense': expensesBox,
+    'workspace': workspacesBox,
+    'settlement': settlementBox,
+    'reminder': remindersBox,
+    'recurring_bill': recurringBillsBox,
+    'category_budget': budgetsBox,
+  };
 
   final syncEngine = SyncEngine(
     queue: syncQueue,
+    cursorStore: syncCursorStore,
     transport: syncTransport,
     isAuthenticated: () => authService.isAuthenticated,
     getActiveUserId: () => authService.currentUser?.id,
     getActiveSessionId: () => authService.sessionId,
     onApplyPulledEntities: (entityType, entities) async {
-      if (entityType.contains('recurring_bill')) {
-        await HiveRecurringBillRepository.applyPulledEntities(
-          recurringBillsBox,
-          entities,
-          onCorruptRecord: (id, error, stack) {
-            developer.log(
-              'Failed to apply pulled recurring bill "$id": $error',
-              name: 'UdharBook.Sync',
-              error: error,
-              stackTrace: stack,
-            );
-          },
-        );
-        return;
-      }
-
-      for (final item in entities) {
-        final id = item['id']?.toString();
-        if (id == null) continue;
-        final isDeleted = item['is_deleted'] == true;
-        final jsonStr = jsonEncode(item);
-
-        if (entityType.contains('transaction')) {
-          if (isDeleted) {
-            await transactionsBox.delete(id);
-          } else {
-            final localJson =
-                TransactionSyncWireAdapter.tryWireToLocalJson(item);
-            if (localJson != null) {
-              await transactionsBox.put(id, jsonEncode(localJson));
-            }
-          }
-        } else if (entityType.contains('person')) {
-          if (isDeleted) {
-            await peopleBox.delete(id);
-          } else {
-            await peopleBox.put(id, jsonStr);
-          }
-        } else if (entityType.contains('shared_expense')) {
-          if (isDeleted) {
-            await expensesBox.delete(id);
-          } else {
-            await expensesBox.put(id, jsonStr);
-          }
-        } else if (entityType.contains('workspace')) {
-          if (isDeleted) {
-            await workspacesBox.delete(id);
-          } else {
-            await workspacesBox.put(id, jsonStr);
-          }
-        } else if (entityType.contains('settlement')) {
-          if (isDeleted) {
-            await settlementBox.delete(id);
-          } else {
-            await settlementBox.put(id, jsonStr);
-          }
-        } else if (entityType.contains('reminder')) {
-          if (isDeleted) {
-            await remindersBox.delete(id);
-          } else {
-            await remindersBox.put(id, jsonStr);
-          }
-        } else if (entityType.contains('budget')) {
-          if (isDeleted) {
-            await budgetsBox.delete(id);
-          } else {
-            await budgetsBox.put(id, jsonStr);
-          }
-        }
-      }
+      await EntitySyncWireDispatcher.applyPulledEntities(
+        entityType: entityType,
+        entities: entities,
+        boxesByCanonicalType: pulledBoxesByType,
+        onError: (id, error, stack) {
+          developer.log(
+            'Failed to apply pulled "$entityType" ($id): $error',
+            name: 'UdharBook.Sync',
+            error: error,
+            stackTrace: stack,
+          );
+        },
+      );
     },
     onEntitiesAccepted: (entityType, accepted) async {
       if (entityType == 'recurring_bill' || entityType == 'recurring_bills') {
@@ -208,9 +211,11 @@ Future<void> main() async {
     markerStore: SecureKeyStoreCleanupMarkerStore(
       keyStore: encryptionService.keyStore,
     ),
+    sessionStore: sessionStore,
   );
 
-  // Crash-safe Startup Recovery: Complete interrupted logout and verify storage isolation
+  // Crash-safe Startup Recovery: Complete ONLY interrupted deliberate cleanup;
+  // ordinary restarts preserve all encrypted Hive boxes and sync queues.
   try {
     await sessionSecurityManager.performStartupRecovery();
   } catch (e) {
@@ -220,6 +225,9 @@ Future<void> main() async {
     ));
     return;
   }
+
+  // Validate and restore any persisted UdharBook backend session bound to Firebase user.
+  await authService.restoreSession();
 
   final people = HybridPersonRepository(
     localRepo: hivePeople,
@@ -270,48 +278,86 @@ Future<void> main() async {
     getUserId: () => authService.currentUser?.id,
   );
 
-  // Load demo seed data safely into local repositories only when unauthenticated
-  if (!authService.isAuthenticated) {
-    try {
-      await SeedData.load(
-        people: hivePeople,
-        transactions: hiveTransactions,
-        workspaces: hiveWorkspaces,
-        expenses: hiveExpenses,
-        reminders: reminders,
-        recurringBills: recurringBills,
-        budgets: budgets,
-      );
-    } catch (_) {
-      // In non-fatal seed failure, allow app to proceed to UI
+  // Load demo seed data ONLY in debug mode on a truly unowned fresh/wiped
+  // install so release/profile builds start clean and never seed mock data.
+  if (kDebugMode) {
+    final hasPreservedData = await sessionSecurityManager.hasPreservedUserData();
+    if (!authService.isAuthenticated && !hasPreservedData) {
+      try {
+        await SeedData.load(
+          people: hivePeople,
+          transactions: hiveTransactions,
+          workspaces: hiveWorkspaces,
+          expenses: hiveExpenses,
+          reminders: reminders,
+          recurringBills: recurringBills,
+          budgets: budgets,
+        );
+      } catch (_) {
+        // In non-fatal seed failure, allow app to proceed to UI
+      }
     }
   }
 
   runApp(
-    MultiProvider(
-      providers: [
-        ChangeNotifierProvider<AuthSessionService>.value(value: authService),
-        Provider<SessionSecurityManager>.value(value: sessionSecurityManager),
-        Provider<SyncEngine>.value(value: syncEngine),
-        Provider<ISyncQueue>.value(value: syncQueue),
-        Provider<IPersonRepository>.value(value: people),
-        Provider<ITransactionRepository>.value(value: transactions),
-        Provider<IWorkspaceRepository>.value(value: workspaces),
-        Provider<ISharedExpenseRepository>.value(value: expenses),
-        Provider<ISettlementRepository>.value(value: settlements),
-        Provider<IReminderRepository>.value(value: hybridReminders),
-        Provider<IRecurringBillRepository>.value(value: hybridBills),
-        Provider<IBudgetRepository>.value(value: hybridBudgets),
-        Provider<ILlmGateway>.value(value: MockLlmGateway()),
-      ],
-      child: MaterialApp(
-        debugShowCheckedModeBanner: false,
-        title: 'Udhar Book',
-        theme: AppTheme.light,
-        home: const UdharApp(),
+    _AppLifecycleScope(
+      syncEngine: syncEngine,
+      syncTransport: syncTransport,
+      child: MultiProvider(
+        providers: [
+          ChangeNotifierProvider<AuthSessionService>.value(value: authService),
+          Provider<SessionSecurityManager>.value(value: sessionSecurityManager),
+          Provider<SyncEngine>.value(value: syncEngine),
+          Provider<ISyncQueue>.value(value: syncQueue),
+          Provider<IPersonRepository>.value(value: people),
+          Provider<ITransactionRepository>.value(value: transactions),
+          Provider<IWorkspaceRepository>.value(value: workspaces),
+          Provider<ISharedExpenseRepository>.value(value: expenses),
+          Provider<ISettlementRepository>.value(value: settlements),
+          Provider<IReminderRepository>.value(value: hybridReminders),
+          Provider<IRecurringBillRepository>.value(value: hybridBills),
+          Provider<IBudgetRepository>.value(value: hybridBudgets),
+          Provider<ILlmGateway>.value(
+            value: kDebugMode ? MockLlmGateway() : const DisabledLlmGateway(),
+          ),
+        ],
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          title: 'Udhar Book',
+          theme: AppTheme.light,
+          home: const UdharApp(),
+        ),
       ),
     ),
   );
+}
+
+/// Disposes application-scoped sync and HTTP resources cleanly on teardown.
+class _AppLifecycleScope extends StatefulWidget {
+  final SyncEngine syncEngine;
+  final HttpSyncTransport syncTransport;
+  final Widget child;
+
+  const _AppLifecycleScope({
+    required this.syncEngine,
+    required this.syncTransport,
+    required this.child,
+  });
+
+  @override
+  State<_AppLifecycleScope> createState() => _AppLifecycleScopeState();
+}
+
+class _AppLifecycleScopeState extends State<_AppLifecycleScope> {
+  @override
+  void dispose() {
+    widget.syncEngine.dispose();
+    widget.syncTransport.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.child;
 }
 
 /// Controlled startup fallback screen when secure storage or encryption initialization fails.
@@ -364,6 +410,79 @@ class StorageErrorApp extends StatelessWidget {
                   const Text(
                     'UdharBook cannot securely access the device Keystore to decrypt your financial records. To protect your data against corruption or loss, startup has been safely halted.\n\nPlease verify that your device lock screen / KeyStore is unlocked and restart the application.',
                     style: TextStyle(
+                      color: Colors.white70,
+                      fontSize: 13,
+                      height: 1.5,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Fail-closed startup screen rendered in release builds when Firebase project
+/// configuration (`google-services.json` / `GoogleService-Info.plist` or
+/// `--dart-define=FIREBASE_*`) is missing or invalid.
+class AuthConfigErrorApp extends StatelessWidget {
+  final String title;
+  final String errorMessage;
+
+  const AuthConfigErrorApp({
+    super.key,
+    this.title = 'Authentication Configuration Missing',
+    required this.errorMessage,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      debugShowCheckedModeBanner: false,
+      title: 'Udhar Book - Configuration Error',
+      theme: AppTheme.light,
+      home: Scaffold(
+        backgroundColor: const Color(0xFF071B16),
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(28.0),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 72,
+                    height: 72,
+                    decoration: BoxDecoration(
+                      color: Colors.redAccent.withValues(alpha: 0.15),
+                      shape: BoxShape.circle,
+                      border: Border.all(
+                          color: Colors.redAccent.withValues(alpha: 0.3)),
+                    ),
+                    child: const Icon(
+                      Icons.cloud_off_rounded,
+                      color: Colors.redAccent,
+                      size: 38,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    errorMessage,
+                    style: const TextStyle(
                       color: Colors.white70,
                       fontSize: 13,
                       height: 1.5,

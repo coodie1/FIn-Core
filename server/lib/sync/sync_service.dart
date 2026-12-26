@@ -732,6 +732,55 @@ class SyncService {
     return true;
   }
 
+  /// Classifies a database/infrastructure exception into a safe, stable client
+  /// message and whether the failed operation is transient (safe to retry).
+  static ({String message, bool retryable}) _classifyBatchException(
+    Object error,
+  ) {
+    if (error is TimeoutException) {
+      return (
+        message: 'Temporary database timeout. Please retry synchronization.',
+        retryable: true,
+      );
+    }
+    if (error is ServerException) {
+      final code = error.code ?? '';
+      // Connection, serialization, deadlock, insufficient resources, shutdown.
+      const transientPrefixes = ['08', '53', '57P'];
+      const transientExact = {'40001', '40P01'};
+      final isTransient = transientExact.contains(code) ||
+          transientPrefixes.any(code.startsWith);
+      if (isTransient) {
+        return (
+          message: 'Temporary database error. Please retry synchronization.',
+          retryable: true,
+        );
+      }
+      if (code == '23503') {
+        return (
+          message: 'Referenced record is missing or not yet synchronized.',
+          retryable: true,
+        );
+      }
+      if (code == '23505') {
+        return (
+          message: 'Duplicate record conflict detected.',
+          retryable: false,
+        );
+      }
+      if (code.startsWith('22') || code.startsWith('23')) {
+        return (
+          message: 'Record violates database integrity constraints.',
+          retryable: false,
+        );
+      }
+    }
+    return (
+      message: 'Temporary database error. Please retry synchronization.',
+      retryable: true,
+    );
+  }
+
   /// Push client mutations with atomic batch semantics, optimistic locking,
   /// and conflict resolution.
   /// When PostgreSQL is available, the entire batch executes within a single database
@@ -754,7 +803,7 @@ class SyncService {
       return SyncPushResponse(accepted: [], conflicts: [], rolledBack: []);
     }
 
-    // 1. Pre-validation pass (structural UUIDs)
+    // 1. Pre-validation pass (structural UUIDs & supported sync entity types)
     final preValidationConflicts = <SyncConflict>[];
     for (final change in changes) {
       if (!Validator.isValidUuid(change.entityId)) {
@@ -764,6 +813,27 @@ class SyncService {
             entityType: change.entityType,
             resolution: 'rejected',
             serverState: {'error': 'entity_id must be a valid UUID v4'},
+            serverVersion: 0,
+          ),
+        );
+        continue;
+      }
+      if (_syncTableNameOrNull(change.entityType) == null) {
+        preValidationConflicts.add(
+          SyncConflict(
+            entityId: change.entityId,
+            entityType: change.entityType,
+            resolution: 'rejected',
+            serverState: {
+              'error': 'Unsupported or unknown entity_type: ${change.entityType}',
+              'validation_errors': [
+                {
+                  'field': 'entity_type',
+                  'constraint': 'unsupported or unknown entity_type',
+                  'value': change.entityType,
+                },
+              ],
+            },
             serverVersion: 0,
           ),
         );
@@ -809,7 +879,7 @@ class SyncService {
             change.data['id'] = change.entityId;
             change.data['workspace_id'] = workspaceId;
 
-            final tableName = _tableNameFor(change.entityType);
+            final tableName = _syncTableNameOrNull(change.entityType)!;
 
             // Fetch existing record scoped to this workspace
             Map<String, dynamic>? existing;
@@ -820,8 +890,7 @@ class SyncService {
             if (existingRes.isNotEmpty && existingRes.first[0] != null) {
               existing = Map<String, dynamic>.from(existingRes.first[0] as Map);
               // Attach child relations if applicable
-              if (change.entityType == 'shared_expense' ||
-                  change.entityType == 'shared_expenses') {
+              if (tableName == 'shared_expenses') {
                 final pRes = await session.execute(
                   '''
                   SELECT person_id, assigned_share_paisa, actual_contribution_paisa, currency_code
@@ -840,8 +909,7 @@ class SyncService {
                       },
                     )
                     .toList();
-              } else if (change.entityType == 'transaction' ||
-                  change.entityType == 'ledger_transactions') {
+              } else if (tableName == 'ledger_transactions') {
                 final partRes = await session.execute(
                   '''
                   SELECT person_id, role, amount_paisa, currency_code
@@ -860,8 +928,7 @@ class SyncService {
                       },
                     )
                     .toList();
-              } else if (change.entityType == 'recurring_bill' ||
-                  change.entityType == 'recurring_bills') {
+              } else if (tableName == 'recurring_bills') {
                 final mRes = await session.execute(
                   '''
                   SELECT person_id, share_paisa, currency_code, is_paid, paid_date, payment_method, reference_note
@@ -1146,12 +1213,23 @@ class SyncService {
           rolledBack: rolledBackIds,
         );
       } catch (e) {
+        final classified = _classifyBatchException(e);
+        // Log only safe diagnostics server-side (never credentials, tokens, SQL,
+        // or raw financial payloads).
+        // ignore: avoid_print
+        print(
+          '[ERROR] Sync push batch failed (workspace=$workspaceId, '
+          'type=${e.runtimeType}, retryable=${classified.retryable})',
+        );
         final failingChange = currentProcessingChange ?? changes.first;
         final conflict = SyncConflict(
           entityId: failingChange.entityId,
           entityType: failingChange.entityType,
-          resolution: 'rejected',
-          serverState: {'error': e.toString()},
+          resolution: classified.retryable ? 'retryable' : 'rejected',
+          serverState: {
+            'error': classified.message,
+            'retryable': classified.retryable,
+          },
           serverVersion: 0,
         );
         final rolledBackIds = changes
@@ -1190,18 +1268,23 @@ class SyncService {
       change.data['id'] = change.entityId;
       change.data['workspace_id'] = workspaceId;
 
-      final defaultKey = '${change.entityType}:${change.entityId}';
-      String entityKey = defaultKey;
-      if (change.entityType == 'recurring_bill' ||
-          change.entityType == 'recurring_bills') {
-        final singularKey = 'recurring_bill:${change.entityId}';
-        final pluralKey = 'recurring_bills:${change.entityId}';
-        if (stagedEntities.containsKey(singularKey) ||
-            _inMemoryEntities.containsKey(singularKey)) {
-          entityKey = singularKey;
-        } else if (stagedEntities.containsKey(pluralKey) ||
-            _inMemoryEntities.containsKey(pluralKey)) {
-          entityKey = pluralKey;
+      final tableName = _syncTableNameOrNull(change.entityType)!;
+      String entityKey = '${change.entityType}:${change.entityId}';
+      const aliasesByTable = <String, List<String>>{
+        'persons': ['person', 'persons'],
+        'ledger_transactions': ['transaction', 'transactions', 'ledger_transactions'],
+        'shared_expenses': ['shared_expense', 'shared_expenses'],
+        'settlements': ['settlement', 'settlements'],
+        'reminders': ['reminder', 'reminders'],
+        'recurring_bills': ['recurring_bill', 'recurring_bills'],
+        'category_budgets': ['budget', 'category_budget', 'category_budgets'],
+      };
+      for (final alias in aliasesByTable[tableName] ?? const <String>[]) {
+        final candidateKey = '$alias:${change.entityId}';
+        if (stagedEntities.containsKey(candidateKey) ||
+            _inMemoryEntities.containsKey(candidateKey)) {
+          entityKey = candidateKey;
+          break;
         }
       }
       final existing =
@@ -2199,6 +2282,26 @@ class SyncService {
     }
   }
 
+  /// Emits a workspace-scoped realtime change event after a write commits.
+  /// No-op if the stream has already been closed during shutdown.
+  void notifyEntityChange({
+    required String workspaceId,
+    required String entityType,
+    required String entityId,
+    required String action,
+    required int serverVersion,
+    required String actorId,
+  }) {
+    _notifyChange(
+      workspaceId,
+      entityType,
+      entityId,
+      action,
+      serverVersion,
+      actorId,
+    );
+  }
+
   void _notifyChange(
     String workspaceId,
     String entityType,
@@ -2207,6 +2310,7 @@ class SyncService {
     int serverVersion,
     String actorId,
   ) {
+    if (_changeStreamController.isClosed) return;
     _changeStreamController.add({
       'type': 'change',
       'workspace_id': workspaceId,
@@ -2219,8 +2323,8 @@ class SyncService {
     });
   }
 
-  String _tableNameFor(String entityType) {
-    switch (entityType) {
+  static String? _syncTableNameOrNull(String entityType) {
+    switch (entityType.trim()) {
       case 'person':
       case 'persons':
         return 'persons';
@@ -2244,6 +2348,15 @@ class SyncService {
       case 'category_budget':
       case 'category_budgets':
         return 'category_budgets';
+      default:
+        return null;
+    }
+  }
+
+  String _tableNameFor(String entityType) {
+    final syncTable = _syncTableNameOrNull(entityType);
+    if (syncTable != null) return syncTable;
+    switch (entityType.trim()) {
       case 'workspace':
       case 'workspaces':
         return 'workspaces';
@@ -2263,29 +2376,35 @@ class SyncService {
       case 'sessions':
         return 'sessions';
       default:
-        return 'ledger_transactions';
+        final trimmed = entityType.trim();
+        return trimmed.isEmpty ? 'unknown' : trimmed;
     }
   }
 
   ValidationResult _validate(String entityType, Map<String, dynamic> data) {
-    switch (entityType) {
-      case 'person':
+    switch (_syncTableNameOrNull(entityType)) {
+      case 'persons':
         return EntityValidators.validatePerson(data);
-      case 'transaction':
+      case 'ledger_transactions':
         return EntityValidators.validateTransaction(data);
-      case 'shared_expense':
+      case 'shared_expenses':
         return EntityValidators.validateSharedExpense(data);
-      case 'settlement':
+      case 'settlements':
         return EntityValidators.validateSettlement(data);
-      case 'reminder':
+      case 'reminders':
         return EntityValidators.validateReminder(data);
-      case 'recurring_bill':
       case 'recurring_bills':
         return EntityValidators.validateRecurringBill(data);
-      case 'budget':
+      case 'category_budgets':
         return EntityValidators.validateCategoryBudget(data);
       default:
-        return ValidationResult();
+        final result = ValidationResult();
+        result.addError(
+          'entity_type',
+          'unsupported or unknown entity_type',
+          entityType,
+        );
+        return result;
     }
   }
 
@@ -2300,10 +2419,10 @@ class SyncService {
     }
 
     final data = change.data;
-    final entityType = change.entityType;
+    final tableName = _syncTableNameOrNull(change.entityType);
 
     // Check if attempting to move an existing person across workspaces
-    if (entityType == 'person' || entityType == 'persons') {
+    if (tableName == 'persons') {
       final existingKey = 'person:${change.entityId}';
       final existingKeyPlural = 'persons:${change.entityId}';
       final existing =
@@ -2333,9 +2452,7 @@ class SyncService {
 
     final personIdsToCheck = <String>[];
 
-    if (entityType == 'transaction' ||
-        entityType == 'transactions' ||
-        entityType == 'ledger_transactions') {
+    if (tableName == 'ledger_transactions') {
       final parties = data['parties'];
       if (parties is List) {
         for (final p in parties) {
@@ -2344,8 +2461,7 @@ class SyncService {
           }
         }
       }
-    } else if (entityType == 'shared_expense' ||
-        entityType == 'shared_expenses') {
+    } else if (tableName == 'shared_expenses') {
       final participants = data['participants'];
       if (participants is List) {
         for (final p in participants) {
@@ -2354,8 +2470,7 @@ class SyncService {
           }
         }
       }
-    } else if (entityType == 'recurring_bill' ||
-        entityType == 'recurring_bills') {
+    } else if (tableName == 'recurring_bills') {
       final members = data['members'];
       if (members is List) {
         for (final m in members) {
@@ -2364,7 +2479,7 @@ class SyncService {
           }
         }
       }
-    } else if (entityType == 'settlement' || entityType == 'settlements') {
+    } else if (tableName == 'settlements') {
       if (data['from_person_id'] != null) {
         personIdsToCheck.add(data['from_person_id'].toString());
       }
@@ -2401,6 +2516,8 @@ class SyncService {
   }
 
   void dispose() {
-    _changeStreamController.close();
+    if (!_changeStreamController.isClosed) {
+      _changeStreamController.close();
+    }
   }
 }
