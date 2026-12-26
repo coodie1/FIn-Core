@@ -601,11 +601,15 @@ void main() {
       expect(res.statusCode, equals(200));
 
       final data = jsonDecode(await res.readAsString());
-      // Whole batch must be rolled back
+      // Whole batch must be rolled back. Missing FK (SQLSTATE 23503) is
+      // intentionally classified as retryable (Phase 4) so out-of-order
+      // child records wait for parent synchronization instead of being
+      // permanently rejected.
       expect(data['accepted'], isEmpty);
       expect(data['conflicts'].length, equals(1));
       expect(data['conflicts'].first['entity_id'], equals(failingSettlementId));
-      expect(data['conflicts'].first['resolution'], equals('rejected'));
+      expect(data['conflicts'].first['resolution'], equals('retryable'));
+      expect(data['conflicts'].first['server_state']['retryable'], isTrue);
       expect(data['rolled_back'], equals([validTxnId]));
 
       // Verify in PostgreSQL that validTxnId was NOT persisted
