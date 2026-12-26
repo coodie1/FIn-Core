@@ -103,12 +103,13 @@ if [ -z "${PG_HOST_PORT}" ]; then
     exit 1
 fi
 
-for i in $(seq 1 40); do
-    if docker exec "${PG_CONTAINER}" pg_isready -U postgres -d udharbook > /dev/null 2>&1; then
+for i in $(seq 1 60); do
+    if docker exec -e PGPASSWORD="${DB_PASSWORD}" "${PG_CONTAINER}" \
+        psql -h 127.0.0.1 -p 5432 -U postgres -d udharbook -Atc "SELECT 1" > /dev/null 2>&1; then
         break
     fi
-    if [ "${i}" -eq 40 ]; then
-        echo "FAIL: PostgreSQL 16 container failed to become ready."
+    if [ "${i}" -eq 60 ]; then
+        echo "FAIL: PostgreSQL 16 container failed to become ready over TCP with database udharbook."
         docker logs "${PG_CONTAINER}" || true
         exit 1
     fi
