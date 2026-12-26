@@ -78,14 +78,18 @@ class _AuditLogSheetState extends State<_AuditLogSheet> {
       final uri = Uri.parse(
         '${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/audit-log',
       );
-      final res = await _client.get(
-        uri,
-        headers: {
-          'content-type': 'application/json',
-          if (widget.authService.accessToken != null)
-            'authorization': 'Bearer ${widget.authService.accessToken}',
-        },
-      ).timeout(const Duration(seconds: 4));
+      final res = await widget.authService.sendAuthenticatedRequest(
+        (token) => _client.get(
+          uri,
+          headers: {
+            'content-type': 'application/json',
+            if (token != null && token.isNotEmpty)
+              'authorization': 'Bearer $token',
+          },
+        ).timeout(const Duration(seconds: 4)),
+        allowRetry: true,
+        refreshClient: widget.client,
+      );
 
       if (!mounted) return;
       if (res.statusCode == 200) {

@@ -202,10 +202,17 @@ class AuthRoutes {
           );
           userId = upsertResult.first[0].toString();
 
-          // Fetch active memberships inside authenticated user RLS context
-          final memberships = await dbService.withUserContext(userId, (
+          // Verify account is active and fetch active memberships inside authenticated user RLS context
+          final accountRows = await dbService.withUserContext(userId, (
             session,
           ) async {
+            final activeResult = await session.execute(
+              'SELECT is_active FROM users WHERE id = \$1',
+              parameters: [userId],
+            );
+            if (activeResult.isNotEmpty && activeResult.first[0] == false) {
+              return null;
+            }
             return await session.execute(
               '''
               SELECT workspace_id::text, role::text FROM workspace_memberships
@@ -215,7 +222,11 @@ class AuthRoutes {
             );
           });
 
-          for (final row in memberships) {
+          if (accountRows == null) {
+            return ApiError.forbidden('Account has been deactivated.');
+          }
+
+          for (final row in accountRows) {
             final wsId = row[0].toString();
             final role = row[1].toString();
             userWorkspaces[wsId] = role;
@@ -411,14 +422,31 @@ class AuthRoutes {
                 parameters: [tokenId],
               );
 
-              // Query user email & active memberships
+              // Query user email, active status, & active memberships
               final userResult = await session.execute(
-                'SELECT email FROM users WHERE id = \$1',
+                'SELECT email, is_active FROM users WHERE id = \$1',
                 parameters: [userId],
               );
               String? email;
               if (userResult.isNotEmpty) {
                 email = userResult.first[0]?.toString();
+                if (userResult.first.length > 1 && userResult.first[1] == false) {
+                  await session.execute(
+                    '''
+                    UPDATE refresh_tokens
+                    SET is_revoked = TRUE, revoked_at = now(), updated_at = now()
+                    WHERE family_id = \$1
+                    ''',
+                    parameters: [familyId],
+                  );
+                  for (final item in _inMemoryRefreshTokens.values) {
+                    if (item['family_id'] == familyId) {
+                      item['is_revoked'] = true;
+                      item['revoked_at'] = DateTime.now();
+                    }
+                  }
+                  return _RefreshResult.error(403, 'Account has been deactivated.');
+                }
               }
 
               final memberships = await session.execute(
@@ -491,6 +519,11 @@ class AuthRoutes {
           );
 
           if (refreshResult.statusCode != null) {
+            if (refreshResult.statusCode == 403) {
+              return ApiError.forbidden(
+                refreshResult.errorMessage ?? 'Account has been deactivated.',
+              );
+            }
             return ApiError.unauthorized(
               refreshResult.errorMessage ?? 'Invalid or expired refresh token.',
             );

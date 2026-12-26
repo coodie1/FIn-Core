@@ -158,6 +158,8 @@ class AuthSessionService extends ChangeNotifier {
   AuthActionResult? _lastAuthResult;
   SessionRestoreResult? _lastRestoreResult;
   SessionSecurityManager? _securityManager;
+  int _sessionGeneration = 0;
+  Future<bool>? _refreshInFlight;
 
   AuthSessionService({
     String? apiBaseUrl,
@@ -866,6 +868,7 @@ class AuthSessionService extends ChangeNotifier {
         );
       }
 
+      _sessionGeneration++;
       _sessionId = activeSession.sessionId;
       _deviceId = activeSession.deviceId;
       _firebaseUid = activeSession.firebaseUid;
@@ -1154,6 +1157,7 @@ class AuthSessionService extends ChangeNotifier {
               }
             }
 
+            _sessionGeneration++;
             _sessionId = newSessionId;
             _deviceId = effectiveDeviceId;
             _firebaseUid = effectiveFirebaseUid;
@@ -1233,6 +1237,7 @@ class AuthSessionService extends ChangeNotifier {
 
   /// Invalidates authenticated session memory. Called during secure teardown.
   void clearSessionMemory() {
+    _sessionGeneration++;
     _currentUser = null;
     _accessToken = null;
     _refreshToken = null;
@@ -1330,14 +1335,42 @@ class AuthSessionService extends ChangeNotifier {
   }
 
   /// Refreshes the active session by rotating tokens with the backend.
+  /// Coalesces concurrent calls into a single in-flight rotation request so
+  /// parallel callers cannot trigger refresh-token replay detection, and
+  /// discards stale responses if the session changed while awaiting network IO.
   /// Returns true on successful rotation, or false on rejection/network failure.
   Future<bool> refreshSession({
+    String? deviceId,
+    http.Client? client,
+  }) {
+    final inFlight = _refreshInFlight;
+    if (inFlight != null) {
+      return inFlight;
+    }
+
+    final future = _performRefreshSession(deviceId: deviceId, client: client);
+    _refreshInFlight = future;
+    future.whenComplete(() {
+      if (identical(_refreshInFlight, future)) {
+        _refreshInFlight = null;
+      }
+    });
+    return future;
+  }
+
+  Future<bool> _performRefreshSession({
     String? deviceId,
     http.Client? client,
   }) async {
     if (_refreshToken == null || _refreshToken!.isEmpty) {
       return false;
     }
+
+    final expectedGeneration = _sessionGeneration;
+    final expectedUserId = _currentUser?.id;
+    final expectedSessionId = _sessionId;
+    final expectedFirebaseUid = _firebaseUid;
+    final expectedUser = _currentUser;
 
     final effectiveDeviceId =
         deviceId ?? _deviceId ?? await _sessionStore?.readDeviceId();
@@ -1349,27 +1382,61 @@ class AuthSessionService extends ChangeNotifier {
         httpClient: httpClient,
       );
 
+      // Discard stale rotation result if user logged out or switched accounts.
+      if (_sessionGeneration != expectedGeneration ||
+          _currentUser?.id != expectedUserId ||
+          _sessionId != expectedSessionId) {
+        return false;
+      }
+
       if (outcome.outcome == _RefreshOutcomeType.rotated) {
         final nextAccess = outcome.accessToken!;
         final nextRefresh = outcome.refreshToken!;
         if (_sessionStore != null &&
-            _currentUser != null &&
-            _firebaseUid != null &&
-            _sessionId != null) {
-          await _sessionStore.writeSession(
-            PersistedAuthSession(
-              accessToken: nextAccess,
-              refreshToken: nextRefresh,
-              sessionId: _sessionId!,
-              deviceId: effectiveDeviceId ?? _sessionId!,
-              backendUserId: _currentUser!.id,
-              firebaseUid: _firebaseUid!,
-              displayName: _currentUser!.displayName,
-              email: _currentUser!.email,
-              workspaces: Map.unmodifiable(_currentUser!.workspaces),
-              savedAt: DateTime.now().toUtc(),
-            ),
-          );
+            expectedUser != null &&
+            expectedFirebaseUid != null &&
+            expectedSessionId != null) {
+          try {
+            await _sessionStore.writeSession(
+              PersistedAuthSession(
+                accessToken: nextAccess,
+                refreshToken: nextRefresh,
+                sessionId: expectedSessionId,
+                deviceId: effectiveDeviceId ?? expectedSessionId,
+                backendUserId: expectedUser.id,
+                firebaseUid: expectedFirebaseUid,
+                displayName: expectedUser.displayName,
+                email: expectedUser.email,
+                workspaces: Map.unmodifiable(expectedUser.workspaces),
+                savedAt: DateTime.now().toUtc(),
+              ),
+            );
+          } catch (_) {
+            // Server already rotated and consumed the old refresh token.
+            // Never retain or replay the consumed token in memory; enter
+            // reauthentication-required while preserving all Hive financial data.
+            if (_sessionGeneration == expectedGeneration &&
+                _currentUser?.id == expectedUserId &&
+                _sessionId == expectedSessionId) {
+              try {
+                await _sessionStore.clearSession();
+              } catch (_) {}
+              _securityManager?.markSessionRevoked();
+              _lastRestoreResult = const SessionRestoreResult(
+                status: SessionRestoreStatus.reauthRequired,
+                message:
+                    'Could not save renewed session securely. Please sign in again. Your local data is preserved.',
+              );
+              clearSessionMemory();
+            }
+            return false;
+          }
+          // Re-check after async secure storage write.
+          if (_sessionGeneration != expectedGeneration ||
+              _currentUser?.id != expectedUserId ||
+              _sessionId != expectedSessionId) {
+            return false;
+          }
         }
         _accessToken = nextAccess;
         _refreshToken = nextRefresh;
@@ -1381,6 +1448,11 @@ class AuthSessionService extends ChangeNotifier {
         try {
           await _sessionStore?.clearSession();
         } catch (_) {}
+        if (_sessionGeneration != expectedGeneration ||
+            _currentUser?.id != expectedUserId ||
+            _sessionId != expectedSessionId) {
+          return false;
+        }
         _securityManager?.markSessionRevoked();
         _lastRestoreResult = const SessionRestoreResult(
           status: SessionRestoreStatus.reauthRequired,
@@ -1397,6 +1469,66 @@ class AuthSessionService extends ChangeNotifier {
         httpClient.close();
       }
     }
+  }
+
+  /// Executes an authenticated HTTP request using the current access token,
+  /// transparently performing at most ONE single-flight refresh and retry when
+  /// the server returns HTTP 401 and [allowRetry] is true.
+  ///
+  /// - Obtains the latest access token immediately before each attempt.
+  /// - Never triggers refresh on HTTP 403, 429, 5xx, or transport failures.
+  /// - Reuses a newer token directly if another request already completed
+  ///   rotation while this request was in flight.
+  /// - Never retries across a logout or account-switch boundary.
+  /// - Never retries a second HTTP 401 (no refresh loops).
+  Future<http.Response> sendAuthenticatedRequest(
+    Future<http.Response> Function(String? accessToken) send, {
+    bool allowRetry = true,
+    http.Client? refreshClient,
+  }) async {
+    final expectedGeneration = _sessionGeneration;
+    final expectedUserId = _currentUser?.id;
+    final expectedSessionId = _sessionId;
+    final tokenUsed = _accessToken;
+
+    final firstResponse = await send(tokenUsed);
+    if (firstResponse.statusCode != 401 ||
+        !allowRetry ||
+        tokenUsed == null ||
+        tokenUsed.isEmpty) {
+      return firstResponse;
+    }
+
+    // Abort retry if session changed (logout or account switch) while in flight.
+    if (_sessionGeneration != expectedGeneration ||
+        _currentUser?.id != expectedUserId ||
+        _sessionId != expectedSessionId) {
+      return firstResponse;
+    }
+
+    // If another concurrent request already rotated the token, retry directly
+    // with the newer token without issuing an unnecessary second refresh.
+    final currentAfterFirst = _accessToken;
+    if (currentAfterFirst == null ||
+        currentAfterFirst.isEmpty ||
+        currentAfterFirst == tokenUsed) {
+      final refreshed = await refreshSession(client: refreshClient);
+      if (!refreshed) {
+        return firstResponse;
+      }
+      if (_sessionGeneration != expectedGeneration ||
+          _currentUser?.id != expectedUserId ||
+          _sessionId != expectedSessionId) {
+        return firstResponse;
+      }
+    }
+
+    final retryToken = _accessToken;
+    if (retryToken == null || retryToken.isEmpty || retryToken == tokenUsed) {
+      return firstResponse;
+    }
+
+    return await send(retryToken);
   }
 }
 

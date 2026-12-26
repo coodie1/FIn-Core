@@ -12,6 +12,7 @@ class InvitationDialogs {
     required String workspaceId,
     required String workspaceName,
     required AuthSessionService authService,
+    http.Client? client,
   }) {
     showModalBottomSheet(
       context: context,
@@ -21,6 +22,7 @@ class InvitationDialogs {
         workspaceId: workspaceId,
         workspaceName: workspaceName,
         authService: authService,
+        client: client,
       ),
     );
   }
@@ -29,6 +31,7 @@ class InvitationDialogs {
     BuildContext context, {
     required AuthSessionService authService,
     required VoidCallback onJoined,
+    http.Client? client,
   }) {
     showModalBottomSheet(
       context: context,
@@ -37,6 +40,7 @@ class InvitationDialogs {
       builder: (ctx) => _JoinSheet(
         authService: authService,
         onJoined: onJoined,
+        client: client,
       ),
     );
   }
@@ -46,6 +50,7 @@ class InvitationDialogs {
     required String workspaceId,
     required String workspaceName,
     required AuthSessionService authService,
+    http.Client? client,
   }) {
     showModalBottomSheet(
       context: context,
@@ -55,6 +60,7 @@ class InvitationDialogs {
         workspaceId: workspaceId,
         workspaceName: workspaceName,
         authService: authService,
+        client: client,
       ),
     );
   }
@@ -64,11 +70,13 @@ class _InviteSheet extends StatefulWidget {
   final String workspaceId;
   final String workspaceName;
   final AuthSessionService authService;
+  final http.Client? client;
 
   const _InviteSheet({
     required this.workspaceId,
     required this.workspaceName,
     required this.authService,
+    this.client,
   });
 
   @override
@@ -77,7 +85,8 @@ class _InviteSheet extends StatefulWidget {
 
 class _InviteSheetState extends State<_InviteSheet> {
   final _emailController = TextEditingController();
-  late final http.Client _client = http.Client();
+  late final http.Client _client = widget.client ?? http.Client();
+  late final bool _ownsClient = widget.client == null;
   String _selectedRole = 'editor';
   String? _generatedCode;
   bool _loading = false;
@@ -85,7 +94,9 @@ class _InviteSheetState extends State<_InviteSheet> {
 
   @override
   void dispose() {
-    _client.close();
+    if (_ownsClient) {
+      _client.close();
+    }
     _emailController.dispose();
     super.dispose();
   }
@@ -103,18 +114,23 @@ class _InviteSheetState extends State<_InviteSheet> {
     });
 
     try {
-      final res = await _client.post(
-        Uri.parse('${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/invitations'),
-        headers: {
-          'content-type': 'application/json',
-          if (widget.authService.accessToken != null)
-            'authorization': 'Bearer ${widget.authService.accessToken}',
-        },
-        body: jsonEncode({
-          'email': email,
-          'role': _selectedRole,
-        }),
-      ).timeout(const Duration(seconds: 5));
+      final body = jsonEncode({
+        'email': email,
+        'role': _selectedRole,
+      });
+      final res = await widget.authService.sendAuthenticatedRequest(
+        (token) => _client.post(
+          Uri.parse('${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/invitations'),
+          headers: {
+            'content-type': 'application/json',
+            if (token != null && token.isNotEmpty)
+              'authorization': 'Bearer $token',
+          },
+          body: body,
+        ).timeout(const Duration(seconds: 5)),
+        allowRetry: true,
+        refreshClient: widget.client,
+      );
 
       if (!mounted) return;
       if (res.statusCode == 200) {
@@ -298,10 +314,12 @@ class _InviteSheetState extends State<_InviteSheet> {
 class _JoinSheet extends StatefulWidget {
   final AuthSessionService authService;
   final VoidCallback onJoined;
+  final http.Client? client;
 
   const _JoinSheet({
     required this.authService,
     required this.onJoined,
+    this.client,
   });
 
   @override
@@ -310,13 +328,16 @@ class _JoinSheet extends StatefulWidget {
 
 class _JoinSheetState extends State<_JoinSheet> {
   final _codeController = TextEditingController();
-  late final http.Client _client = http.Client();
+  late final http.Client _client = widget.client ?? http.Client();
+  late final bool _ownsClient = widget.client == null;
   bool _loading = false;
   String? _error;
 
   @override
   void dispose() {
-    _client.close();
+    if (_ownsClient) {
+      _client.close();
+    }
     _codeController.dispose();
     super.dispose();
   }
@@ -334,15 +355,20 @@ class _JoinSheetState extends State<_JoinSheet> {
     });
 
     try {
-      final res = await _client.post(
-        Uri.parse('${widget.authService.apiBaseUrl}/api/v1/invitations/accept'),
-        headers: {
-          'content-type': 'application/json',
-          if (widget.authService.accessToken != null)
-            'authorization': 'Bearer ${widget.authService.accessToken}',
-        },
-        body: jsonEncode({'invite_code': code}),
-      ).timeout(const Duration(seconds: 5));
+      final body = jsonEncode({'invite_code': code});
+      final res = await widget.authService.sendAuthenticatedRequest(
+        (token) => _client.post(
+          Uri.parse('${widget.authService.apiBaseUrl}/api/v1/invitations/accept'),
+          headers: {
+            'content-type': 'application/json',
+            if (token != null && token.isNotEmpty)
+              'authorization': 'Bearer $token',
+          },
+          body: body,
+        ).timeout(const Duration(seconds: 5)),
+        allowRetry: true,
+        refreshClient: widget.client,
+      );
 
       if (!mounted) return;
       if (res.statusCode == 200) {
@@ -459,11 +485,13 @@ class _ManageMembersSheet extends StatefulWidget {
   final String workspaceId;
   final String workspaceName;
   final AuthSessionService authService;
+  final http.Client? client;
 
   const _ManageMembersSheet({
     required this.workspaceId,
     required this.workspaceName,
     required this.authService,
+    this.client,
   });
 
   @override
@@ -472,7 +500,8 @@ class _ManageMembersSheet extends StatefulWidget {
 
 class _ManageMembersSheetState extends State<_ManageMembersSheet> {
   final List<WorkspaceMemberItem> _members = [];
-  late final http.Client _client = http.Client();
+  late final http.Client _client = widget.client ?? http.Client();
+  late final bool _ownsClient = widget.client == null;
   bool _loading = true;
   bool _mutating = false;
   String? _error;
@@ -485,7 +514,9 @@ class _ManageMembersSheetState extends State<_ManageMembersSheet> {
 
   @override
   void dispose() {
-    _client.close();
+    if (_ownsClient) {
+      _client.close();
+    }
     super.dispose();
   }
 
@@ -495,13 +526,17 @@ class _ManageMembersSheetState extends State<_ManageMembersSheet> {
       _error = null;
     });
     try {
-      final res = await _client.get(
-        Uri.parse('${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/members'),
-        headers: {
-          if (widget.authService.accessToken != null)
-            'authorization': 'Bearer ${widget.authService.accessToken}',
-        },
-      ).timeout(const Duration(seconds: 4));
+      final res = await widget.authService.sendAuthenticatedRequest(
+        (token) => _client.get(
+          Uri.parse('${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/members'),
+          headers: {
+            if (token != null && token.isNotEmpty)
+              'authorization': 'Bearer $token',
+          },
+        ).timeout(const Duration(seconds: 4)),
+        allowRetry: true,
+        refreshClient: widget.client,
+      );
 
       if (!mounted) return;
       if (res.statusCode == 200) {
@@ -562,17 +597,22 @@ class _ManageMembersSheetState extends State<_ManageMembersSheet> {
     setState(() => _mutating = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final res = await _client.put(
-        Uri.parse(
-          '${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/members/${member.id}/role',
-        ),
-        headers: {
-          'content-type': 'application/json',
-          if (widget.authService.accessToken != null)
-            'authorization': 'Bearer ${widget.authService.accessToken}',
-        },
-        body: jsonEncode({'role': newRole}),
-      ).timeout(const Duration(seconds: 5));
+      final body = jsonEncode({'role': newRole});
+      final res = await widget.authService.sendAuthenticatedRequest(
+        (token) => _client.put(
+          Uri.parse(
+            '${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/members/${member.id}/role',
+          ),
+          headers: {
+            'content-type': 'application/json',
+            if (token != null && token.isNotEmpty)
+              'authorization': 'Bearer $token',
+          },
+          body: body,
+        ).timeout(const Duration(seconds: 5)),
+        allowRetry: true,
+        refreshClient: widget.client,
+      );
 
       if (!mounted) return;
       if (res.statusCode == 200) {
@@ -607,15 +647,19 @@ class _ManageMembersSheetState extends State<_ManageMembersSheet> {
     setState(() => _mutating = true);
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final res = await _client.delete(
-        Uri.parse(
-          '${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/members/${member.id}',
-        ),
-        headers: {
-          if (widget.authService.accessToken != null)
-            'authorization': 'Bearer ${widget.authService.accessToken}',
-        },
-      ).timeout(const Duration(seconds: 5));
+      final res = await widget.authService.sendAuthenticatedRequest(
+        (token) => _client.delete(
+          Uri.parse(
+            '${widget.authService.apiBaseUrl}/api/v1/workspaces/${widget.workspaceId}/members/${member.id}',
+          ),
+          headers: {
+            if (token != null && token.isNotEmpty)
+              'authorization': 'Bearer $token',
+          },
+        ).timeout(const Duration(seconds: 5)),
+        allowRetry: true,
+        refreshClient: widget.client,
+      );
 
       if (!mounted) return;
       if (res.statusCode == 200) {

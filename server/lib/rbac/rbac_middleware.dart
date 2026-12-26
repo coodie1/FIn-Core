@@ -16,8 +16,21 @@ class RbacGuard {
   final RoleResolver? customResolver;
   final Map<String, Map<String, WorkspaceRole>> _inMemoryMemberships = {};
   final Set<String> _revokedMemberships = {};
+  final Set<String> _deactivatedUsers = {};
 
   RbacGuard({this.dbService, this.customResolver});
+
+  void markUserDeactivated(String userId) {
+    _deactivatedUsers.add(userId);
+  }
+
+  void reactivateUser(String userId) {
+    _deactivatedUsers.remove(userId);
+  }
+
+  bool isUserDeactivated(String userId) {
+    return _deactivatedUsers.contains(userId);
+  }
 
   void addMembership(String workspaceId, String userId, WorkspaceRole role) {
     _revokedMemberships.remove('$workspaceId:$userId');
@@ -49,6 +62,11 @@ class RbacGuard {
     JwtUserClaims auth,
     String workspaceId,
   ) async {
+    // 0. Deactivated users immediately lose workspace authorization.
+    if (isUserDeactivated(auth.userId)) {
+      return null;
+    }
+
     // 1. Check custom resolver if provided (e.g. for testing)
     if (customResolver != null) {
       return await customResolver!(auth.userId, workspaceId);
@@ -68,7 +86,15 @@ class RbacGuard {
           session,
         ) async {
           return await session.execute(
-            r'SELECT role::text FROM workspace_memberships WHERE workspace_id = $1::uuid AND user_id = $2::uuid AND is_active = TRUE',
+            r'''
+            SELECT wm.role::text
+            FROM workspace_memberships wm
+            JOIN users u ON u.id = wm.user_id
+            WHERE wm.workspace_id = $1::uuid
+              AND wm.user_id = $2::uuid
+              AND wm.is_active = TRUE
+              AND COALESCE(u.is_active, TRUE) IS TRUE
+            ''',
             parameters: [workspaceId, auth.userId],
           );
         });

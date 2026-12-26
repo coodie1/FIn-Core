@@ -1,6 +1,8 @@
 import 'dart:io';
 import 'package:postgres/postgres.dart';
+import '../auth/auth_middleware.dart';
 import '../config/env_config.dart';
+import '../validation/validator.dart';
 
 class DbService {
   final EnvConfig config;
@@ -70,6 +72,36 @@ class DbService {
       );
       return await operation(session);
     });
+  }
+
+  /// Checks whether [userId] is active in PostgreSQL without throwing.
+  /// - Returns [UserActiveStatus.inactive] for invalid UUIDs, missing users,
+  ///   or rows with `is_active = FALSE`.
+  /// - Returns [UserActiveStatus.unavailable] on DB outage or query error
+  ///   (never falsely reports deactivation during transient failures).
+  Future<UserActiveStatus> checkUserActive(String userId) async {
+    if (_pool != null && _isAvailable) {
+      if (!Validator.isValidUuid(userId)) {
+        return UserActiveStatus.inactive;
+      }
+      try {
+        final rows = await withUserContext(userId, (session) async {
+          return await session.execute(
+            r'SELECT is_active FROM users WHERE id = $1::uuid',
+            parameters: [userId],
+          );
+        });
+        if (rows.isEmpty) {
+          return UserActiveStatus.inactive;
+        }
+        return rows.first[0] == false
+            ? UserActiveStatus.inactive
+            : UserActiveStatus.active;
+      } catch (_) {
+        return UserActiveStatus.unavailable;
+      }
+    }
+    return isProduction ? UserActiveStatus.unavailable : UserActiveStatus.active;
   }
 
   Future<void> close() async {

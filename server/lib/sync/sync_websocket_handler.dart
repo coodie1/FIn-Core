@@ -5,6 +5,7 @@ import 'package:shelf/shelf.dart';
 import 'package:shelf_web_socket/shelf_web_socket.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
+import '../auth/auth_middleware.dart';
 import '../auth/jwt_service.dart';
 import '../config/env_config.dart';
 import '../rbac/rbac_middleware.dart';
@@ -167,6 +168,21 @@ class SyncWebSocketHandler {
     }
   }
 
+  /// Proactively evicts established subscriptions for a deactivated user.
+  void revokeUserSubscriptions(String userId) {
+    for (final client in List<_ClientConnection>.from(_clients)) {
+      if (client.claims?.userId == userId) {
+        _cleanupAndCloseConnection(
+          client,
+          errorCode: 'FORBIDDEN',
+          errorMessage: 'Account has been deactivated.',
+          closeCode: 4003,
+          closeReason: 'Account deactivated',
+        );
+      }
+    }
+  }
+
   /// Proactively evicts established subscriptions for a revoked workspace and/or user.
   void revokeWorkspaceSubscriptions(String workspaceId, {String? userId}) {
     for (final client in List<_ClientConnection>.from(_clients)) {
@@ -218,6 +234,16 @@ class SyncWebSocketHandler {
         if (tokenQuery != null && jwtService != null) {
           try {
             final claims = jwtService!.verifyAccessToken(tokenQuery);
+            if (rbacGuard?.isUserDeactivated(claims.userId) == true) {
+              _cleanupAndCloseConnection(
+                connection,
+                errorCode: 'FORBIDDEN',
+                errorMessage: 'Account has been deactivated.',
+                closeCode: 4003,
+                closeReason: 'Account deactivated',
+              );
+              return;
+            }
             connection.isAuthenticated = true;
             connection.claims = claims;
             channel.sink.add(
@@ -260,6 +286,36 @@ class SyncWebSocketHandler {
                   final token = rawToken;
                   try {
                     final claims = jwtService!.verifyAccessToken(token);
+                    if (rbacGuard?.isUserDeactivated(claims.userId) == true) {
+                      _cleanupAndCloseConnection(
+                        connection,
+                        errorCode: 'FORBIDDEN',
+                        errorMessage: 'Account has been deactivated.',
+                        closeCode: 4003,
+                        closeReason: 'Account deactivated',
+                      );
+                      return;
+                    }
+                    final db = rbacGuard?.dbService;
+                    if (db != null && db.isAvailable && db.pool != null) {
+                      final status = await db.checkUserActive(claims.userId);
+                      if (status != UserActiveStatus.active) {
+                        _cleanupAndCloseConnection(
+                          connection,
+                          errorCode: status == UserActiveStatus.inactive
+                              ? 'FORBIDDEN'
+                              : 'UNAVAILABLE',
+                          errorMessage: status == UserActiveStatus.inactive
+                              ? 'Account has been deactivated.'
+                              : 'Authorization service is temporarily unavailable.',
+                          closeCode: status == UserActiveStatus.inactive ? 4003 : 4013,
+                          closeReason: status == UserActiveStatus.inactive
+                              ? 'Account deactivated'
+                              : 'Authorization unavailable',
+                        );
+                        return;
+                      }
+                    }
                     final oldUserId = connection.claims?.userId;
                     connection.isAuthenticated = true;
                     connection.claims = claims;

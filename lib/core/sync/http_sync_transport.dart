@@ -29,15 +29,22 @@ class SyncNetworkException implements Exception {
   String toString() => 'SyncNetworkException: $message';
 }
 
+typedef AuthenticatedRequestExecutor = Future<http.Response> Function(
+  Future<http.Response> Function(String? accessToken) send, {
+  bool allowRetry,
+});
+
 class HttpSyncTransport implements ISyncTransport {
   final String baseUrl;
   final String Function()? getAuthToken;
+  final AuthenticatedRequestExecutor? authenticatedRequest;
   final http.Client _client;
   final bool _ownsClient;
 
   HttpSyncTransport({
     required this.baseUrl,
     this.getAuthToken,
+    this.authenticatedRequest,
     http.Client? client,
   })  : _ownsClient = client == null,
         _client = client ?? http.Client();
@@ -48,18 +55,27 @@ class HttpSyncTransport implements ISyncTransport {
     }
   }
 
-  Map<String, String> _buildHeaders() {
+  Map<String, String> _buildHeaders({String? tokenOverride}) {
     final headers = {
       'content-type': 'application/json',
       'accept': 'application/json',
     };
-    if (getAuthToken != null) {
-      final token = getAuthToken!();
-      if (token.isNotEmpty) {
-        headers['authorization'] = 'Bearer $token';
-      }
+    final token = tokenOverride ?? (getAuthToken != null ? getAuthToken!() : '');
+    if (token.isNotEmpty) {
+      headers['authorization'] = 'Bearer $token';
     }
     return headers;
+  }
+
+  Future<http.Response> _execute(
+    Future<http.Response> Function(String? accessToken) send, {
+    required bool allowRetry,
+  }) {
+    final executor = authenticatedRequest;
+    if (executor != null) {
+      return executor(send, allowRetry: allowRetry);
+    }
+    return send(null);
   }
 
   @override
@@ -78,9 +94,12 @@ class HttpSyncTransport implements ISyncTransport {
 
     final http.Response res;
     try {
-      res = await _client.get(uri, headers: _buildHeaders()).timeout(
-            const Duration(seconds: 8),
-          );
+      res = await _execute(
+        (token) => _client
+            .get(uri, headers: _buildHeaders(tokenOverride: token))
+            .timeout(const Duration(seconds: 8)),
+        allowRetry: true,
+      );
     } on TimeoutException catch (e) {
       throw SyncNetworkException(
         message: 'Sync pull timed out while waiting for server.',
@@ -120,15 +139,23 @@ class HttpSyncTransport implements ISyncTransport {
   }) async {
     final uri = Uri.parse('$baseUrl/api/v1/workspaces/$workspaceId/sync/push');
 
+    final encodedBody = jsonEncode({'changes': changes});
     final http.Response res;
     try {
-      res = await _client
-          .post(
-            uri,
-            headers: _buildHeaders(),
-            body: jsonEncode({'changes': changes}),
-          )
-          .timeout(const Duration(seconds: 10));
+      // allowRetry is safe exclusively for HTTP 401: server authMiddleware
+      // rejects expired JWTs before SyncRoutes executes any write, and the
+      // exact serialized body (preserving entity/operation UUIDs) is reused.
+      // Transport errors, timeouts, 403, and 5xx are NEVER retried here.
+      res = await _execute(
+        (token) => _client
+            .post(
+              uri,
+              headers: _buildHeaders(tokenOverride: token),
+              body: encodedBody,
+            )
+            .timeout(const Duration(seconds: 10)),
+        allowRetry: true,
+      );
     } on TimeoutException catch (e) {
       throw SyncNetworkException(
         message: 'Sync push timed out while waiting for server.',

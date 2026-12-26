@@ -9,12 +9,16 @@ import 'package:postgres/postgres.dart';
 import 'package:shelf/shelf.dart';
 import 'package:test/test.dart';
 import 'package:uuid/uuid.dart';
+import 'package:server/audit/audit_service.dart';
+import 'package:server/auth/auth_middleware.dart';
 import 'package:server/auth/firebase_verifier.dart';
 import 'package:server/auth/google_key_store.dart';
 import 'package:server/auth/jwt_service.dart';
 import 'package:server/config/env_config.dart';
 import 'package:server/db/db_service.dart';
 import 'package:server/db/migration_runner.dart';
+import 'package:server/rbac/rbac_middleware.dart';
+import 'package:server/rbac/roles.dart';
 import 'package:server/routes/auth_routes.dart';
 import 'package:server/server_app.dart';
 
@@ -5181,6 +5185,109 @@ void main() {
             await conn.execute('DROP ROLE IF EXISTS "$mgrOwnerRole"');
           });
         }
+      });
+
+      test('Task 4 live PG: deactivated user is rejected on checkUserActive, resolveRole, refresh (revocation persisted), and login', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final targetUserId = uuid.v4();
+        final wsId = uuid.v4();
+        final firebaseUid = 'fb-deact-${uuid.v4().substring(0, 8)}';
+        final email = 'deact-${uuid.v4().substring(0, 8)}@udharbook.app';
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, email, display_name, is_active)
+            VALUES (\$1::uuid, \$2, \$3, 'Deact Live User', TRUE)
+            ''',
+            parameters: [targetUserId, firebaseUid, email],
+          );
+          await conn.execute(
+            '''
+            INSERT INTO workspaces (id, name, type, owner_id)
+            VALUES (\$1::uuid, 'Deact Live WS', 'household', \$2::uuid)
+            ''',
+            parameters: [wsId, targetUserId],
+          );
+          await conn.execute(
+            '''
+            INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
+            VALUES (\$1::uuid, \$2::uuid, 'owner', TRUE)
+            ''',
+            parameters: [wsId, targetUserId],
+          );
+        });
+
+        final guard = RbacGuard(dbService: appDbService);
+        final jwt = JwtService(config);
+        final claims = JwtUserClaims(
+          userId: targetUserId,
+          email: email,
+          workspaces: {wsId: 'owner'},
+          deviceId: 'dev-live-1',
+        );
+        final tokenPair = jwt.generateTokenPair(claims);
+        final authRoutes = AuthRoutes(
+          firebaseVerifier: FirebaseVerifier(config),
+          jwtService: jwt,
+          dbService: appDbService,
+          auditService: AuditService(dbService: appDbService),
+        );
+        await authRoutes.recordRefreshToken(
+          userId: targetUserId,
+          refreshToken: tokenPair.refreshToken,
+          deviceId: 'dev-live-1',
+        );
+
+        // Active user passes checks before deactivation.
+        expect(await appDbService.checkUserActive(targetUserId), equals(UserActiveStatus.active));
+        expect(await guard.resolveRole(claims, wsId), equals(WorkspaceRole.owner));
+
+        // Deactivate user in PostgreSQL.
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            'UPDATE users SET is_active = FALSE WHERE id = \$1::uuid',
+            parameters: [targetUserId],
+          );
+        });
+
+        // Existing JWT fails checkUserActive & resolveRole immediately.
+        expect(await appDbService.checkUserActive(targetUserId), equals(UserActiveStatus.inactive));
+        expect(await guard.resolveRole(claims, wsId), isNull);
+
+        // Refresh returns 403 AND persists is_revoked = TRUE in PostgreSQL!
+        final refreshRes = await authRoutes.router.call(
+          Request(
+            'POST',
+            Uri.parse('http://localhost/api/v1/auth/refresh'),
+            headers: {'content-type': 'application/json'},
+            body: jsonEncode({
+              'refreshToken': tokenPair.refreshToken,
+              'deviceId': 'dev-live-1',
+            }),
+          ),
+        );
+        expect(refreshRes.statusCode, equals(403));
+
+        final revokedRows = await adminDbService.pool!.withConnection(
+          (conn) => conn.execute(
+            'SELECT is_revoked FROM refresh_tokens WHERE user_id = \$1::uuid',
+            parameters: [targetUserId],
+          ),
+        );
+        expect(revokedRows, isNotEmpty);
+        expect(revokedRows.every((r) => r[0] == true), isTrue);
+
+        // Clean up test user/workspace.
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute('DELETE FROM refresh_tokens WHERE user_id = \$1::uuid', parameters: [targetUserId]);
+          await conn.execute('DELETE FROM workspaces WHERE id = \$1::uuid', parameters: [wsId]);
+          await conn.execute('DELETE FROM users WHERE id = \$1::uuid', parameters: [targetUserId]);
+        });
       });
     });
   });

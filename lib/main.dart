@@ -147,6 +147,7 @@ Future<void> main() async {
   final syncTransport = HttpSyncTransport(
     baseUrl: apiBaseUrl,
     getAuthToken: () => authService.accessToken ?? '',
+    authenticatedRequest: authService.sendAuthenticatedRequest,
   );
 
   final pulledBoxesByType = <String, Box<String>>{

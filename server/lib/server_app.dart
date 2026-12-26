@@ -141,6 +141,7 @@ class ServerApp {
         .addMiddleware(
           authMiddleware(
             jwtService,
+            userActiveChecker: dbService.checkUserActive,
             publicPaths: {
               '/health',
               '/api/v1/auth/login',

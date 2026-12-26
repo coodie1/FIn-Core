@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -1777,7 +1778,9 @@ void main() {
             )),
       );
 
-      // 1. Storage write failure during refresh MUST NOT mutate in-memory tokens
+      // 1. Storage write failure AFTER server rotation MUST NOT publish rotated
+      // tokens and MUST clear the consumed refresh credential (entering
+      // reauthRequired so it is never replayed) while preserving Hive data.
       secureStoreBacking.failWrites = true;
       final refreshWriteFailed = await auth.refreshSession(
         client: MockClient((_) async => http.Response(
@@ -1792,8 +1795,35 @@ void main() {
       secureStoreBacking.failWrites = false;
 
       expect(refreshWriteFailed, isFalse);
-      expect(auth.accessToken, equals('acc-1'));
-      expect(auth.refreshToken, equals('ref-1'));
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.accessToken, isNull);
+      expect(auth.refreshToken, isNull);
+      expect(auth.lastRestoreResult?.status, equals(SessionRestoreStatus.reauthRequired));
+      expect(secMgr.state, equals(SessionState.unauthenticated));
+      expect(secMgr.hasLockedOwnerData, isTrue);
+      expect((await sessionStore.readSession()).session, isNull);
+      expect(boxes.transactions.containsKey('tx-keep'), isTrue);
+
+      // Re-authenticate before testing backend 401/403 rejection.
+      final reloginOk = await auth.loginWithIdToken(
+        'fb-tok-2',
+        client: MockClient((_) async => http.Response(
+              jsonEncode({
+                'access_token': 'acc-2',
+                'refresh_token': 'ref-2',
+                'user': {
+                  'id': 'user-1',
+                  'auth_provider_id': 'fb-1',
+                  'email': 'u1@udharbook.app',
+                  'display_name': 'U1',
+                  'workspaces': {'ws-1': 'owner'},
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+      expect(reloginOk, isTrue);
 
       // 2. Backend 401/403 rejection MUST transition out of isAuthenticated while preserving local Hive data
       final refreshRejected = await auth.refreshSession(
@@ -1807,6 +1837,85 @@ void main() {
       expect(secMgr.hasLockedOwnerData, isTrue);
       expect((await sessionStore.readSession()).session, isNull);
       expect(boxes.transactions.containsKey('tx-keep'), isTrue);
+    });
+
+    test('Task 4: refreshSession() coalesces concurrent calls and discards stale responses after logout', () async {
+      final secureStoreBacking = InMemorySecureKeyStore();
+      final sessionStore = SecureSessionStore(keyStore: secureStoreBacking);
+      final fb = _TestFirebaseGateway(
+        currentUser: const FirebaseIdentityUser(
+          uid: 'fb-sf',
+          email: 'sf@udharbook.app',
+          emailVerified: true,
+        ),
+      );
+      final auth = AuthSessionService(
+        firebaseGateway: fb,
+        sessionStore: sessionStore,
+      );
+
+      await auth.loginWithIdToken(
+        'fb-tok',
+        client: MockClient((_) async => http.Response(
+              jsonEncode({
+                'access_token': 'acc-0',
+                'refresh_token': 'ref-0',
+                'user': {
+                  'id': 'user-sf',
+                  'auth_provider_id': 'fb-sf',
+                  'email': 'sf@udharbook.app',
+                  'display_name': 'SF User',
+                  'workspaces': {'ws-1': 'owner'},
+                },
+              }),
+              200,
+              headers: {'content-type': 'application/json'},
+            )),
+      );
+
+      // 1. Concurrent refresh calls MUST share a single HTTP POST
+      final gate1 = Completer<void>();
+      var postCount = 0;
+      final singleFlightClient = MockClient((_) async {
+        postCount++;
+        await gate1.future;
+        return http.Response(
+          jsonEncode({'access_token': 'acc-1', 'refresh_token': 'ref-1'}),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final f1 = auth.refreshSession(client: singleFlightClient);
+      final f2 = auth.refreshSession(client: singleFlightClient);
+      await Future<void>.delayed(Duration.zero);
+      expect(postCount, equals(1));
+      gate1.complete();
+      final results = await Future.wait([f1, f2]);
+      expect(results, equals([true, true]));
+      expect(auth.accessToken, equals('acc-1'));
+      expect(auth.refreshToken, equals('ref-1'));
+
+      // 2. Stale refresh response completing after logout MUST NOT restore tokens
+      final gate2 = Completer<void>();
+      final staleClient = MockClient((_) async {
+        await gate2.future;
+        return http.Response(
+          jsonEncode({'access_token': 'acc-stale', 'refresh_token': 'ref-stale'}),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+
+      final staleFuture = auth.refreshSession(client: staleClient);
+      await Future<void>.delayed(Duration.zero);
+      await auth.logout(mode: LogoutMode.keepLocalData);
+      gate2.complete();
+      expect(await staleFuture, isFalse);
+      expect(auth.isAuthenticated, isFalse);
+      expect(auth.accessToken, isNull);
+      expect(auth.refreshToken, isNull);
+      expect((await sessionStore.readSession()).session, isNull);
     });
   });
 }
