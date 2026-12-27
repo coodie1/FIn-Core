@@ -815,6 +815,7 @@ class _UdharAppState extends State<UdharApp> {
 
     final syncIndicator = SyncStatusIndicator(
       syncEngine: context.watch<SyncEngine>(),
+      isAuthenticated: context.watch<AuthSessionService>().isAuthenticated,
       activeWorkspaceId: workspaces
               .where((w) => w.name == _activeWorkspaceName)
               .firstOrNull

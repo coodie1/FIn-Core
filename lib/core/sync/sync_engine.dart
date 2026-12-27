@@ -149,6 +149,7 @@ class SyncEngine {
     await cursorStore.clearCursors();
     _updateStatus(
       _status.copyWith(
+        clearLastSync: true,
         lastSyncVersion: 0,
         workspaceSyncVersions: const {},
       ),
@@ -218,7 +219,15 @@ class SyncEngine {
     _inFlightOpIds.clear();
     _unpublishedOpIds.clear();
     _blockedOpIds.clear();
-    _updateStatus(_status.copyWith(state: SyncState.idle));
+    _updateStatus(
+      _status.copyWith(
+        state: SyncState.idle,
+        clearLastSync: true,
+        clearLastError: true,
+        lastSyncVersion: 0,
+        workspaceSyncVersions: const {},
+      ),
+    );
   }
 
   /// Unblocks synchronization requests (e.g. on new authenticated session).
@@ -619,7 +628,15 @@ class SyncEngine {
           error: 'Sync cancelled: session invalidated before merge phase',
         );
       }
-      _updateStatus(_status.copyWith(state: SyncState.idle));
+      _updateStatus(
+      _status.copyWith(
+        state: SyncState.idle,
+        clearLastSync: true,
+        clearLastError: true,
+        lastSyncVersion: 0,
+        workspaceSyncVersions: const {},
+      ),
+    );
 
       // -----------------------------------------------------------
       // 3. PUSH PHASE (Entity-serialized for recurring bills, batches of 50)
@@ -1588,7 +1605,6 @@ class SyncEngine {
         final combinedError = allErrors.join('; ');
         _updateStatus(_status.copyWith(
           state: SyncState.error,
-          lastSyncTime: DateTime.now(),
           lastSyncVersion: persistedCursor,
           workspaceSyncVersions: updatedCursors,
           pendingOperationsCount: remainingPending,
@@ -1606,12 +1622,14 @@ class SyncEngine {
       _updateStatus(_status.copyWith(
         state: SyncState.idle,
         lastSyncTime: DateTime.now(),
+        lastSyncedWorkspaceId: workspaceId,
         lastSyncVersion: persistedCursor,
         workspaceSyncVersions: updatedCursors,
         pendingOperationsCount: remainingPending,
         lastError: nonRecurringConflictWarnings.isNotEmpty
             ? nonRecurringConflictWarnings.join('; ')
             : null,
+        clearLastError: nonRecurringConflictWarnings.isEmpty,
       ));
 
       return SyncResult(
