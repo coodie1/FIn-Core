@@ -413,7 +413,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
               widget.wide ? 28 : 16,
               0,
               widget.wide ? 32 : 16,
-              24,
+              widget.wide ? 24 : MediaQuery.paddingOf(context).bottom + 24,
             ),
             children: [
               // 1. Group Health Summary Cards

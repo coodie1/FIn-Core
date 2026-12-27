@@ -170,15 +170,17 @@ class _StatementExportDialogWidgetState
                       children: [
                         Row(
                           children: [
-                            Text(
-                              'Export Statement: $recipientName',
-                              style: const TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white,
+                            Expanded(
+                              child: Text(
+                                'Export Statement: $recipientName',
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                  color: Colors.white,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
                             ),
                           ],
                         ),
@@ -225,7 +227,10 @@ class _StatementExportDialogWidgetState
                   const SizedBox(height: 16),
 
                   // Period Selection Chips
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       const Text(
                         'PERIOD:',
@@ -236,11 +241,8 @@ class _StatementExportDialogWidgetState
                           color: AppTheme.mutedLight,
                         ),
                       ),
-                      const SizedBox(width: 10),
                       _buildPeriodChip(StatementPeriod.allTime, 'All Time'),
-                      const SizedBox(width: 8),
                       _buildPeriodChip(StatementPeriod.thisMonth, 'This Month'),
-                      const SizedBox(width: 8),
                       _buildPeriodChip(StatementPeriod.lastMonth, 'Last Month'),
                     ],
                   ),
@@ -262,21 +264,30 @@ class _StatementExportDialogWidgetState
                             children: [
                               const Icon(Icons.qr_code_rounded, size: 16, color: AppTheme.brightEmerald),
                               const SizedBox(width: 8),
-                              const Text(
-                                'Payment & Settlement Details',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
+                              const Expanded(
+                                child: Text(
+                                  'Payment & Settlement Details',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: Colors.white,
+                                  ),
                                 ),
                               ),
-                              const Spacer(),
-                              Text(
-                                _showPaymentInputs ? 'Hide' : 'Edit Raast / Bank Info',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppTheme.brightEmerald,
+                              const SizedBox(width: 8),
+                              Flexible(
+                                child: Text(
+                                  _showPaymentInputs ? 'Hide' : 'Edit Info',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                    color: AppTheme.brightEmerald,
+                                  ),
                                 ),
                               ),
                               const SizedBox(width: 4),
@@ -417,15 +428,19 @@ class _StatementExportDialogWidgetState
                             children: [
                               const Icon(Icons.picture_as_pdf_rounded, size: 18, color: AppTheme.brightEmerald),
                               const SizedBox(width: 8),
-                              const Text(
-                                'A4 Official Statement Preview',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13,
+                              const Expanded(
+                                child: Text(
+                                  'A4 Official Statement Preview',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                  ),
                                 ),
                               ),
-                              const Spacer(),
+                              const SizedBox(width: 8),
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                 decoration: BoxDecoration(
@@ -496,12 +511,16 @@ class _StatementExportDialogWidgetState
                             children: [
                               Icon(Icons.table_chart_rounded, size: 18, color: AppTheme.brightEmerald),
                               SizedBox(width: 8),
-                              Text(
-                                'Spreadsheet CSV Preview',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontWeight: FontWeight.w700,
-                                  fontSize: 13,
+                              Expanded(
+                                child: Text(
+                                  'Spreadsheet CSV Preview',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 13,
+                                  ),
                                 ),
                               ),
                             ],
@@ -532,14 +551,17 @@ class _StatementExportDialogWidgetState
             const Divider(height: 1, color: AppTheme.borderColor),
             Padding(
               padding: const EdgeInsets.all(18),
-              child: Row(
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 8,
                 children: [
                   TextButton(
                     onPressed: () => Navigator.pop(context),
                     child: const Text('Cancel', style: TextStyle(color: Colors.white70)),
                   ),
-                  const Spacer(),
-                  if (_selectedTab == 0) ...[
+                  if (_selectedTab == 0)
                     AppScaleTap(
                       onTap: () => PdfGeneratorService.previewOrPrintPdf(context, reportData),
                       child: FilledButton.icon(
@@ -553,44 +575,49 @@ class _StatementExportDialogWidgetState
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
                       ),
-                    ),
-                  ] else if (_selectedTab == 1) ...[
-                    OutlinedButton.icon(
-                      onPressed: () => WhatsAppStatementService.copyToClipboard(
-                        context,
-                        _generateWhatsAppText(reportData),
-                      ),
-                      icon: const Icon(Icons.copy_rounded, size: 14),
-                      label: const Text('Copy Text'),
-                      style: OutlinedButton.styleFrom(
-                        foregroundColor: Colors.white,
-                        side: const BorderSide(color: AppTheme.borderColor),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    AppScaleTap(
-                      onTap: () => WhatsAppStatementService.sendViaWhatsApp(
-                        context: context,
-                        text: _generateWhatsAppText(reportData),
-                        phoneNumber: widget.person?.phone,
-                      ),
-                      child: FilledButton.icon(
-                        onPressed: () => WhatsAppStatementService.sendViaWhatsApp(
-                          context: context,
-                          text: _generateWhatsAppText(reportData),
-                          phoneNumber: widget.person?.phone,
+                    )
+                  else if (_selectedTab == 1)
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: () => WhatsAppStatementService.copyToClipboard(
+                            context,
+                            _generateWhatsAppText(reportData),
+                          ),
+                          icon: const Icon(Icons.copy_rounded, size: 14),
+                          label: const Text('Copy Text'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            side: const BorderSide(color: AppTheme.borderColor),
+                          ),
                         ),
-                        icon: const Icon(Icons.send_rounded, size: 16),
-                        label: const Text('Send on WhatsApp'),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: const Color(0xFF25D366),
-                          foregroundColor: Colors.white,
-                          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                        AppScaleTap(
+                          onTap: () => WhatsAppStatementService.sendViaWhatsApp(
+                            context: context,
+                            text: _generateWhatsAppText(reportData),
+                            phoneNumber: widget.person?.phone,
+                          ),
+                          child: FilledButton.icon(
+                            onPressed: () => WhatsAppStatementService.sendViaWhatsApp(
+                              context: context,
+                              text: _generateWhatsAppText(reportData),
+                              phoneNumber: widget.person?.phone,
+                            ),
+                            icon: const Icon(Icons.send_rounded, size: 16),
+                            label: const Text('Send on WhatsApp'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFF25D366),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                            ),
+                          ),
                         ),
-                      ),
-                    ),
-                  ] else ...[
+                      ],
+                    )
+                  else
                     AppScaleTap(
                       onTap: () => CsvExportService.downloadCsv(reportData),
                       child: FilledButton.icon(
@@ -605,7 +632,6 @@ class _StatementExportDialogWidgetState
                         ),
                       ),
                     ),
-                  ],
                 ],
               ),
             ),
@@ -623,7 +649,7 @@ class _StatementExportDialogWidgetState
         child: AnimatedContainer(
           duration: AppMotion.shortDuration,
           curve: AppMotion.curveEnter,
-          padding: const EdgeInsets.symmetric(vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
           decoration: BoxDecoration(
             color: isSelected ? AppTheme.emerald : Colors.transparent,
             borderRadius: BorderRadius.circular(10),
@@ -631,15 +657,20 @@ class _StatementExportDialogWidgetState
           alignment: Alignment.center,
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
             children: [
               Icon(icon, size: 14, color: isSelected ? Colors.white : AppTheme.mutedLight),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(
-                  color: isSelected ? Colors.white : AppTheme.mutedLight,
-                  fontSize: 11,
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+              const SizedBox(width: 4),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: isSelected ? Colors.white : AppTheme.mutedLight,
+                    fontSize: 11,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+                  ),
                 ),
               ),
             ],

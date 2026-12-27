@@ -49,6 +49,7 @@ class _UdharAppState extends State<UdharApp> {
   int _selectedNav = 0;
   String _activeWorkspaceName = 'All workspaces';
   final _inputController = TextEditingController();
+  final _quickAddKey = GlobalKey();
   final _ledgerSearchController = TextEditingController();
   final _parser = RuleBasedParser();
 
@@ -1408,6 +1409,7 @@ class _UdharAppState extends State<UdharApp> {
                   _buildHeroButton('Record money', Icons.add_rounded, () {
                     _inputController.text = 'Gave Ali 5k for dinner';
                     _onInputChanged(_inputController.text);
+                    _revealQuickAddCard();
                   }),
                   _buildHeroButton('Split a bill', Icons.call_split_rounded,
                       () {
@@ -1417,6 +1419,7 @@ class _UdharAppState extends State<UdharApp> {
                       () {
                     _inputController.text = 'Ahmed paid 35k rent';
                     _onInputChanged(_inputController.text);
+                    _revealQuickAddCard();
                   }),
                 ],
               ),
@@ -1552,9 +1555,25 @@ class _UdharAppState extends State<UdharApp> {
     );
   }
 
+  void _revealQuickAddCard() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final ctx = _quickAddKey.currentContext;
+      if (ctx != null) {
+        Scrollable.ensureVisible(
+          ctx,
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+          alignment: 0.05,
+        );
+      }
+    });
+  }
+
   Widget _buildQuickAddCard(
       BuildContext context, List<Person> people, List<Workspace> workspaces) {
     return Container(
+      key: _quickAddKey,
       padding: const EdgeInsets.all(18),
       decoration: BoxDecoration(
         color: AppTheme.surfaceCard,
@@ -3346,7 +3365,7 @@ class _UdharAppState extends State<UdharApp> {
                           fontSize: 15,
                           color: Colors.white)),
                   subtitle: Text(
-                      '${w.type.name.toUpperCase()} • Local browser workspace',
+                      '${w.type.name.toUpperCase()} • ${kIsWeb ? 'Local browser workspace' : 'Local device workspace'}',
                       style: const TextStyle(fontSize: 11, color: AppTheme.mutedLight)),
                   trailing: active
                       ? Chip(
