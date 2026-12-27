@@ -19,6 +19,7 @@ import 'features/nlp/llm_gateway.dart';
 import 'presentation/udhar_app.dart';
 import 'core/security/encryption_service.dart';
 import 'core/security/session_security_manager.dart';
+import 'core/security/workspace_access_controller.dart';
 import 'theme/app_theme.dart';
 
 Future<void> main() async {
@@ -80,6 +81,7 @@ Future<void> main() async {
   final Box<String> syncQueueBox;
   final Box<String> syncQueueQuarantineBox;
   final Box<String> syncCursorsBox;
+  final Box<String> workspaceAccessBox;
 
   try {
     peopleBox =
@@ -105,6 +107,9 @@ Future<void> main() async {
         encryptionCipher: cipher);
     syncCursorsBox = await Hive.openBox<String>(
         HiveSyncCursorStore.defaultBoxName,
+        encryptionCipher: cipher);
+    workspaceAccessBox = await Hive.openBox<String>(
+        HiveWorkspaceAccessStore.defaultBoxName,
         encryptionCipher: cipher);
   } catch (e) {
     runApp(StorageErrorApp(
@@ -138,6 +143,18 @@ Future<void> main() async {
     quarantineBox: syncQueueQuarantineBox,
   );
   final syncCursorStore = HiveSyncCursorStore(syncCursorsBox);
+  final workspaceAccessController = WorkspaceAccessController(
+    store: HiveWorkspaceAccessStore(
+      workspaceAccessBox,
+      onCorruptRecord: (accountId, error) {
+        developer.log(
+          'Workspace access metadata corrupted for account "$accountId": $error',
+          name: 'UdharBook.Security',
+          error: error,
+        );
+      },
+    ),
+  );
   final sessionStore = SecureSessionStore(keyStore: encryptionService.keyStore);
   final authService = AuthSessionService(
     apiBaseUrl: apiBaseUrl,
@@ -168,6 +185,7 @@ Future<void> main() async {
     isAuthenticated: () => authService.isAuthenticated,
     getActiveUserId: () => authService.currentUser?.id,
     getActiveSessionId: () => authService.sessionId,
+    workspaceAccess: workspaceAccessController,
     onApplyPulledEntities: (entityType, entities) async {
       await EntitySyncWireDispatcher.applyPulledEntities(
         entityType: entityType,
@@ -306,6 +324,9 @@ Future<void> main() async {
       child: MultiProvider(
         providers: [
           ChangeNotifierProvider<AuthSessionService>.value(value: authService),
+          ChangeNotifierProvider<WorkspaceAccessController>.value(
+            value: workspaceAccessController,
+          ),
           Provider<SessionSecurityManager>.value(value: sessionSecurityManager),
           Provider<SyncEngine>.value(value: syncEngine),
           Provider<ISyncQueue>.value(value: syncQueue),

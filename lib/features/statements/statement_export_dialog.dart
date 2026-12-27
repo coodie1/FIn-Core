@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/domain/entities.dart';
+import '../../core/security/workspace_access_controller.dart';
+import '../auth/auth_session_service.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import '../shared_expenses/shared_expense_models.dart';
@@ -17,7 +20,28 @@ Future<void> showStatementExportDialog(
   required List<LedgerTransaction> transactions,
   List<SharedExpense> sharedExpenses = const [],
   List<RecurringBill> recurringBills = const [],
+  WorkspaceAccessController? accessController,
+  String? accountId,
 }) async {
+  WorkspaceAccessController? resolvedController = accessController;
+  if (resolvedController == null) {
+    try {
+      resolvedController =
+          Provider.of<WorkspaceAccessController>(context, listen: false);
+    } on ProviderNotFoundException {
+      resolvedController = null;
+    }
+  }
+  String? resolvedAccountId = accountId;
+  if (resolvedAccountId == null) {
+    try {
+      final auth = Provider.of<AuthSessionService>(context, listen: false);
+      resolvedAccountId = auth.isAuthenticated ? auth.currentUser?.id : null;
+    } on ProviderNotFoundException {
+      resolvedAccountId = null;
+    }
+  }
+
   await showAppDialog(
     context: context,
     builder: (ctx) => _StatementExportDialogWidget(
@@ -26,6 +50,8 @@ Future<void> showStatementExportDialog(
       transactions: transactions,
       sharedExpenses: sharedExpenses,
       recurringBills: recurringBills,
+      accessController: resolvedController,
+      accountId: resolvedAccountId,
     ),
   );
 }
@@ -37,6 +63,8 @@ class _StatementExportDialogWidget extends StatefulWidget {
     required this.transactions,
     required this.sharedExpenses,
     required this.recurringBills,
+    this.accessController,
+    this.accountId,
   });
 
   final Person? person;
@@ -44,6 +72,8 @@ class _StatementExportDialogWidget extends StatefulWidget {
   final List<LedgerTransaction> transactions;
   final List<SharedExpense> sharedExpenses;
   final List<RecurringBill> recurringBills;
+  final WorkspaceAccessController? accessController;
+  final String? accountId;
 
   @override
   State<_StatementExportDialogWidget> createState() =>
@@ -63,7 +93,68 @@ class _StatementExportDialogWidgetState
   bool _showPaymentInputs = false;
 
   @override
+  void initState() {
+    super.initState();
+    widget.accessController?.addListener(_onAccessChanged);
+  }
+
+  void _onAccessChanged() {
+    if (mounted) setState(() {});
+  }
+
+  bool get _isExplicitWorkspaceRevoked =>
+      widget.workspace != null &&
+      widget.accessController != null &&
+      widget.accessController!.isWorkspaceRestricted(
+        widget.workspace!.id,
+        accountId: widget.accountId,
+      );
+
+  bool _isAllowedWs(String? wsId) {
+    if (wsId == null || widget.accessController == null) return true;
+    return !widget.accessController!.isWorkspaceRestricted(
+      wsId,
+      accountId: widget.accountId,
+    );
+  }
+
+  StatementReportData? _buildAuthorizedReportData() {
+    if (_isExplicitWorkspaceRevoked) return null;
+    final allowedTxs =
+        widget.transactions.where((t) => _isAllowedWs(t.workspaceId)).toList();
+    final allowedExpenses =
+        widget.sharedExpenses.where((e) => _isAllowedWs(e.workspaceId)).toList();
+    final allowedBills =
+        widget.recurringBills.where((b) => _isAllowedWs(b.workspaceId)).toList();
+    return _generateReportData(
+      transactions: allowedTxs,
+      sharedExpenses: allowedExpenses,
+      recurringBills: allowedBills,
+    );
+  }
+
+  Future<void> _guardExport(
+    Future<void> Function(StatementReportData data) action,
+  ) async {
+    final authorized = _buildAuthorizedReportData();
+    if (authorized == null) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Export blocked: access to this workspace has been revoked.',
+            ),
+          ),
+        );
+      }
+      return;
+    }
+    await action(authorized);
+  }
+
+  @override
   void dispose() {
+    widget.accessController?.removeListener(_onAccessChanged);
     _raastController.dispose();
     _bankController.dispose();
     _accountController.dispose();
@@ -71,7 +162,11 @@ class _StatementExportDialogWidgetState
     super.dispose();
   }
 
-  StatementReportData _generateReportData() {
+  StatementReportData _generateReportData({
+    required List<LedgerTransaction> transactions,
+    required List<SharedExpense> sharedExpenses,
+    required List<RecurringBill> recurringBills,
+  }) {
     final payment = PaymentDetails(
       raastId: _raastController.text.trim().isEmpty ? null : _raastController.text.trim(),
       bankName: _bankController.text.trim().isEmpty ? null : _bankController.text.trim(),
@@ -82,27 +177,27 @@ class _StatementExportDialogWidgetState
     if (widget.person != null) {
       return StatementBuilderService.buildPersonStatement(
         person: widget.person!,
-        allTransactions: widget.transactions,
+        allTransactions: transactions,
         period: _selectedPeriod,
         paymentDetails: payment,
       );
     } else if (widget.workspace != null) {
       return StatementBuilderService.buildWorkspaceStatement(
         workspace: widget.workspace!,
-        allTransactions: widget.transactions,
-        sharedExpenses: widget.sharedExpenses,
-        recurringBills: widget.recurringBills,
+        allTransactions: transactions,
+        sharedExpenses: sharedExpenses,
+        recurringBills: recurringBills,
         period: _selectedPeriod,
         paymentDetails: payment,
       );
     } else {
-      // Aggregate across all passed records when no single workspace is selected.
+      // Aggregate across all authorized passed records when no single workspace is selected.
       final ws = Workspace(name: 'General Ledger', type: WorkspaceType.personal);
       return StatementBuilderService.buildWorkspaceStatement(
         workspace: ws,
-        allTransactions: widget.transactions,
-        sharedExpenses: widget.sharedExpenses,
-        recurringBills: widget.recurringBills,
+        allTransactions: transactions,
+        sharedExpenses: sharedExpenses,
+        recurringBills: recurringBills,
         period: _selectedPeriod,
         paymentDetails: payment,
         filterByWorkspace: false,
@@ -119,8 +214,63 @@ class _StatementExportDialogWidgetState
 
   @override
   Widget build(BuildContext context) {
-    final reportData = _generateReportData();
+    final reportData = _buildAuthorizedReportData();
     final recipientName = widget.person?.name ?? widget.workspace?.name ?? 'Ledger';
+
+    if (reportData == null) {
+      return Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+        child: Container(
+          width: 480,
+          padding: const EdgeInsets.all(24),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0C241F),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: AppTheme.borderColor, width: 1.2),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Row(
+                children: [
+                  Icon(Icons.lock_outline_rounded, color: AppTheme.amber, size: 22),
+                  SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'Workspace Access Revoked',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Your membership in this workspace has been revoked. Cached financial records are preserved in encrypted storage, and statement export is blocked.',
+                style: TextStyle(fontSize: 13, color: AppTheme.mutedLight, height: 1.4),
+              ),
+              const SizedBox(height: 18),
+              Align(
+                alignment: Alignment.centerRight,
+                child: FilledButton(
+                  onPressed: () => Navigator.pop(context),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppTheme.emerald,
+                    foregroundColor: Colors.white,
+                  ),
+                  child: const Text('Close'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
 
     return Dialog(
       backgroundColor: Colors.transparent,
@@ -563,9 +713,13 @@ class _StatementExportDialogWidgetState
                   ),
                   if (_selectedTab == 0)
                     AppScaleTap(
-                      onTap: () => PdfGeneratorService.previewOrPrintPdf(context, reportData),
+                      onTap: () => _guardExport(
+                        (data) => PdfGeneratorService.previewOrPrintPdf(context, data),
+                      ),
                       child: FilledButton.icon(
-                        onPressed: () => PdfGeneratorService.previewOrPrintPdf(context, reportData),
+                        onPressed: () => _guardExport(
+                          (data) => PdfGeneratorService.previewOrPrintPdf(context, data),
+                        ),
                         icon: const Icon(Icons.picture_as_pdf_rounded, size: 16),
                         label: const Text('Preview / Download PDF'),
                         style: FilledButton.styleFrom(
@@ -582,9 +736,11 @@ class _StatementExportDialogWidgetState
                       runSpacing: 8,
                       children: [
                         OutlinedButton.icon(
-                          onPressed: () => WhatsAppStatementService.copyToClipboard(
-                            context,
-                            _generateWhatsAppText(reportData),
+                          onPressed: () => _guardExport(
+                            (data) async => WhatsAppStatementService.copyToClipboard(
+                              context,
+                              _generateWhatsAppText(data),
+                            ),
                           ),
                           icon: const Icon(Icons.copy_rounded, size: 14),
                           label: const Text('Copy Text'),
@@ -594,16 +750,20 @@ class _StatementExportDialogWidgetState
                           ),
                         ),
                         AppScaleTap(
-                          onTap: () => WhatsAppStatementService.sendViaWhatsApp(
-                            context: context,
-                            text: _generateWhatsAppText(reportData),
-                            phoneNumber: widget.person?.phone,
+                          onTap: () => _guardExport(
+                            (data) => WhatsAppStatementService.sendViaWhatsApp(
+                              context: context,
+                              text: _generateWhatsAppText(data),
+                              phoneNumber: widget.person?.phone,
+                            ),
                           ),
                           child: FilledButton.icon(
-                            onPressed: () => WhatsAppStatementService.sendViaWhatsApp(
-                              context: context,
-                              text: _generateWhatsAppText(reportData),
-                              phoneNumber: widget.person?.phone,
+                            onPressed: () => _guardExport(
+                              (data) => WhatsAppStatementService.sendViaWhatsApp(
+                                context: context,
+                                text: _generateWhatsAppText(data),
+                                phoneNumber: widget.person?.phone,
+                              ),
                             ),
                             icon: const Icon(Icons.send_rounded, size: 16),
                             label: const Text('Send on WhatsApp'),
@@ -619,9 +779,13 @@ class _StatementExportDialogWidgetState
                     )
                   else
                     AppScaleTap(
-                      onTap: () => CsvExportService.downloadCsv(reportData),
+                      onTap: () => _guardExport(
+                        (data) async => CsvExportService.downloadCsv(data),
+                      ),
                       child: FilledButton.icon(
-                        onPressed: () => CsvExportService.downloadCsv(reportData),
+                        onPressed: () => _guardExport(
+                          (data) async => CsvExportService.downloadCsv(data),
+                        ),
                         icon: const Icon(Icons.download_rounded, size: 16),
                         label: const Text('Download .CSV File'),
                         style: FilledButton.styleFrom(

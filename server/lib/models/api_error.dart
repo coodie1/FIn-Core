@@ -70,6 +70,18 @@ class ApiError {
     requestId: requestId,
   ).toResponse(403);
 
+  /// Returned strictly when authoritative membership verification confirms
+  /// the authenticated user has no active membership in the target workspace.
+  /// HTTP status remains 403 for full client compatibility.
+  static Response workspaceMembershipRevoked(
+    String message, {
+    String? requestId,
+  }) => ApiError(
+    code: 'WORKSPACE_MEMBERSHIP_REVOKED',
+    message: message,
+    requestId: requestId,
+  ).toResponse(403);
+
   static Response notFound(String message, {String? requestId}) => ApiError(
     code: 'NOT_FOUND',
     message: message,

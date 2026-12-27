@@ -31,6 +31,7 @@ import '../features/shared_expenses/shared_expense_models.dart';
 import '../features/statements/statement_export_dialog.dart';
 import '../features/budgeting/budget_models.dart';
 import '../core/security/session_security_manager.dart';
+import '../core/security/workspace_access_controller.dart';
 import '../core/sync/sync_engine.dart';
 import '../features/auth/auth_session_service.dart';
 import '../features/auth/auth_dialogs.dart';
@@ -312,6 +313,18 @@ class _UdharAppState extends State<UdharApp> {
   Widget build(BuildContext context) {
     final authService = context.watch<AuthSessionService>();
     final securityManager = context.read<SessionSecurityManager>();
+    WorkspaceAccessController? accessController;
+    try {
+      accessController = Provider.of<WorkspaceAccessController>(context);
+    } on ProviderNotFoundException {
+      accessController = null;
+    }
+    final restrictedWorkspaceIds = authService.isAuthenticated
+        ? (accessController?.restrictedWorkspaceIdsFor(
+              authService.currentUser?.id,
+            ) ??
+            const <String>{})
+        : const <String>{};
     if (!authService.isAuthenticated &&
         (securityManager.hasLockedOwnerData || _erasingDeviceData)) {
       return _buildLockedAccountGate(context, authService, securityManager);
@@ -417,28 +430,57 @@ class _UdharAppState extends State<UdharApp> {
                       return const Center(child: CircularProgressIndicator());
                     }
 
-                    final allTransactions =
+                    final rawTransactions =
                         snapshot.data![0] as List<LedgerTransaction>;
                     final people = snapshot.data![1] as List<Person>;
-                    final workspaces = snapshot.data![2] as List<Workspace>;
-                    final sharedExpenses =
+                    final rawWorkspaces = snapshot.data![2] as List<Workspace>;
+                    final rawSharedExpenses =
                         snapshot.data![3] as List<SharedExpense>;
                     final reminders =
                         snapshot.data![4] as List<ScheduledReminder>;
-                    final recurringBills =
+                    final rawRecurringBills =
                         snapshot.data![5] as List<RecurringBill>;
-                    final budgets =
+                    final rawBudgets =
                         snapshot.data![6] as List<CategoryBudget>;
                     final settlements =
                         snapshot.data![7] as List<Settlement>;
 
+                    // Single shared boundary: exclude records belonging to any
+                    // workspace with confirmed revoked membership for this account.
+                    bool isAllowedWs(String? wsId) =>
+                        wsId == null || !restrictedWorkspaceIds.contains(wsId);
+
+                    final workspaces = rawWorkspaces
+                        .where((w) => isAllowedWs(w.id))
+                        .toList();
+                    final allTransactions = rawTransactions
+                        .where((t) => isAllowedWs(t.workspaceId))
+                        .toList();
+                    final sharedExpenses = rawSharedExpenses
+                        .where((e) => isAllowedWs(e.workspaceId))
+                        .toList();
+                    final recurringBills = rawRecurringBills
+                        .where((b) => isAllowedWs(b.workspaceId))
+                        .toList();
+                    final budgets = rawBudgets
+                        .where((b) => isAllowedWs(b.workspaceId))
+                        .toList();
+
+                    final effectiveWorkspaceName =
+                        _activeWorkspaceName == 'All workspaces' ||
+                                workspaces.any(
+                                  (w) => w.name == _activeWorkspaceName,
+                                )
+                            ? _activeWorkspaceName
+                            : 'All workspaces';
+
                     final filteredTransactions =
-                        _activeWorkspaceName == 'All workspaces'
+                        effectiveWorkspaceName == 'All workspaces'
                             ? allTransactions
                             : allTransactions.where((t) {
                                 return workspaces.any((w) =>
-                                     w.id == t.workspaceId &&
-                                    w.name == _activeWorkspaceName);
+                                    w.id == t.workspaceId &&
+                                    w.name == effectiveWorkspaceName);
                               }).toList();
 
                     return Column(

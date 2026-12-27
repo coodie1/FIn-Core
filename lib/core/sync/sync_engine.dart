@@ -1,5 +1,7 @@
 import 'dart:async';
+import '../security/workspace_access_controller.dart';
 import 'entity_sync_wire_adapters.dart';
+import 'http_sync_transport.dart';
 import 'recurring_bill_sync_wire_adapter.dart';
 import 'sync_models.dart';
 import 'sync_queue.dart';
@@ -108,6 +110,7 @@ class SyncEngine {
   final bool Function()? isAuthenticated;
   final String? Function()? getActiveUserId;
   final String? Function()? getActiveSessionId;
+  final WorkspaceAccessController? workspaceAccess;
   final int maxRecurringBillRetries;
 
   final StreamController<SyncStatus> _statusController =
@@ -133,6 +136,7 @@ class SyncEngine {
     this.isAuthenticated,
     this.getActiveUserId,
     this.getActiveSessionId,
+    this.workspaceAccess,
     this.maxRecurringBillRetries = defaultMaxRecurringBillRetries,
   })  : cursorStore = cursorStore ?? InMemorySyncCursorStore(),
         assert(maxRecurringBillRetries >= 1);
@@ -564,6 +568,25 @@ class SyncEngine {
     _isSyncCancelled = false;
     final startGen = _syncGeneration;
     final startSessionId = getActiveSessionId?.call();
+    final observedAccessGeneration = (startUserId != null && workspaceAccess != null)
+        ? workspaceAccess!.generationFor(startUserId, workspaceId)
+        : 0;
+
+    if (startUserId != null &&
+        workspaceAccess != null &&
+        workspaceAccess!.isWorkspaceRestricted(
+          workspaceId,
+          accountId: startUserId,
+        )) {
+      _isSyncing = false;
+      const msg =
+          'Workspace membership revoked. Local records are preserved and sync is paused.';
+      _updateStatus(_status.copyWith(
+        state: SyncState.error,
+        lastError: msg,
+      ));
+      return SyncResult(success: false, error: msg);
+    }
 
     bool isSessionStillValid() {
       if (_isBlocked) return false;
@@ -712,7 +735,14 @@ class SyncEngine {
         return isNew ? 1 : 0;
       }
 
-      while (true) {
+      final canPushWorkspace = startUserId == null ||
+          workspaceAccess == null ||
+          workspaceAccess!.canPushToWorkspace(
+            workspaceId,
+            accountId: startUserId,
+          );
+
+      while (canPushWorkspace) {
         if (!isSessionStillValid()) {
           return SyncResult(
             success: false,
@@ -1638,6 +1668,29 @@ class SyncEngine {
         itemsPushed: itemsPushed,
         conflictsCount: conflictsCount,
       );
+    } on SyncHttpException catch (e) {
+      if (e.isWorkspaceMembershipRevoked &&
+          startUserId != null &&
+          startUserId.trim().isNotEmpty &&
+          isSessionStillValid()) {
+        await workspaceAccess?.markRevoked(
+          accountId: startUserId,
+          workspaceId: workspaceId,
+          observedGeneration: observedAccessGeneration,
+        );
+        const msg =
+            'Workspace membership revoked. Local records are preserved and sync is paused.';
+        _updateStatus(_status.copyWith(
+          state: SyncState.error,
+          lastError: msg,
+        ));
+        return SyncResult(success: false, error: msg);
+      }
+      _updateStatus(_status.copyWith(
+        state: SyncState.error,
+        lastError: e.toString(),
+      ));
+      return SyncResult(success: false, error: e.toString());
     } catch (e) {
       _updateStatus(_status.copyWith(
         state: SyncState.error,
@@ -1686,6 +1739,28 @@ class SyncEngine {
     }
     final res = conflict['resolution']?.toString() ?? 'rejected';
     return '$entityLabel $entityId sync conflict ($res)';
+  }
+
+  /// Restores workspace access ONLY after authoritative confirmation from the
+  /// server that the active authenticated account holds [verifiedRole].
+  Future<bool> restoreWorkspaceAccessAfterVerification({
+    required String workspaceId,
+    required String verifiedRole,
+    required int observedGeneration,
+  }) async {
+    if (_isBlocked || (isAuthenticated != null && !isAuthenticated!())) {
+      return false;
+    }
+    final userId = getActiveUserId?.call();
+    if (userId == null || userId.trim().isEmpty || workspaceAccess == null) {
+      return false;
+    }
+    return workspaceAccess!.restoreAccess(
+      accountId: userId,
+      workspaceId: workspaceId,
+      observedGeneration: observedGeneration,
+      verifiedRole: verifiedRole,
+    );
   }
 
   void dispose() {

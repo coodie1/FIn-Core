@@ -8,13 +8,42 @@ import 'sync_engine.dart';
 class SyncHttpException implements Exception {
   final int statusCode;
   final String message;
+  final String? errorCode;
 
-  const SyncHttpException({required this.statusCode, required this.message});
+  const SyncHttpException({
+    required this.statusCode,
+    required this.message,
+    this.errorCode,
+  });
 
   bool get isServerError => statusCode >= 500;
 
+  /// True strictly when the server confirmed absent/inactive workspace
+  /// membership (`403` + `error.code == WORKSPACE_MEMBERSHIP_REVOKED`).
+  /// Ordinary action-level 403s, 401s, timeouts, and 5xx never match.
+  bool get isWorkspaceMembershipRevoked =>
+      statusCode == 403 && errorCode == 'WORKSPACE_MEMBERSHIP_REVOKED';
+
+  static String? parseErrorCode(String body) {
+    if (body.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map) {
+        final err = decoded['error'];
+        if (err is Map && err['code'] is String) {
+          return err['code'] as String;
+        }
+      }
+    } catch (_) {
+      // Ignore malformed error body; leave errorCode null so callers fail safely.
+    }
+    return null;
+  }
+
   @override
-  String toString() => 'SyncHttpException($statusCode): $message';
+  String toString() => errorCode != null
+      ? 'SyncHttpException($statusCode, $errorCode): $message'
+      : 'SyncHttpException($statusCode): $message';
 }
 
 /// Thrown when a sync request fails at the transport layer (offline, DNS,
@@ -126,6 +155,7 @@ class HttpSyncTransport implements ISyncTransport {
     }
     throw SyncHttpException(
       statusCode: res.statusCode,
+      errorCode: SyncHttpException.parseErrorCode(res.body),
       message: res.statusCode >= 500
           ? 'Sync server error (${res.statusCode}) during pull.'
           : 'Sync pull rejected (${res.statusCode}).',
@@ -182,6 +212,7 @@ class HttpSyncTransport implements ISyncTransport {
     }
     throw SyncHttpException(
       statusCode: res.statusCode,
+      errorCode: SyncHttpException.parseErrorCode(res.body),
       message: res.statusCode >= 500
           ? 'Sync server error (${res.statusCode}) during push.'
           : 'Sync push rejected (${res.statusCode}).',
