@@ -388,7 +388,7 @@ void main() {
       expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.enforce_audit_log_immutability() FROM udharbook_app'));
     });
 
-    test('Migration 015 revokes TRUNCATE/REFERENCES/TRIGGER on all 15 affected tables and clears default ACLs', () {
+    test('Migration 015 narrowly revokes TRUNCATE/REFERENCES/TRIGGER, fails closed, and avoids blanket grants or global ACL mutations', () {
       final sql = runner.readMigrationSql(
         'lib/db/migrations/015_revoke_excessive_table_privileges_and_defaults.sql',
       );
@@ -415,8 +415,43 @@ void main() {
       expect(sql, contains('REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.%I FROM udharbook_app'));
       expect(sql, contains('REVOKE UPDATE, DELETE ON TABLE public.audit_log FROM udharbook_app'));
       expect(sql, contains('ALTER DEFAULT PRIVILEGES IN SCHEMA public'));
-      expect(sql, contains('pg_default_acl'));
       expect(sql, contains('REVOKE ALL ON TABLES FROM udharbook_app'));
+      expect(sql, contains('RAISE WARNING'));
+      expect(sql, contains('RAISE EXCEPTION'));
+      // Guard against silent failure swallowing, blanket DML grants, or cross-role/global ACL mutation.
+      expect(sql, isNot(contains('WHEN insufficient_privilege THEN NULL')));
+      expect(sql, isNot(contains('GRANT SELECT, INSERT, UPDATE, DELETE')));
+      expect(sql, isNot(contains('ALTER DEFAULT PRIVILEGES FOR ROLE')));
+      expect(sql, contains('guard_workspace_membership_update'));
+      expect(sql, isNot(contains('guard_workspace_membership_write')));
+    });
+
+    test('Routine security hygiene: every function created in migrations 011+ explicitly revokes PUBLIC EXECUTE', () {
+      final fnDeclRegex = RegExp(
+        r'CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:public\.)?([a-z_][a-z0-9_]*)\s*\(',
+        caseSensitive: false,
+      );
+      for (final mig in MigrationRunner.bundledMigrations) {
+        final ver = int.parse(mig['version']!);
+        if (ver < 11) continue;
+        final sql = runner.readMigrationSql(mig['path']!);
+        final matches = fnDeclRegex.allMatches(sql);
+        for (final m in matches) {
+          final fnName = m.group(1)!;
+          final revokePattern = RegExp(
+            r'REVOKE\s+ALL\s+ON\s+FUNCTION\s+(?:public\.)?' +
+                RegExp.escape(fnName) +
+                r'\s*\([^)]*\)\s+FROM\s+PUBLIC',
+            caseSensitive: false,
+          );
+          expect(
+            revokePattern.hasMatch(sql),
+            isTrue,
+            reason:
+                'Migration ${mig['name']} defines function "$fnName" without explicit REVOKE ALL ON FUNCTION ... FROM PUBLIC (implicit global PUBLIC EXECUTE risk).',
+          );
+        }
+      }
     });
 
     test('Migration runner identifies pending migrations when already at version 4', () {

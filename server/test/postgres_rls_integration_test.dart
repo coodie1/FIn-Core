@@ -5644,6 +5644,18 @@ void main() {
             ''');
             expect(beforeRows.first[0], equals(15));
 
+            // Create an unrelated role + unrelated schema default ACL to prove
+            // Migration 015 leaves both completely untouched.
+            final otherRole = 'ub_other_${uuid.v4().replaceAll('-', '').substring(0, 8)}';
+            await conn.execute('CREATE ROLE $otherRole NOLOGIN');
+            await conn.execute('CREATE SCHEMA _tmp_unrelated_schema');
+            await conn.execute(
+              'ALTER DEFAULT PRIVILEGES FOR ROLE $otherRole IN SCHEMA public GRANT SELECT ON TABLES TO udharbook_app',
+            );
+            await conn.execute(
+              'ALTER DEFAULT PRIVILEGES IN SCHEMA _tmp_unrelated_schema GRANT SELECT ON TABLES TO udharbook_app',
+            );
+
             // Upgrade from 014 -> 015 using canonical MigrationRunner
             final applied = await runner.runPending(conn);
             expect(applied.length, equals(1));
@@ -5651,6 +5663,26 @@ void main() {
 
             // Confirm idempotent re-run applies 0 migrations
             expect(await runner.runPending(conn), isEmpty);
+
+            // Confirm unrelated role & unrelated schema default ACLs were NOT modified
+            final otherRoleAcl = await conn.execute('''
+              SELECT d.defaclacl::text
+              FROM pg_default_acl d
+              JOIN pg_roles r ON r.oid = d.defaclrole
+              JOIN pg_namespace n ON n.oid = d.defaclnamespace
+              WHERE r.rolname = '$otherRole' AND n.nspname = 'public' AND d.defaclobjtype = 'r'
+            ''');
+            expect(otherRoleAcl, isNotEmpty);
+            expect(otherRoleAcl.first[0].toString(), contains('udharbook_app=r'));
+
+            final otherSchemaAcl = await conn.execute('''
+              SELECT d.defaclacl::text
+              FROM pg_default_acl d
+              JOIN pg_namespace n ON n.oid = d.defaclnamespace
+              WHERE n.nspname = '_tmp_unrelated_schema' AND d.defaclobjtype = 'r'
+            ''');
+            expect(otherSchemaAcl, isNotEmpty);
+            expect(otherSchemaAcl.first[0].toString(), contains('udharbook_app=r'));
 
             // Confirm ALL 18 public tables deny TRUNCATE, REFERENCES, TRIGGER
             final afterRows = await conn.execute('''
@@ -5670,6 +5702,33 @@ void main() {
               expect(row[3], isFalse, reason: 'Post-015 $tbl must deny TRIGGER');
             }
 
+            // Confirm 14 mutable tables retain legitimate CRUD
+            for (final tbl in const [
+              'category_budgets',
+              'expense_participants',
+              'ledger_transactions',
+              'persons',
+              'recurring_bill_members',
+              'recurring_bills',
+              'refresh_tokens',
+              'reminders',
+              'settlements',
+              'shared_expenses',
+              'transaction_parties',
+              'workspace_invitations',
+              'workspace_memberships',
+              'workspaces',
+            ]) {
+              final crud = (await conn.execute('''
+                SELECT
+                  has_table_privilege('udharbook_app', 'public.$tbl', 'SELECT'),
+                  has_table_privilege('udharbook_app', 'public.$tbl', 'INSERT'),
+                  has_table_privilege('udharbook_app', 'public.$tbl', 'UPDATE'),
+                  has_table_privilege('udharbook_app', 'public.$tbl', 'DELETE')
+              ''')).first;
+              expect(crud.every((v) => v == true), isTrue, reason: '$tbl must retain CRUD');
+            }
+
             // Confirm audit_log remains SELECT + INSERT only
             final auditPrivs = (await conn.execute('''
               SELECT
@@ -5683,6 +5742,25 @@ void main() {
             expect(auditPrivs[2], isFalse);
             expect(auditPrivs[3], isFalse);
 
+            // Confirm exact guard trigger names and enabled state ('O')
+            final guardTrigs = await conn.execute('''
+              SELECT c.relname, t.tgname, p.proname, t.tgenabled::text
+              FROM pg_trigger t
+              JOIN pg_class c ON c.oid = t.tgrelid
+              JOIN pg_namespace n ON n.oid = c.relnamespace
+              JOIN pg_proc p ON p.oid = t.tgfoid
+              WHERE n.nspname = 'public'
+                AND t.tgname IN ('trg_guard_workspace_update', 'trg_guard_workspace_membership_update')
+              ORDER BY t.tgname
+            ''');
+            expect(guardTrigs.length, equals(2));
+            expect(guardTrigs[0][0], equals('workspace_memberships'));
+            expect(guardTrigs[0][2], equals('guard_workspace_membership_update'));
+            expect(guardTrigs[0][3], equals('O'));
+            expect(guardTrigs[1][0], equals('workspaces'));
+            expect(guardTrigs[1][2], equals('guard_workspace_update'));
+            expect(guardTrigs[1][3], equals('O'));
+
             // Confirm future tables do NOT auto-receive excessive privileges
             await conn.execute('CREATE TABLE public._tmp_m015_upg_probe (id INT)');
             try {
@@ -5695,6 +5773,38 @@ void main() {
               expect(probe.every((v) => v == false), isTrue);
             } finally {
               await conn.execute('DROP TABLE IF EXISTS public._tmp_m015_upg_probe');
+            }
+
+            // Fail-closed rollback check: running Migration 015 as udharbook_app
+            // (lacking permission to revoke) must throw and NOT swallow the error.
+            await conn.execute('BEGIN');
+            try {
+              await conn.execute('SET LOCAL ROLE udharbook_app');
+              await expectLater(
+                () => conn.execute(
+                  runner.readMigrationSql(
+                    'lib/db/migrations/015_revoke_excessive_table_privileges_and_defaults.sql',
+                  ),
+                  queryMode: QueryMode.simple,
+                ),
+                throwsA(isA<ServerException>()),
+                reason: 'Migration 015 must fail loudly on insufficient_privilege',
+              );
+            } finally {
+              await conn.execute('ROLLBACK');
+            }
+
+            // Cleanup temporary unrelated ACL fixtures
+            try {
+              await conn.execute(
+                'ALTER DEFAULT PRIVILEGES FOR ROLE $otherRole IN SCHEMA public REVOKE SELECT ON TABLES FROM udharbook_app',
+              );
+              await conn.execute(
+                'ALTER DEFAULT PRIVILEGES IN SCHEMA _tmp_unrelated_schema REVOKE SELECT ON TABLES FROM udharbook_app',
+              );
+              await conn.execute('DROP SCHEMA IF EXISTS _tmp_unrelated_schema');
+            } finally {
+              await conn.execute('DROP ROLE IF EXISTS $otherRole');
             }
           });
         } finally {
