@@ -111,6 +111,10 @@ class SyncEngine {
   final String? Function()? getActiveUserId;
   final String? Function()? getActiveSessionId;
   final WorkspaceAccessController? workspaceAccess;
+  /// Authoritative membership fetcher returning `workspaceId -> role` for the
+  /// currently authenticated user (e.g., `GET /api/v1/workspaces`), or `null`
+  /// when unavailable/offline.
+  final Future<Map<String, String>?> Function()? fetchAuthoritativeMemberships;
   final int maxRecurringBillRetries;
 
   final StreamController<SyncStatus> _statusController =
@@ -137,6 +141,7 @@ class SyncEngine {
     this.getActiveUserId,
     this.getActiveSessionId,
     this.workspaceAccess,
+    this.fetchAuthoritativeMemberships,
     this.maxRecurringBillRetries = defaultMaxRecurringBillRetries,
   })  : cursorStore = cursorStore ?? InMemorySyncCursorStore(),
         assert(maxRecurringBillRetries >= 1);
@@ -568,7 +573,7 @@ class SyncEngine {
     _isSyncCancelled = false;
     final startGen = _syncGeneration;
     final startSessionId = getActiveSessionId?.call();
-    final observedAccessGeneration = (startUserId != null && workspaceAccess != null)
+    var observedAccessGeneration = (startUserId != null && workspaceAccess != null)
         ? workspaceAccess!.generationFor(startUserId, workspaceId)
         : 0;
 
@@ -578,14 +583,28 @@ class SyncEngine {
           workspaceId,
           accountId: startUserId,
         )) {
-      _isSyncing = false;
-      const msg =
-          'Workspace membership revoked. Local records are preserved and sync is paused.';
-      _updateStatus(_status.copyWith(
-        state: SyncState.error,
-        lastError: msg,
-      ));
-      return SyncResult(success: false, error: msg);
+      // Never leave a restricted workspace permanently stuck: probe the
+      // authoritative membership endpoint when available before staying paused.
+      if (fetchAuthoritativeMemberships != null) {
+        await reconcileRestrictedWorkspaces();
+      }
+      if (workspaceAccess!.isWorkspaceRestricted(
+        workspaceId,
+        accountId: startUserId,
+      )) {
+        _isSyncing = false;
+        const msg =
+            'Workspace membership revoked. Local records are preserved and sync is paused.';
+        _updateStatus(_status.copyWith(
+          state: SyncState.error,
+          lastError: msg,
+        ));
+        return SyncResult(success: false, error: msg);
+      }
+      // Re-read generation after readmission so a subsequent revocation in this
+      // same sync cycle is never discarded as stale.
+      observedAccessGeneration =
+          workspaceAccess!.generationFor(startUserId, workspaceId);
     }
 
     bool isSessionStillValid() {
@@ -1739,6 +1758,64 @@ class SyncEngine {
     }
     final res = conflict['resolution']?.toString() ?? 'rejected';
     return '$entityLabel $entityId sync conflict ($res)';
+  }
+
+  /// Queries [fetchAuthoritativeMemberships] for the active account and invokes
+  /// [restoreWorkspaceAccessAfterVerification] for any restricted workspace that
+  /// the server now authoritatively confirms with an active role.
+  ///
+  /// Uses monotonic generation guards and session-identity checks so stale
+  /// responses can never override a newer revocation or cross account boundaries.
+  Future<int> reconcileRestrictedWorkspaces() async {
+    if (_isBlocked || (isAuthenticated != null && !isAuthenticated!())) {
+      return 0;
+    }
+    final fetcher = fetchAuthoritativeMemberships;
+    final access = workspaceAccess;
+    final userId = getActiveUserId?.call();
+    if (fetcher == null ||
+        access == null ||
+        userId == null ||
+        userId.trim().isEmpty) {
+      return 0;
+    }
+    final restricted = access.restrictedWorkspaceIdsFor(userId);
+    if (restricted.isEmpty) return 0;
+
+    final startSessionId = getActiveSessionId?.call();
+    final observedGenerations = <String, int>{
+      for (final wsId in restricted) wsId: access.generationFor(userId, wsId),
+    };
+
+    final Map<String, String>? memberships;
+    try {
+      memberships = await fetcher();
+    } catch (_) {
+      return 0; // Transient/offline failure: preserve restriction safely.
+    }
+    if (memberships == null) return 0;
+
+    // Re-verify session identity after async call.
+    if (_isBlocked || (isAuthenticated != null && !isAuthenticated!())) {
+      return 0;
+    }
+    if (getActiveUserId != null && getActiveUserId!() != userId) return 0;
+    if (getActiveSessionId != null && getActiveSessionId!() != startSessionId) {
+      return 0;
+    }
+
+    var restored = 0;
+    for (final entry in observedGenerations.entries) {
+      final role = memberships[entry.key];
+      if (role == null || role.trim().isEmpty) continue;
+      final ok = await restoreWorkspaceAccessAfterVerification(
+        workspaceId: entry.key,
+        verifiedRole: role,
+        observedGeneration: entry.value,
+      );
+      if (ok) restored++;
+    }
+    return restored;
   }
 
   /// Restores workspace access ONLY after authoritative confirmation from the

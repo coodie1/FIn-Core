@@ -20,7 +20,10 @@ import 'package:server/db/migration_runner.dart';
 import 'package:server/rbac/rbac_middleware.dart';
 import 'package:server/rbac/roles.dart';
 import 'package:server/routes/auth_routes.dart';
+import 'package:server/routes/sync_routes.dart';
 import 'package:server/server_app.dart';
+import 'package:server/sync/sync_service.dart';
+import 'package:server/sync/sync_websocket_handler.dart';
 
 const _p04TestFirebasePrivPem = '''-----BEGIN PRIVATE KEY-----
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC1ABH75y1vtsjX
@@ -5288,6 +5291,227 @@ void main() {
           await conn.execute('DELETE FROM workspaces WHERE id = \$1::uuid', parameters: [wsId]);
           await conn.execute('DELETE FROM users WHERE id = \$1::uuid', parameters: [targetUserId]);
         });
+      });
+
+      test('Task 1 live PG: distinguishes active, revoked, non-member, deactivated, NULL is_active, viewer push denial, and DB unavailable on sync pull/push under udharbook_app', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final ownerId = uuid.v4();
+        final targetUserId = uuid.v4();
+        final strangerId = uuid.v4();
+        final wsId = uuid.v4();
+
+        await adminDbService.pool!.withConnection((conn) async {
+          await conn.execute(
+            '''
+            INSERT INTO users (id, auth_provider_id, email, display_name, is_active)
+            VALUES
+              (\$1::uuid, \$4, \$5, 'RevClass Owner', TRUE),
+              (\$2::uuid, \$6, \$7, 'RevClass Target', TRUE),
+              (\$3::uuid, \$8, \$9, 'RevClass Stranger', TRUE)
+            ''',
+            parameters: [
+              ownerId,
+              targetUserId,
+              strangerId,
+              'fb-rc-o-${uuid.v4().substring(0, 8)}',
+              'rc-o-${uuid.v4().substring(0, 8)}@udharbook.app',
+              'fb-rc-t-${uuid.v4().substring(0, 8)}',
+              'rc-t-${uuid.v4().substring(0, 8)}@udharbook.app',
+              'fb-rc-s-${uuid.v4().substring(0, 8)}',
+              'rc-s-${uuid.v4().substring(0, 8)}@udharbook.app',
+            ],
+          );
+          await conn.execute(
+            '''
+            INSERT INTO workspaces (id, name, type, owner_id)
+            VALUES (\$1::uuid, 'RevClass Live WS', 'household', \$2::uuid)
+            ''',
+            parameters: [wsId, ownerId],
+          );
+          await conn.execute(
+            '''
+            INSERT INTO workspace_memberships (workspace_id, user_id, role, is_active)
+            VALUES
+              (\$1::uuid, \$2::uuid, 'owner', TRUE),
+              (\$1::uuid, \$3::uuid, 'editor', TRUE)
+            ''',
+            parameters: [wsId, ownerId, targetUserId],
+          );
+        });
+
+        try {
+          final guard = RbacGuard(dbService: appDbService);
+          final syncService = SyncService(appDbService);
+          final syncRoutes = SyncRoutes(
+            syncService: syncService,
+            rbacGuard: guard,
+            webSocketHandler: SyncWebSocketHandler(syncService),
+          );
+
+          Future<Map<String, dynamic>> callPull(JwtUserClaims claims) async {
+            final res = await syncRoutes.router.call(
+              Request(
+                'GET',
+                Uri.parse('http://localhost/api/v1/workspaces/$wsId/sync/pull?since_version=0'),
+                context: {'auth': claims},
+              ),
+            );
+            final body = jsonDecode(await res.readAsString()) as Map<String, dynamic>;
+            return {'status': res.statusCode, 'body': body};
+          }
+
+          Future<Map<String, dynamic>> callPush(JwtUserClaims claims) async {
+            final res = await syncRoutes.router.call(
+              Request(
+                'POST',
+                Uri.parse('http://localhost/api/v1/workspaces/$wsId/sync/push'),
+                headers: {'content-type': 'application/json'},
+                body: jsonEncode({'changes': <Map<String, dynamic>>[]}),
+                context: {'auth': claims},
+              ),
+            );
+            final body = jsonDecode(await res.readAsString()) as Map<String, dynamic>;
+            return {'status': res.statusCode, 'body': body};
+          }
+
+          final targetClaims = JwtUserClaims(
+            userId: targetUserId,
+            workspaces: {wsId: 'editor'},
+            deviceId: 'dev-rc-1',
+          );
+          final strangerClaims = JwtUserClaims(
+            userId: strangerId,
+            workspaces: {wsId: 'editor'}, // stale/untrusted claim
+            deviceId: 'dev-rc-2',
+          );
+
+          // 1. Active user + active editor membership -> authorized
+          final activeRole = await guard.resolveRoleDetailed(targetClaims, wsId);
+          expect(activeRole.status, equals(RoleResolutionStatus.authorized));
+          expect(activeRole.role, equals(WorkspaceRole.editor));
+          expect((await callPull(targetClaims))['status'], equals(200));
+          expect((await callPush(targetClaims))['status'], equals(200));
+
+          // 6. Ordinary action-level denial (viewer pushing) -> 403 FORBIDDEN
+          await adminDbService.pool!.withConnection((conn) async {
+            await conn.execute(
+              "UPDATE workspace_memberships SET role = 'viewer' WHERE workspace_id = \$1::uuid AND user_id = \$2::uuid",
+              parameters: [wsId, targetUserId],
+            );
+          });
+          expect((await callPull(targetClaims))['status'], equals(200));
+          final viewerPush = await callPush(targetClaims);
+          expect(viewerPush['status'], equals(403));
+          expect(((viewerPush['body'] as Map)['error'] as Map)['code'], equals('FORBIDDEN'));
+
+          // 2. Active user + explicitly revoked membership -> 403 WORKSPACE_MEMBERSHIP_REVOKED
+          await adminDbService.pool!.withConnection((conn) async {
+            await conn.execute(
+              'UPDATE workspace_memberships SET is_active = FALSE WHERE workspace_id = \$1::uuid AND user_id = \$2::uuid',
+              parameters: [wsId, targetUserId],
+            );
+          });
+          final revokedRole = await guard.resolveRoleDetailed(targetClaims, wsId);
+          expect(revokedRole.status, equals(RoleResolutionStatus.revoked));
+          final revokedPull = await callPull(targetClaims);
+          expect(revokedPull['status'], equals(403));
+          expect(((revokedPull['body'] as Map)['error'] as Map)['code'], equals('WORKSPACE_MEMBERSHIP_REVOKED'));
+          final revokedPush = await callPush(targetClaims);
+          expect(revokedPush['status'], equals(403));
+          expect(((revokedPush['body'] as Map)['error'] as Map)['code'], equals('WORKSPACE_MEMBERSHIP_REVOKED'));
+
+          // 3. Active user without membership row -> 403 FORBIDDEN (NOT WORKSPACE_MEMBERSHIP_REVOKED)
+          final nonMemberRole = await guard.resolveRoleDetailed(strangerClaims, wsId);
+          expect(nonMemberRole.status, equals(RoleResolutionStatus.notMember));
+          final nonMemberPull = await callPull(strangerClaims);
+          expect(nonMemberPull['status'], equals(403));
+          expect(((nonMemberPull['body'] as Map)['error'] as Map)['code'], equals('FORBIDDEN'));
+          final nonMemberPush = await callPush(strangerClaims);
+          expect(nonMemberPush['status'], equals(403));
+          expect(((nonMemberPush['body'] as Map)['error'] as Map)['code'], equals('FORBIDDEN'));
+
+          // 4. Deactivated user with previously active membership -> 403 FORBIDDEN (NOT WORKSPACE_MEMBERSHIP_REVOKED)
+          await adminDbService.pool!.withConnection((conn) async {
+            await conn.execute(
+              "UPDATE workspace_memberships SET is_active = TRUE, role = 'editor' WHERE workspace_id = \$1::uuid AND user_id = \$2::uuid",
+              parameters: [wsId, targetUserId],
+            );
+            await conn.execute(
+              'UPDATE users SET is_active = FALSE WHERE id = \$1::uuid',
+              parameters: [targetUserId],
+            );
+          });
+          final deactRole = await guard.resolveRoleDetailed(targetClaims, wsId);
+          expect(deactRole.status, equals(RoleResolutionStatus.userDeactivated));
+          final deactPull = await callPull(targetClaims);
+          expect(deactPull['status'], equals(403));
+          expect(((deactPull['body'] as Map)['error'] as Map)['code'], equals('FORBIDDEN'));
+          final deactPush = await callPush(targetClaims);
+          expect(deactPush['status'], equals(403));
+          expect(((deactPush['body'] as Map)['error'] as Map)['code'], equals('FORBIDDEN'));
+
+          // 5. User with NULL is_active -> 403 FORBIDDEN (NOT WORKSPACE_MEMBERSHIP_REVOKED)
+          await adminDbService.pool!.withConnection((conn) async {
+            await conn.execute(
+              'UPDATE users SET is_active = NULL WHERE id = \$1::uuid',
+              parameters: [targetUserId],
+            );
+          });
+          final nullActiveRole = await guard.resolveRoleDetailed(targetClaims, wsId);
+          expect(nullActiveRole.status, equals(RoleResolutionStatus.userDeactivated));
+          final nullActivePull = await callPull(targetClaims);
+          expect(nullActivePull['status'], equals(403));
+          expect(((nullActivePull['body'] as Map)['error'] as Map)['code'], equals('FORBIDDEN'));
+          final nullActivePush = await callPush(targetClaims);
+          expect(nullActivePush['status'], equals(403));
+          expect(((nullActivePush['body'] as Map)['error'] as Map)['code'], equals('FORBIDDEN'));
+
+          // 7. Database unavailable (production config with unconnected DbService) -> 503 SERVICE_UNAVAILABLE
+          final offlineProdDb = DbService(
+            EnvConfig(
+              host: '127.0.0.1',
+              port: 8080,
+              dbHost: 'localhost',
+              dbPort: 5432,
+              dbName: 'prod',
+              dbUser: 'udharbook_app',
+              dbPassword: 'strong_non_default_password',
+              dbSsl: true,
+              jwtSecret: 'prod_jwt_secret_distinct_and_at_least_32_chars',
+              refreshSecret: 'prod_refresh_secret_distinct_and_at_least_32_chars',
+              firebaseProjectId: 'real-prod-proj',
+              environment: 'production',
+            ),
+          );
+          final offlineGuard = RbacGuard(dbService: offlineProdDb);
+          final offlineSyncRoutes = SyncRoutes(
+            syncService: SyncService(offlineProdDb),
+            rbacGuard: offlineGuard,
+            webSocketHandler: SyncWebSocketHandler(SyncService(offlineProdDb)),
+          );
+          final offlinePullRes = await offlineSyncRoutes.router.call(
+            Request(
+              'GET',
+              Uri.parse('http://localhost/api/v1/workspaces/$wsId/sync/pull?since_version=0'),
+              context: {'auth': targetClaims},
+            ),
+          );
+          expect(offlinePullRes.statusCode, equals(503));
+          final offlinePullBody = jsonDecode(await offlinePullRes.readAsString()) as Map<String, dynamic>;
+          expect(((offlinePullBody['error'] as Map)['code']), equals('SERVICE_UNAVAILABLE'));
+        } finally {
+          await adminDbService.pool!.withConnection((conn) async {
+            await conn.execute('DELETE FROM workspaces WHERE id = \$1::uuid', parameters: [wsId]);
+            await conn.execute(
+              'DELETE FROM users WHERE id IN (\$1::uuid, \$2::uuid, \$3::uuid)',
+              parameters: [ownerId, targetUserId, strangerId],
+            );
+          });
+        }
       });
     });
   });

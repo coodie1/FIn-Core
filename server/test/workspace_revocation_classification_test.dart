@@ -107,6 +107,40 @@ void main() {
       expect((pullBody['error'] as Map)['code'], equals('FORBIDDEN'));
     });
 
+    test('active user without membership row returns 403 FORBIDDEN (NOT WORKSPACE_MEMBERSHIP_REVOKED)', () async {
+      final guard = RbacGuard(); // wsId not tracked, not revoked, not in JWT
+      final routes = buildRoutes(guard);
+      final noWsClaims = JwtUserClaims(
+        userId: userId,
+        email: 'alice@example.com',
+        workspaces: const {},
+        deviceId: 'dev-1',
+      );
+
+      final pullRes = await routes.router.call(
+        Request(
+          'GET',
+          Uri.parse('http://localhost/api/v1/workspaces/$wsId/sync/pull?since_version=0'),
+          context: {'auth': noWsClaims},
+        ),
+      );
+      expect(pullRes.statusCode, equals(403));
+      final pullBody = jsonDecode(await pullRes.readAsString()) as Map<String, dynamic>;
+      expect((pullBody['error'] as Map)['code'], equals('FORBIDDEN'));
+
+      final pushRes = await routes.router.call(
+        Request(
+          'POST',
+          Uri.parse('http://localhost/api/v1/workspaces/$wsId/sync/push'),
+          body: jsonEncode({'changes': []}),
+          context: {'auth': noWsClaims},
+        ),
+      );
+      expect(pushRes.statusCode, equals(403));
+      final pushBody = jsonDecode(await pushRes.readAsString()) as Map<String, dynamic>;
+      expect((pushBody['error'] as Map)['code'], equals('FORBIDDEN'));
+    });
+
     test('production DB unavailable returns 503 SERVICE_UNAVAILABLE (NOT WORKSPACE_MEMBERSHIP_REVOKED)', () async {
       final prodConfig = EnvConfig(
         host: '127.0.0.1',

@@ -51,9 +51,14 @@ class SyncRoutes {
       if (roleResult.status == RoleResolutionStatus.userDeactivated) {
         return ApiError.forbidden('Account has been deactivated.');
       }
+      if (roleResult.status == RoleResolutionStatus.revoked) {
+        return ApiError.workspaceMembershipRevoked(
+          'Workspace membership has been revoked.',
+        );
+      }
       final role = roleResult.role;
       if (role == null) {
-        return ApiError.workspaceMembershipRevoked('Not a workspace member.');
+        return ApiError.forbidden('Not a workspace member.');
       }
       if (!role.canPerform(Permission.viewWorkspace)) {
         return ApiError.forbidden(
@@ -140,9 +145,14 @@ class SyncRoutes {
       if (roleResult.status == RoleResolutionStatus.userDeactivated) {
         return ApiError.forbidden('Account has been deactivated.');
       }
+      if (roleResult.status == RoleResolutionStatus.revoked) {
+        return ApiError.workspaceMembershipRevoked(
+          'Workspace membership has been revoked.',
+        );
+      }
       final role = roleResult.role;
       if (role == null) {
-        return ApiError.workspaceMembershipRevoked('Not a workspace member.');
+        return ApiError.forbidden('Not a workspace member.');
       }
       if (!role.canPerform(Permission.manageTransactions)) {
         return ApiError.forbidden(

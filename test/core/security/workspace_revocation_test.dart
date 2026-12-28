@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -7,14 +8,37 @@ import 'package:hive/hive.dart';
 import 'package:http/http.dart' as http;
 import 'package:udhar_book/core/domain/entities.dart';
 import 'package:udhar_book/core/domain/money.dart';
+import 'package:udhar_book/core/security/encryption_service.dart';
 import 'package:udhar_book/core/security/workspace_access_controller.dart';
+import 'package:udhar_book/core/sync/entity_sync_wire_adapters.dart';
 import 'package:udhar_book/core/sync/http_sync_transport.dart';
 import 'package:udhar_book/core/sync/sync_engine.dart';
 import 'package:udhar_book/core/sync/sync_models.dart';
 import 'package:udhar_book/core/sync/sync_queue.dart';
+import 'package:udhar_book/features/reminders/reminder_model.dart';
 import 'package:udhar_book/features/statements/statement_builder_service.dart';
 import 'package:udhar_book/features/statements/statement_export_dialog.dart';
 import 'package:udhar_book/features/statements/statement_models.dart';
+
+class _FakeSecureKeyStore implements DeletableSecureKeyStore {
+  final Map<String, String> _data = {};
+  bool failWrites = false;
+
+  @override
+  Future<String?> read(String key) async => _data[key];
+
+  @override
+  Future<void> write(String key, String value) async {
+    if (failWrites) throw StateError('Simulated secure storage failure.');
+    _data[key] = value;
+  }
+
+  @override
+  Future<void> delete(String key) async {
+    if (failWrites) throw StateError('Simulated secure storage delete failure.');
+    _data.remove(key);
+  }
+}
 
 class _ScriptedSyncTransport implements ISyncTransport {
   final Future<Map<String, dynamic>> Function(String wsId) onPull;
@@ -338,6 +362,205 @@ void main() {
       expect(customerReport.closingBalance, equals(Money.fromPaisa(150000)));
       // Underlying source list still intact (no destructive deletion)
       expect(txs.length, equals(2));
+    });
+
+    test('Task 2: Hive write failure persists durable backup marker across restart; dual failure reports non-durable; corrupt metadata fails closed', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('ub_ws_backup_');
+      try {
+        Hive.init(tmpDir.path);
+        final box = await Hive.openBox<String>('ws_access_task2_box');
+        final backupStore = _FakeSecureKeyStore();
+        final hiveStore = HiveWorkspaceAccessStore(box)..failWrites = true;
+
+        final c1 = WorkspaceAccessController(
+          store: hiveStore,
+          backupMarkerStore: backupStore,
+        );
+        await c1.markRevoked(
+          accountId: 'acct-a',
+          workspaceId: 'ws-revoked',
+          observedGeneration: 0,
+        );
+        expect(c1.isWorkspaceRestricted('ws-revoked', accountId: 'acct-a'), isTrue);
+        expect(c1.isRestrictionDurable('ws-revoked', accountId: 'acct-a'), isTrue);
+        expect(c1.hasNonDurableRestriction, isFalse);
+
+        // Recreate controller (simulates full app restart while Hive lacked the write).
+        final c2 = WorkspaceAccessController(
+          store: HiveWorkspaceAccessStore(box),
+          backupMarkerStore: backupStore,
+        );
+        await c2.loadBackupMarkers();
+        expect(c2.isWorkspaceRestricted('ws-revoked', accountId: 'acct-a'), isTrue);
+        // Other workspaces and Account B remain unrestricted.
+        expect(c2.isWorkspaceRestricted('ws-ok', accountId: 'acct-a'), isFalse);
+        expect(c2.isWorkspaceRestricted('ws-revoked', accountId: 'acct-b'), isFalse);
+
+        // Dual failure (Hive + backup marker both fail) honestly reports non-durable.
+        final failingBackup = _FakeSecureKeyStore()..failWrites = true;
+        final cDual = WorkspaceAccessController(
+          store: HiveWorkspaceAccessStore(box)..failWrites = true,
+          backupMarkerStore: failingBackup,
+        );
+        await cDual.markRevoked(
+          accountId: 'acct-a',
+          workspaceId: 'ws-nondurable',
+          observedGeneration: 0,
+        );
+        expect(cDual.isWorkspaceRestricted('ws-nondurable', accountId: 'acct-a'), isTrue);
+        expect(cDual.isRestrictionDurable('ws-nondurable', accountId: 'acct-a'), isFalse);
+        expect(cDual.hasNonDurableRestriction, isTrue);
+
+        // Corrupted Hive metadata fails closed for authenticated account only.
+        await box.put('acct-corrupt', '{not valid json');
+        final cCorrupt = WorkspaceAccessController(
+          store: HiveWorkspaceAccessStore(box),
+        );
+        expect(cCorrupt.isAccountMetadataCorrupted('acct-corrupt'), isTrue);
+        expect(cCorrupt.isWorkspaceRestricted('ws-any', accountId: 'acct-corrupt'), isTrue);
+        expect(cCorrupt.canPushToWorkspace('ws-any', accountId: 'acct-corrupt'), isFalse);
+        expect(cCorrupt.isWorkspaceRestricted('ws-any', accountId: null), isFalse);
+        expect(cCorrupt.isAccountMetadataCorrupted('acct-clean'), isFalse);
+        await box.close();
+      } finally {
+        await tmpDir.delete(recursive: true);
+      }
+    });
+
+    test('Task 3: Settlement & ScheduledReminder preserve workspaceId across wire/JSON while remaining legacy-compatible', () {
+      const wsId = '11111111-1111-4111-8111-111111111111';
+      final sLocal = SettlementSyncWireAdapter.wireToLocal({
+        'id': 'set-1',
+        'workspace_id': wsId,
+        'from_person_id': 'p1',
+        'to_person_id': 'p2',
+        'amount_paisa': 50000,
+        'created_at': '2026-12-28T00:00:00Z',
+      });
+      expect(sLocal.workspaceId, equals(wsId));
+      final sRoundTrip = Settlement.fromJson(sLocal.toJson());
+      expect(sRoundTrip.workspaceId, equals(wsId));
+      // Legacy Settlement without workspaceId remains valid and null.
+      final sLegacy = Settlement.fromJson({
+        'schemaVersion': 1,
+        'id': 'set-legacy',
+        'fromPersonId': 'p1',
+        'toPersonId': 'p2',
+        'amount': Money.fromPaisa(10000).toJson(),
+        'createdAt': '2026-12-20T00:00:00Z',
+        'isDemo': false,
+      });
+      expect(sLegacy.workspaceId, isNull);
+
+      final rLocal = ReminderSyncWireAdapter.wireToLocal({
+        'id': 'rem-1',
+        'workspace_id': wsId,
+        'recipient_name': 'Ali',
+        'amount_paisa': 250000,
+        'reason': 'Dinner',
+        'scheduled_date': '2026-12-30T00:00:00Z',
+        'interval_label': '3 Days',
+        'reference_id': 'UB-1234',
+        'status': 'scheduled',
+        'created_at': '2026-12-28T00:00:00Z',
+      });
+      expect(rLocal.workspaceId, equals(wsId));
+      final rRoundTrip = ScheduledReminder.fromJson(rLocal.toJson());
+      expect(rRoundTrip.workspaceId, equals(wsId));
+      // Legacy ScheduledReminder without workspaceId remains valid and null.
+      final rLegacy = ScheduledReminder.fromJson({
+        'id': 'rem-legacy',
+        'recipientName': 'Sara',
+        'amountPaisa': 50000,
+        'reason': 'Tea',
+        'scheduledDate': '2026-12-30T00:00:00Z',
+        'intervalLabel': '3 Days',
+        'referenceId': 'UB-9999',
+        'status': 'scheduled',
+        'createdAt': '2026-12-20T00:00:00Z',
+      });
+      expect(rLegacy.workspaceId, isNull);
+    });
+
+    test('Task 4: syncWorkspace discovers readmission via fetchAuthoritativeMemberships, keeps viewer write-blocked, re-reads generation, and blocks stale responses', () async {
+      final queue = InMemorySyncQueue();
+      final access = WorkspaceAccessController();
+      await queue.enqueue(_makeOp(id: 'op-1', wsId: 'ws-w', userId: 'acct-a'));
+
+      var shouldRevoke = true;
+      Map<String, String>? serverMemberships;
+      Completer<Map<String, String>?>? delayedFetch;
+
+      final transport = _ScriptedSyncTransport(
+        onPull: (wsId) async {
+          if (shouldRevoke) {
+            throw const SyncHttpException(
+              statusCode: 403,
+              errorCode: 'WORKSPACE_MEMBERSHIP_REVOKED',
+              message: 'Revoked',
+            );
+          }
+          return {'entities': <String, dynamic>{}, 'server_version': 5};
+        },
+      );
+
+      final engine = SyncEngine(
+        queue: queue,
+        transport: transport,
+        isAuthenticated: () => true,
+        getActiveUserId: () => 'acct-a',
+        getActiveSessionId: () => 'sess-1',
+        workspaceAccess: access,
+        fetchAuthoritativeMemberships: () async {
+          if (delayedFetch != null) return delayedFetch.future;
+          return serverMemberships;
+        },
+        onApplyPulledEntities: (_, __) async {},
+      );
+
+      // 1. Confirmed revocation restricts workspace and preserves queued op.
+      final res1 = await engine.synchronize('ws-w');
+      expect(res1.success, isFalse);
+      expect(access.isWorkspaceRestricted('ws-w', accountId: 'acct-a'), isTrue);
+      expect((await queue.peekBatch(workspaceId: 'ws-w')).length, equals(1));
+
+      // 2. Readmitted as viewer -> synchronize discovers readmission automatically,
+      // restores read access, and DOES NOT dispatch queued mutation.
+      shouldRevoke = false;
+      serverMemberships = {'ws-w': 'viewer'};
+      final res2 = await engine.synchronize('ws-w');
+      expect(res2.success, isTrue);
+      expect(access.isWorkspaceRestricted('ws-w', accountId: 'acct-a'), isFalse);
+      expect(access.canPushToWorkspace('ws-w', accountId: 'acct-a'), isFalse);
+      expect(transport.pushedWorkspaces, isEmpty);
+      expect((await queue.peekBatch(workspaceId: 'ws-w')).length, equals(1));
+
+      // 3. Revoked again, then test that a subsequent revocation inside the SAME
+      // sync cycle after readmission is NOT discarded as stale (generation refreshed).
+      await access.markRevoked(
+        accountId: 'acct-a',
+        workspaceId: 'ws-w',
+        observedGeneration: access.generationFor('acct-a', 'ws-w'),
+      );
+      shouldRevoke = true; // pull throws WORKSPACE_MEMBERSHIP_REVOKED again
+      serverMemberships = {'ws-w': 'editor'};
+      final res3 = await engine.synchronize('ws-w');
+      expect(res3.success, isFalse);
+      expect(access.isWorkspaceRestricted('ws-w', accountId: 'acct-a'), isTrue);
+
+      // 4. Stale membership response racing behind newer revocation cannot unlock it.
+      delayedFetch = Completer<Map<String, String>?>();
+      final reconcileFuture = engine.reconcileRestrictedWorkspaces();
+      final genDuringFetch = access.generationFor('acct-a', 'ws-w');
+      await access.markRevoked(
+        accountId: 'acct-a',
+        workspaceId: 'ws-w',
+        observedGeneration: genDuringFetch,
+      );
+      delayedFetch.complete({'ws-w': 'editor'});
+      final restoredCount = await reconcileFuture;
+      expect(restoredCount, equals(0));
+      expect(access.isWorkspaceRestricted('ws-w', accountId: 'acct-a'), isTrue);
     });
   });
 }

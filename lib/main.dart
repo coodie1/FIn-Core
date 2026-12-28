@@ -1,7 +1,9 @@
+import 'dart:convert';
 import 'dart:developer' as developer;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:http/http.dart' as http;
 import 'package:provider/provider.dart';
 import 'core/config/api_config.dart';
 import 'core/sync/entity_sync_wire_adapters.dart';
@@ -154,7 +156,9 @@ Future<void> main() async {
         );
       },
     ),
+    backupMarkerStore: encryptionService.keyStore,
   );
+  await workspaceAccessController.loadBackupMarkers();
   final sessionStore = SecureSessionStore(keyStore: encryptionService.keyStore);
   final authService = AuthSessionService(
     apiBaseUrl: apiBaseUrl,
@@ -186,6 +190,40 @@ Future<void> main() async {
     getActiveUserId: () => authService.currentUser?.id,
     getActiveSessionId: () => authService.sessionId,
     workspaceAccess: workspaceAccessController,
+    fetchAuthoritativeMemberships: () async {
+      if (!authService.isAuthenticated) return null;
+      final res = await authService.sendAuthenticatedRequest((token) {
+        final headers = <String, String>{'content-type': 'application/json'};
+        if (token != null && token.isNotEmpty) {
+          headers['authorization'] = 'Bearer $token';
+        }
+        return http.get(
+          Uri.parse('$apiBaseUrl/api/v1/workspaces'),
+          headers: headers,
+        );
+      });
+      if (res.statusCode != 200) return null;
+      final decoded = jsonDecode(res.body);
+      final List<dynamic> list;
+      if (decoded is Map && decoded['workspaces'] is List) {
+        list = decoded['workspaces'] as List<dynamic>;
+      } else if (decoded is List) {
+        list = decoded;
+      } else {
+        return null;
+      }
+      final result = <String, String>{};
+      for (final item in list) {
+        if (item is Map) {
+          final id = item['id']?.toString().trim();
+          final role = item['role']?.toString().trim();
+          if (id != null && id.isNotEmpty && role != null && role.isNotEmpty) {
+            result[id] = role;
+          }
+        }
+      }
+      return result;
+    },
     onApplyPulledEntities: (entityType, entities) async {
       await EntitySyncWireDispatcher.applyPulledEntities(
         entityType: entityType,

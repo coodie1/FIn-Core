@@ -325,6 +325,11 @@ class _UdharAppState extends State<UdharApp> {
             ) ??
             const <String>{})
         : const <String>{};
+    final accessMetadataCorrupted = authService.isAuthenticated &&
+        (accessController?.isAccountMetadataCorrupted(
+              authService.currentUser?.id,
+            ) ??
+            false);
     if (!authService.isAuthenticated &&
         (securityManager.hasLockedOwnerData || _erasingDeviceData)) {
       return _buildLockedAccountGate(context, authService, securityManager);
@@ -436,19 +441,24 @@ class _UdharAppState extends State<UdharApp> {
                     final rawWorkspaces = snapshot.data![2] as List<Workspace>;
                     final rawSharedExpenses =
                         snapshot.data![3] as List<SharedExpense>;
-                    final reminders =
+                    final rawReminders =
                         snapshot.data![4] as List<ScheduledReminder>;
                     final rawRecurringBills =
                         snapshot.data![5] as List<RecurringBill>;
                     final rawBudgets =
                         snapshot.data![6] as List<CategoryBudget>;
-                    final settlements =
+                    final rawSettlements =
                         snapshot.data![7] as List<Settlement>;
 
                     // Single shared boundary: exclude records belonging to any
-                    // workspace with confirmed revoked membership for this account.
-                    bool isAllowedWs(String? wsId) =>
-                        wsId == null || !restrictedWorkspaceIds.contains(wsId);
+                    // workspace with confirmed revoked membership for this account
+                    // (or fail closed for workspace-scoped records if restriction
+                    // metadata itself is corrupted/unreadable).
+                    bool isAllowedWs(String? wsId) {
+                      if (wsId == null) return true;
+                      if (accessMetadataCorrupted) return false;
+                      return !restrictedWorkspaceIds.contains(wsId);
+                    }
 
                     final workspaces = rawWorkspaces
                         .where((w) => isAllowedWs(w.id))
@@ -459,11 +469,17 @@ class _UdharAppState extends State<UdharApp> {
                     final sharedExpenses = rawSharedExpenses
                         .where((e) => isAllowedWs(e.workspaceId))
                         .toList();
+                    final reminders = rawReminders
+                        .where((r) => isAllowedWs(r.workspaceId))
+                        .toList();
                     final recurringBills = rawRecurringBills
                         .where((b) => isAllowedWs(b.workspaceId))
                         .toList();
                     final budgets = rawBudgets
                         .where((b) => isAllowedWs(b.workspaceId))
+                        .toList();
+                    final settlements = rawSettlements
+                        .where((s) => isAllowedWs(s.workspaceId))
                         .toList();
 
                     final effectiveWorkspaceName =
