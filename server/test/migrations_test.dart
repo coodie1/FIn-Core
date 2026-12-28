@@ -2,11 +2,11 @@ import 'package:server/db/migration_runner.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Database Migrations (001 - 013)', () {
+  group('Database Migrations (001 - 014)', () {
     final runner = MigrationRunner();
 
-    test('all 13 bundled migration files exist on disk', () {
-      expect(MigrationRunner.bundledMigrations.length, equals(13));
+    test('all 14 bundled migration files exist on disk', () {
+      expect(MigrationRunner.bundledMigrations.length, equals(14));
 
       for (final migration in MigrationRunner.bundledMigrations) {
         final path = migration['path']!;
@@ -374,13 +374,27 @@ void main() {
       expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.init_workspace_sync_state() FROM udharbook_app'));
     });
 
+    test('Migration 014 protects schema_migrations and hardens legacy trigger functions', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/014_protect_schema_migrations_and_harden_triggers.sql',
+      );
+      expect(sql, contains('ENABLE ROW LEVEL SECURITY'));
+      expect(sql, contains('REVOKE ALL ON TABLE public.schema_migrations FROM PUBLIC'));
+      expect(sql, contains('REVOKE ALL ON TABLE public.schema_migrations FROM udharbook_app'));
+      expect(sql, contains('GRANT SELECT ON TABLE public.schema_migrations TO udharbook_app'));
+      expect(sql, contains('SET search_path = pg_catalog, public, pg_temp'));
+      expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.check_transaction_party_workspace() FROM udharbook_app'));
+      expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.notify_sync_change() FROM udharbook_app'));
+      expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.enforce_audit_log_immutability() FROM udharbook_app'));
+    });
+
     test('Migration runner identifies pending migrations when already at version 4', () {
       final alreadyApplied = [1, 2, 3, 4];
       final pending = MigrationRunner.bundledMigrations
           .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
           .map((m) => int.parse(m['version']!))
           .toList();
-      expect(pending, equals([5, 6, 7, 8, 9, 10, 11, 12, 13]));
+      expect(pending, equals([5, 6, 7, 8, 9, 10, 11, 12, 13, 14]));
     });
 
     test(
@@ -391,7 +405,7 @@ void main() {
             .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
             .map((m) => int.parse(m['version']!))
             .toList();
-        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]));
+        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]));
       },
     );
 

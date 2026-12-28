@@ -28,6 +28,7 @@ POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:16-alpine@sha256:1d5b02d3a9941fbd5243
 RUN_ID="$(date +%s)_$$"
 NET_NAME="udharbook_smoke_net_${RUN_ID}"
 PG_CONTAINER="udharbook_smoke_pg_${RUN_ID}"
+WRONG_HOST_ALIAS="wrong-pg-host-${RUN_ID}"
 SERVER_CONTAINER="udharbook_smoke_srv_${RUN_ID}"
 TMP_DIR="$(mktemp -d)"
 TMP_DART="${SERVER_DIR}/.smoke_test_runner_${RUN_ID}.dart"
@@ -77,19 +78,42 @@ echo "PASS: Missing production env vars exited non-zero (${MISSING_ENV_EXIT})."
 echo "[2/8] Creating isolated Docker network and TLS-enabled PostgreSQL 16 container..."
 docker network create "${NET_NAME}" > /dev/null
 
-# Generate ephemeral self-signed certificate for PostgreSQL TLS transport check.
-# Note: DbService uses SslMode.require (encrypted transport without CA/hostname verification).
+# Generate ephemeral CA + SAN-signed PostgreSQL server certificate for strict
+# SslMode.verifyFull verification (CA trust + hostname check).
 openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "${TMP_DIR}/ca.key" \
+    -out "${TMP_DIR}/ca.crt" \
+    -days 1 \
+    -subj "/CN=udharbook-smoke-ca" > /dev/null 2>&1
+cat > "${TMP_DIR}/server.ext" << EXTEOF
+subjectAltName = DNS:${PG_CONTAINER},DNS:localhost,IP:127.0.0.1
+extendedKeyUsage = serverAuth
+EXTEOF
+openssl req -newkey rsa:2048 -nodes \
     -keyout "${TMP_DIR}/server.key" \
+    -out "${TMP_DIR}/server.csr" \
+    -subj "/CN=${PG_CONTAINER}" > /dev/null 2>&1
+openssl x509 -req \
+    -in "${TMP_DIR}/server.csr" \
+    -CA "${TMP_DIR}/ca.crt" \
+    -CAkey "${TMP_DIR}/ca.key" \
+    -CAcreateserial \
     -out "${TMP_DIR}/server.crt" \
     -days 1 \
-    -subj "/CN=${PG_CONTAINER}" > /dev/null 2>&1
-chmod 644 "${TMP_DIR}/server.crt"
-chmod 600 "${TMP_DIR}/server.key"
+    -extfile "${TMP_DIR}/server.ext" > /dev/null 2>&1
+# Generate a separate untrusted CA for negative TLS rejection check.
+openssl req -x509 -newkey rsa:2048 -nodes \
+    -keyout "${TMP_DIR}/untrusted_ca.key" \
+    -out "${TMP_DIR}/untrusted_ca.crt" \
+    -days 1 \
+    -subj "/CN=udharbook-untrusted-ca" > /dev/null 2>&1
+chmod 644 "${TMP_DIR}/ca.crt" "${TMP_DIR}/untrusted_ca.crt" "${TMP_DIR}/server.crt"
+chmod 600 "${TMP_DIR}/server.key" "${TMP_DIR}/ca.key" "${TMP_DIR}/untrusted_ca.key"
 
 docker run -d \
     --name "${PG_CONTAINER}" \
     --network "${NET_NAME}" \
+    --network-alias "${WRONG_HOST_ALIAS}" \
     -e POSTGRES_PASSWORD="${DB_PASSWORD}" \
     -e POSTGRES_DB=udharbook \
     -v "${TMP_DIR}:/certs:ro" \
@@ -217,6 +241,9 @@ Future<void> _httpGetExpectStatus(Uri uri, int expectedStatus) async {
 Future<void> _runMigrations() async {
   final port = int.parse(Platform.environment['SMOKE_PG_PORT']!);
   final password = Platform.environment['SMOKE_DB_PASSWORD']!;
+  final caCertPath = Platform.environment['SMOKE_CA_CERT']!;
+  final secCtx = SecurityContext(withTrustedRoots: false)
+    ..setTrustedCertificates(caCertPath);
   final conn = await Connection.open(
     Endpoint(
       host: '127.0.0.1',
@@ -225,7 +252,10 @@ Future<void> _runMigrations() async {
       username: 'postgres',
       password: password,
     ),
-    settings: const ConnectionSettings(sslMode: SslMode.require),
+    settings: ConnectionSettings(
+      sslMode: SslMode.verifyFull,
+      securityContext: secCtx,
+    ),
   );
   try {
     final sslRows = await conn.execute(
@@ -235,7 +265,7 @@ Future<void> _runMigrations() async {
 
     final runner = MigrationRunner();
     final firstRun = await runner.runPending(conn);
-    await _expectEqual(firstRun.length, 13, 'initial applied migration count');
+    await _expectEqual(firstRun.length, 14, 'initial applied migration count');
 
     final secondRun = await runner.runPending(conn);
     await _expectEqual(secondRun.length, 0, 'idempotent re-run migration count');
@@ -243,10 +273,10 @@ Future<void> _runMigrations() async {
     final versions = await runner.getAppliedVersions(conn);
     await _expectEqual(
       versions.join(','),
-      List.generate(13, (i) => i + 1).join(','),
-      'schema_migrations versions 1..13',
+      List.generate(14, (i) => i + 1).join(','),
+      'schema_migrations versions 1..14',
     );
-    print('PASS: Migrations 001-013 applied over TLS and re-run idempotently (0 pending).');
+    print('PASS: Migrations 001-014 applied over SslMode.verifyFull and re-run idempotently (0 pending).');
   } finally {
     await conn.close();
   }
@@ -265,7 +295,7 @@ Future<void> _verifyRuntimeEndpoints() async {
   }
 
   final version = await _httpGetJson(Uri.parse('$base/api/v1/version'));
-  final expectedMigrations = List.generate(13, (i) => i + 1).join(',');
+  final expectedMigrations = List.generate(14, (i) => i + 1).join(',');
   final supported = (version['supported_migrations'] as List).join(',');
   final applied = (version['applied_migrations'] as List).join(',');
   await _expectEqual(supported, expectedMigrations, '/api/v1/version supported_migrations');
@@ -307,6 +337,9 @@ Future<void> _verifyRuntimeEndpoints() async {
   // Verify the backend container established TLS connection(s) to PostgreSQL.
   final pgPort = int.parse(Platform.environment['SMOKE_PG_PORT']!);
   final pgPassword = Platform.environment['SMOKE_DB_PASSWORD']!;
+  final caCertPath = Platform.environment['SMOKE_CA_CERT']!;
+  final secCtx = SecurityContext(withTrustedRoots: false)
+    ..setTrustedCertificates(caCertPath);
   final conn = await Connection.open(
     Endpoint(
       host: '127.0.0.1',
@@ -315,7 +348,10 @@ Future<void> _verifyRuntimeEndpoints() async {
       username: 'postgres',
       password: pgPassword,
     ),
-    settings: const ConnectionSettings(sslMode: SslMode.require),
+    settings: ConnectionSettings(
+      sslMode: SslMode.verifyFull,
+      securityContext: secCtx,
+    ),
   );
   try {
     final rows = await conn.execute('''
@@ -332,7 +368,7 @@ Future<void> _verifyRuntimeEndpoints() async {
         'FAIL [pg_stat_ssl]: expected >= 1 active TLS connection from server container, got $activeTlsCount',
       );
     }
-    print('PASS: /health, /api/v1/version (1..13), /docs/openapi.yaml, 401 guard, WS auth contract, and active PG TLS ($activeTlsCount conn).');
+    print('PASS: /health, /api/v1/version (1..14), /docs/openapi.yaml, 401 guard, WS auth contract, and active PG verifyFull TLS ($activeTlsCount conn).');
   } finally {
     await conn.close();
   }
@@ -352,18 +388,82 @@ Future<void> main(List<String> args) async {
 }
 EOF
 
-echo "[4/8] Applying migrations 001-013 over TLS and checking idempotency..."
+echo "[4/8] Applying migrations 001-014 over SslMode.verifyFull and checking idempotency..."
 (
     cd "${SERVER_DIR}"
     SMOKE_PG_PORT="${PG_HOST_PORT}" \
     SMOKE_DB_PASSWORD="${DB_PASSWORD}" \
+    SMOKE_CA_CERT="${TMP_DIR}/ca.crt" \
     dart run "${TMP_DART}" migrate
 )
 
-echo "[5/8] Starting production server container (${SERVER_IMAGE}) with ENVIRONMENT=production and DB_SSL=true..."
+echo "[4b/8] Verifying SslMode.verifyFull rejects untrusted CA certificate..."
+UNTRUSTED_LOG="${TMP_DIR}/untrusted_ca.log"
+set +e
+docker run --rm --network "${NET_NAME}" \
+    -v "${TMP_DIR}/untrusted_ca.crt:/certs/ca.crt:ro" \
+    -e ENVIRONMENT=production \
+    -e HOST=0.0.0.0 \
+    -e PORT=8080 \
+    -e DB_HOST="${PG_CONTAINER}" \
+    -e DB_PORT=5432 \
+    -e DB_NAME=udharbook \
+    -e DB_USER=udharbook_app \
+    -e DB_PASSWORD="${APP_DB_PASSWORD}" \
+    -e DB_SSL=true \
+    -e DB_CA_CERT=/certs/ca.crt \
+    -e APP_DB_USER=udharbook_app \
+    -e APP_DB_PASSWORD="${APP_DB_PASSWORD}" \
+    -e JWT_SECRET="${JWT_SECRET}" \
+    -e REFRESH_SECRET="${REFRESH_SECRET}" \
+    -e FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID}" \
+    -e ENABLE_MOCK_AUTH=false \
+    "${SERVER_IMAGE}" > "${UNTRUSTED_LOG}" 2>&1
+UNTRUSTED_EXIT=$?
+set -e
+if [ "${UNTRUSTED_EXIT}" -eq 0 ]; then
+    echo "FAIL: Server exited 0 despite untrusted CA certificate under SslMode.verifyFull."
+    exit 1
+fi
+assert_no_secret_leak "${UNTRUSTED_LOG}" "untrusted-ca"
+echo "PASS: Untrusted CA certificate rejected cleanly (exit ${UNTRUSTED_EXIT})."
+
+echo "[4c/8] Verifying SslMode.verifyFull rejects wrong server hostname..."
+WRONG_HOST_LOG="${TMP_DIR}/wrong_host.log"
+set +e
+docker run --rm --network "${NET_NAME}" \
+    -v "${TMP_DIR}/ca.crt:/certs/ca.crt:ro" \
+    -e ENVIRONMENT=production \
+    -e HOST=0.0.0.0 \
+    -e PORT=8080 \
+    -e DB_HOST="${WRONG_HOST_ALIAS}" \
+    -e DB_PORT=5432 \
+    -e DB_NAME=udharbook \
+    -e DB_USER=udharbook_app \
+    -e DB_PASSWORD="${APP_DB_PASSWORD}" \
+    -e DB_SSL=true \
+    -e DB_CA_CERT=/certs/ca.crt \
+    -e APP_DB_USER=udharbook_app \
+    -e APP_DB_PASSWORD="${APP_DB_PASSWORD}" \
+    -e JWT_SECRET="${JWT_SECRET}" \
+    -e REFRESH_SECRET="${REFRESH_SECRET}" \
+    -e FIREBASE_PROJECT_ID="${FIREBASE_PROJECT_ID}" \
+    -e ENABLE_MOCK_AUTH=false \
+    "${SERVER_IMAGE}" > "${WRONG_HOST_LOG}" 2>&1
+WRONG_HOST_EXIT=$?
+set -e
+if [ "${WRONG_HOST_EXIT}" -eq 0 ]; then
+    echo "FAIL: Server exited 0 despite hostname mismatch under SslMode.verifyFull."
+    exit 1
+fi
+assert_no_secret_leak "${WRONG_HOST_LOG}" "wrong-host"
+echo "PASS: Hostname mismatch rejected cleanly (exit ${WRONG_HOST_EXIT})."
+
+echo "[5/8] Starting production server container (${SERVER_IMAGE}) with ENVIRONMENT=production, DB_SSL=true (verifyFull), and udharbook_app..."
 docker run -d \
     --name "${SERVER_CONTAINER}" \
     --network "${NET_NAME}" \
+    -v "${TMP_DIR}/ca.crt:/certs/ca.crt:ro" \
     -p "127.0.0.1::8080" \
     -e ENVIRONMENT=production \
     -e HOST=0.0.0.0 \
@@ -371,9 +471,10 @@ docker run -d \
     -e DB_HOST="${PG_CONTAINER}" \
     -e DB_PORT=5432 \
     -e DB_NAME=udharbook \
-    -e DB_USER=postgres \
-    -e DB_PASSWORD="${DB_PASSWORD}" \
+    -e DB_USER=udharbook_app \
+    -e DB_PASSWORD="${APP_DB_PASSWORD}" \
     -e DB_SSL=true \
+    -e DB_CA_CERT=/certs/ca.crt \
     -e APP_DB_USER=udharbook_app \
     -e APP_DB_PASSWORD="${APP_DB_PASSWORD}" \
     -e JWT_SECRET="${JWT_SECRET}" \
@@ -403,12 +504,13 @@ wait_for_health() {
 
 wait_for_health "${SERVER_HOST_PORT}"
 
-echo "[6/8] Verifying live HTTP routes, migrations 1-13, protected-route 401, WebSocket auth, and PG TLS..."
+echo "[6/8] Verifying live HTTP routes, migrations 1-14, protected-route 401, WebSocket auth, and PG verifyFull TLS..."
 (
     cd "${SERVER_DIR}"
     SMOKE_BASE_URL="http://127.0.0.1:${SERVER_HOST_PORT}" \
     SMOKE_PG_PORT="${PG_HOST_PORT}" \
     SMOKE_DB_PASSWORD="${DB_PASSWORD}" \
+    SMOKE_CA_CERT="${TMP_DIR}/ca.crt" \
     dart run "${TMP_DART}" verify
 )
 
@@ -447,6 +549,7 @@ wait_for_health "${RESTART_PORT}"
     SMOKE_BASE_URL="http://127.0.0.1:${RESTART_PORT}" \
     SMOKE_PG_PORT="${PG_HOST_PORT}" \
     SMOKE_DB_PASSWORD="${DB_PASSWORD}" \
+    SMOKE_CA_CERT="${TMP_DIR}/ca.crt" \
     dart run "${TMP_DART}" verify
 )
 docker logs "${SERVER_CONTAINER}" > "${TMP_DIR}/server_restart.log" 2>&1
@@ -454,5 +557,5 @@ assert_no_secret_leak "${TMP_DIR}/server_restart.log" "server-post-restart"
 
 echo "========================================================"
 echo "SUCCESS: Production Docker container smoke test PASSED."
-echo "NOTE: DbService uses SslMode.require (encrypted transport without server cert/hostname verification)."
+echo "Verified SslMode.verifyFull (CA trust + hostname check) with udharbook_app."
 echo "========================================================"
