@@ -161,10 +161,15 @@ class AuthSessionService extends ChangeNotifier {
   int _sessionGeneration = 0;
   Future<bool>? _refreshInFlight;
 
+  final Duration requestTimeout;
+  final Duration logoutTimeout;
+
   AuthSessionService({
     String? apiBaseUrl,
     FirebaseAuthGateway? firebaseGateway,
     SecureSessionStore? sessionStore,
+    this.requestTimeout = const Duration(seconds: 45),
+    this.logoutTimeout = const Duration(seconds: 15),
   })  : apiBaseUrl = ApiConfig.resolve(overrideUrl: apiBaseUrl),
         _firebaseGateway = firebaseGateway ?? LiveFirebaseAuthGateway(),
         _sessionStore = sessionStore;
@@ -930,7 +935,7 @@ class AuthSessionService extends ChangeNotifier {
           'accept': 'application/json',
           'authorization': 'Bearer $accessToken',
         },
-      ).timeout(const Duration(seconds: 5));
+      ).timeout(requestTimeout);
 
       if (res.statusCode == 200) {
         final dynamic decoded = jsonDecode(res.body);
@@ -973,7 +978,7 @@ class AuthSessionService extends ChangeNotifier {
           'refreshToken': refreshToken,
           if (deviceId != null) 'deviceId': deviceId,
         }),
-      ).timeout(const Duration(seconds: 5));
+      ).timeout(requestTimeout);
 
       if (res.statusCode == 200) {
         final dynamic data = jsonDecode(res.body);
@@ -1051,7 +1056,7 @@ class AuthSessionService extends ChangeNotifier {
               if (effectiveDeviceId != null) 'deviceId': effectiveDeviceId,
             }),
           )
-          .timeout(const Duration(seconds: 5));
+          .timeout(requestTimeout);
 
       if (res.statusCode == 200) {
         final dynamic data = jsonDecode(res.body);
@@ -1223,7 +1228,8 @@ class AuthSessionService extends ChangeNotifier {
     } on TimeoutException {
       _lastAuthResult = const AuthActionResult.failed(
         reason: AuthFailureReason.networkError,
-        message: 'Authentication request timed out. Check your connection.',
+        message:
+            'Server request timed out. If the server was waking up, please wait a moment and try again.',
       );
       _isLoading = false;
       notifyListeners();
@@ -1341,7 +1347,7 @@ class AuthSessionService extends ChangeNotifier {
           if (refreshToken != null) 'refreshToken': refreshToken,
           'allDevices': allDevices,
         }),
-      ).timeout(const Duration(seconds: 3));
+      ).timeout(logoutTimeout);
     } catch (_) {
       // Fail-safe: continue with local teardown even if backend is offline
     } finally {
