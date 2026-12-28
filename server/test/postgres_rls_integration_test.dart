@@ -2481,12 +2481,12 @@ void main() {
           final applied = await freshDb.pool!.withConnection(
             (conn) => runner.runPending(conn),
           );
-          expect(applied.length, equals(14));
+          expect(applied.length, equals(15));
 
           final versions = await freshDb.pool!.withConnection(
             (conn) => runner.getAppliedVersions(conn),
           );
-          expect(versions, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]));
+          expect(versions, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]));
 
           final repeat = await freshDb.pool!.withConnection(
             (conn) => runner.runPending(conn),
@@ -5081,7 +5081,7 @@ void main() {
             expect(roleFlags.first[1], isFalse);
 
             final applied = await MigrationRunner().runPending(conn);
-            expect(applied.length, equals(14));
+            expect(applied.length, equals(15));
           });
 
           expect(await appOnManaged.initialize(), isTrue);
@@ -5091,7 +5091,7 @@ void main() {
           final migRows = await appOnManaged.pool!.execute(
             'SELECT version FROM public.schema_migrations ORDER BY version ASC',
           );
-          expect(migRows.length, equals(14));
+          expect(migRows.length, equals(15));
           for (final forbiddenSql in [
             "INSERT INTO public.schema_migrations (version, name) VALUES (999, 'evil.sql')",
             "UPDATE public.schema_migrations SET name = 'evil.sql' WHERE version = 1",
@@ -5104,6 +5104,56 @@ void main() {
               reason: 'udharbook_app must be blocked from: $forbiddenSql',
             );
           }
+
+          // Migration 015: ALL 18 public tables must deny TRUNCATE, REFERENCES,
+          // and TRIGGER to udharbook_app; audit_log remains SELECT+INSERT only;
+          // and newly created tables must NOT auto-grant excessive privileges.
+          final allTablePrivRows = await ownerDb.pool!.execute('''
+            SELECT t.tablename,
+                   has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRUNCATE') AS can_trunc,
+                   has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'REFERENCES') AS can_ref,
+                   has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRIGGER') AS can_trig
+            FROM pg_tables t
+            WHERE t.schemaname = 'public'
+            ORDER BY t.tablename
+          ''');
+          expect(allTablePrivRows.length, equals(18));
+          for (final row in allTablePrivRows) {
+            final tbl = row[0].toString();
+            expect(row[1], isFalse, reason: '$tbl must deny TRUNCATE to udharbook_app');
+            expect(row[2], isFalse, reason: '$tbl must deny REFERENCES to udharbook_app');
+            expect(row[3], isFalse, reason: '$tbl must deny TRIGGER to udharbook_app');
+          }
+
+          final auditPrivs = (await ownerDb.pool!.execute('''
+            SELECT
+              has_table_privilege('udharbook_app', 'public.audit_log', 'SELECT'),
+              has_table_privilege('udharbook_app', 'public.audit_log', 'INSERT'),
+              has_table_privilege('udharbook_app', 'public.audit_log', 'UPDATE'),
+              has_table_privilege('udharbook_app', 'public.audit_log', 'DELETE')
+          ''')).first;
+          expect(auditPrivs[0], isTrue);
+          expect(auditPrivs[1], isTrue);
+          expect(auditPrivs[2], isFalse);
+          expect(auditPrivs[3], isFalse);
+
+          await ownerDb.pool!.withConnection((conn) async {
+            await conn.execute('CREATE TABLE public._tmp_m015_acl_probe (id INT)');
+            try {
+              final probe = (await conn.execute('''
+                SELECT
+                  has_table_privilege('udharbook_app', 'public._tmp_m015_acl_probe', 'SELECT'),
+                  has_table_privilege('udharbook_app', 'public._tmp_m015_acl_probe', 'INSERT'),
+                  has_table_privilege('udharbook_app', 'public._tmp_m015_acl_probe', 'TRUNCATE'),
+                  has_table_privilege('udharbook_app', 'public._tmp_m015_acl_probe', 'REFERENCES'),
+                  has_table_privilege('udharbook_app', 'public._tmp_m015_acl_probe', 'TRIGGER')
+              ''')).first;
+              expect(probe.every((v) => v == false), isTrue,
+                  reason: 'Future tables must not inherit excessive default grants for udharbook_app');
+            } finally {
+              await conn.execute('DROP TABLE IF EXISTS public._tmp_m015_acl_probe');
+            }
+          });
 
           // Exercise full app workflow as udharbook_app backed by NOSUPERUSER NOBYPASSRLS function owner
           final mgrOwnerUserId = (await appOnManaged.pool!.execute(
@@ -5530,6 +5580,128 @@ void main() {
               parameters: [ownerId, targetUserId, strangerId],
             );
           });
+        }
+      });
+
+      test('Migration 015 live PG: upgrades existing 014 DB, revokes TRUNCATE/REFERENCES/TRIGGER on all 18 tables, keeps audit_log append-only, and prevents default ACL inheritance', () async {
+        if (!isDbReachable) {
+          markTestSkipped('PostgreSQL daemon is not reachable.');
+          return;
+        }
+
+        final upgradeDbName = 'udharbook_m015_upg_${uuid.v4().replaceAll('-', '').substring(0, 10)}';
+        await adminDbService.pool!.execute('CREATE DATABASE $upgradeDbName');
+        final upgradeDb = DbService(
+          EnvConfig(
+            host: config.host,
+            port: config.port,
+            dbHost: config.dbHost,
+            dbPort: config.dbPort,
+            dbName: upgradeDbName,
+            dbUser: config.dbUser,
+            dbPassword: config.dbPassword,
+            dbSsl: config.dbSsl,
+            dbCaCertPath: config.dbCaCertPath,
+            jwtSecret: config.jwtSecret,
+            refreshSecret: config.refreshSecret,
+            firebaseProjectId: config.firebaseProjectId,
+            environment: config.environment,
+          ),
+        );
+
+        try {
+          expect(await upgradeDb.initialize(), isTrue);
+          final runner = MigrationRunner();
+
+          // Simulate an existing production database currently at Migration 014
+          await upgradeDb.pool!.withConnection((conn) async {
+            await runner.initMigrationTable(conn);
+            for (final mig in MigrationRunner.bundledMigrations.take(14)) {
+              final sql = runner.readMigrationSql(mig['path']!);
+              final version = int.parse(mig['version']!);
+              final name = mig['name']!;
+              await conn.runTx((session) async {
+                for (final stmt in MigrationRunner.splitSqlStatements(sql)) {
+                  await session.execute(stmt, queryMode: QueryMode.simple);
+                }
+                await session.execute(
+                  Sql.named(
+                    'INSERT INTO schema_migrations (version, name, applied_at) VALUES (@version, @name, now())',
+                  ),
+                  parameters: {'version': version, 'name': name},
+                );
+              });
+            }
+
+            // Confirm pre-015 defect exists on the 15 affected tables
+            final beforeRows = await conn.execute('''
+              SELECT COUNT(*)::int
+              FROM pg_tables t
+              WHERE t.schemaname = 'public'
+                AND has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRUNCATE')
+                AND has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'REFERENCES')
+                AND has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRIGGER')
+            ''');
+            expect(beforeRows.first[0], equals(15));
+
+            // Upgrade from 014 -> 015 using canonical MigrationRunner
+            final applied = await runner.runPending(conn);
+            expect(applied.length, equals(1));
+            expect(applied.first, contains('015_revoke_excessive_table_privileges_and_defaults.sql'));
+
+            // Confirm idempotent re-run applies 0 migrations
+            expect(await runner.runPending(conn), isEmpty);
+
+            // Confirm ALL 18 public tables deny TRUNCATE, REFERENCES, TRIGGER
+            final afterRows = await conn.execute('''
+              SELECT t.tablename,
+                     has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRUNCATE'),
+                     has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'REFERENCES'),
+                     has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRIGGER')
+              FROM pg_tables t
+              WHERE t.schemaname = 'public'
+              ORDER BY t.tablename
+            ''');
+            expect(afterRows.length, equals(18));
+            for (final row in afterRows) {
+              final tbl = row[0].toString();
+              expect(row[1], isFalse, reason: 'Post-015 $tbl must deny TRUNCATE');
+              expect(row[2], isFalse, reason: 'Post-015 $tbl must deny REFERENCES');
+              expect(row[3], isFalse, reason: 'Post-015 $tbl must deny TRIGGER');
+            }
+
+            // Confirm audit_log remains SELECT + INSERT only
+            final auditPrivs = (await conn.execute('''
+              SELECT
+                has_table_privilege('udharbook_app', 'public.audit_log', 'SELECT'),
+                has_table_privilege('udharbook_app', 'public.audit_log', 'INSERT'),
+                has_table_privilege('udharbook_app', 'public.audit_log', 'UPDATE'),
+                has_table_privilege('udharbook_app', 'public.audit_log', 'DELETE')
+            ''')).first;
+            expect(auditPrivs[0], isTrue);
+            expect(auditPrivs[1], isTrue);
+            expect(auditPrivs[2], isFalse);
+            expect(auditPrivs[3], isFalse);
+
+            // Confirm future tables do NOT auto-receive excessive privileges
+            await conn.execute('CREATE TABLE public._tmp_m015_upg_probe (id INT)');
+            try {
+              final probe = (await conn.execute('''
+                SELECT
+                  has_table_privilege('udharbook_app', 'public._tmp_m015_upg_probe', 'TRUNCATE'),
+                  has_table_privilege('udharbook_app', 'public._tmp_m015_upg_probe', 'REFERENCES'),
+                  has_table_privilege('udharbook_app', 'public._tmp_m015_upg_probe', 'TRIGGER')
+              ''')).first;
+              expect(probe.every((v) => v == false), isTrue);
+            } finally {
+              await conn.execute('DROP TABLE IF EXISTS public._tmp_m015_upg_probe');
+            }
+          });
+        } finally {
+          await upgradeDb.close();
+          await adminDbService.pool!.execute(
+            'DROP DATABASE IF EXISTS $upgradeDbName WITH (FORCE)',
+          );
         }
       });
     });

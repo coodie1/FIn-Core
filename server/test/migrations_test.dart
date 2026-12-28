@@ -2,11 +2,11 @@ import 'package:server/db/migration_runner.dart';
 import 'package:test/test.dart';
 
 void main() {
-  group('Database Migrations (001 - 014)', () {
+  group('Database Migrations (001 - 015)', () {
     final runner = MigrationRunner();
 
-    test('all 14 bundled migration files exist on disk', () {
-      expect(MigrationRunner.bundledMigrations.length, equals(14));
+    test('all 15 bundled migration files exist on disk', () {
+      expect(MigrationRunner.bundledMigrations.length, equals(15));
 
       for (final migration in MigrationRunner.bundledMigrations) {
         final path = migration['path']!;
@@ -388,13 +388,44 @@ void main() {
       expect(sql, contains('REVOKE EXECUTE ON FUNCTION public.enforce_audit_log_immutability() FROM udharbook_app'));
     });
 
+    test('Migration 015 revokes TRUNCATE/REFERENCES/TRIGGER on all 15 affected tables and clears default ACLs', () {
+      final sql = runner.readMigrationSql(
+        'lib/db/migrations/015_revoke_excessive_table_privileges_and_defaults.sql',
+      );
+      for (final tbl in const [
+        'audit_log',
+        'category_budgets',
+        'expense_participants',
+        'ledger_transactions',
+        'persons',
+        'recurring_bill_members',
+        'recurring_bills',
+        'refresh_tokens',
+        'reminders',
+        'settlements',
+        'shared_expenses',
+        'transaction_parties',
+        'workspace_invitations',
+        'workspace_memberships',
+        'workspaces',
+      ]) {
+        expect(sql, contains("'$tbl'"), reason: 'Migration 015 must cover $tbl');
+      }
+      expect(sql, contains('REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.%I FROM PUBLIC'));
+      expect(sql, contains('REVOKE TRUNCATE, REFERENCES, TRIGGER ON TABLE public.%I FROM udharbook_app'));
+      expect(sql, contains('REVOKE UPDATE, DELETE ON TABLE public.audit_log FROM udharbook_app'));
+      expect(sql, contains('ALTER DEFAULT PRIVILEGES IN SCHEMA public'));
+      expect(sql, contains('pg_default_acl'));
+      expect(sql, contains('REVOKE ALL ON TABLES FROM udharbook_app'));
+    });
+
     test('Migration runner identifies pending migrations when already at version 4', () {
       final alreadyApplied = [1, 2, 3, 4];
       final pending = MigrationRunner.bundledMigrations
           .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
           .map((m) => int.parse(m['version']!))
           .toList();
-      expect(pending, equals([5, 6, 7, 8, 9, 10, 11, 12, 13, 14]));
+      expect(pending, equals([5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]));
     });
 
     test(
@@ -405,7 +436,7 @@ void main() {
             .where((m) => !alreadyApplied.contains(int.parse(m['version']!)))
             .map((m) => int.parse(m['version']!))
             .toList();
-        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]));
+        expect(pending, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]));
       },
     );
 

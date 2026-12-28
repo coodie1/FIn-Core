@@ -114,6 +114,11 @@ class MigrationRunner {
       'name': '014_protect_schema_migrations_and_harden_triggers.sql',
       'path': 'lib/db/migrations/014_protect_schema_migrations_and_harden_triggers.sql',
     },
+    {
+      'version': '015',
+      'name': '015_revoke_excessive_table_privileges_and_defaults.sql',
+      'path': 'lib/db/migrations/015_revoke_excessive_table_privileges_and_defaults.sql',
+    },
   ];
 
   /// Initialize migration tracking table
