@@ -5109,13 +5109,15 @@ void main() {
           // and TRIGGER to udharbook_app; audit_log remains SELECT+INSERT only;
           // and newly created tables must NOT auto-grant excessive privileges.
           final allTablePrivRows = await ownerDb.pool!.execute('''
-            SELECT t.tablename,
-                   has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRUNCATE') AS can_trunc,
-                   has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'REFERENCES') AS can_ref,
-                   has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRIGGER') AS can_trig
-            FROM pg_tables t
-            WHERE t.schemaname = 'public'
-            ORDER BY t.tablename
+            SELECT c.relname,
+                   pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRUNCATE') AS can_trunc,
+                   pg_catalog.has_table_privilege('udharbook_app', c.oid, 'REFERENCES') AS can_ref,
+                   pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRIGGER') AS can_trig
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public'
+              AND c.relkind IN ('r', 'p')
+            ORDER BY c.relname
           ''');
           expect(allTablePrivRows.length, equals(18));
           for (final row in allTablePrivRows) {
@@ -5636,11 +5638,13 @@ void main() {
             // Confirm pre-015 defect exists on the 15 affected tables
             final beforeRows = await conn.execute('''
               SELECT COUNT(*)::int
-              FROM pg_tables t
-              WHERE t.schemaname = 'public'
-                AND has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRUNCATE')
-                AND has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'REFERENCES')
-                AND has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRIGGER')
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public'
+                AND c.relkind IN ('r', 'p')
+                AND pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRUNCATE')
+                AND pg_catalog.has_table_privilege('udharbook_app', c.oid, 'REFERENCES')
+                AND pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRIGGER')
             ''');
             expect(beforeRows.first[0], equals(15));
 
@@ -5686,13 +5690,15 @@ void main() {
 
             // Confirm ALL 18 public tables deny TRUNCATE, REFERENCES, TRIGGER
             final afterRows = await conn.execute('''
-              SELECT t.tablename,
-                     has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRUNCATE'),
-                     has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'REFERENCES'),
-                     has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRIGGER')
-              FROM pg_tables t
-              WHERE t.schemaname = 'public'
-              ORDER BY t.tablename
+              SELECT c.relname,
+                     pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRUNCATE'),
+                     pg_catalog.has_table_privilege('udharbook_app', c.oid, 'REFERENCES'),
+                     pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRIGGER')
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = 'public'
+                AND c.relkind IN ('r', 'p')
+              ORDER BY c.relname
             ''');
             expect(afterRows.length, equals(18));
             for (final row in afterRows) {

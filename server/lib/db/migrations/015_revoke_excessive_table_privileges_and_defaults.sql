@@ -153,15 +153,17 @@ BEGIN
     -- 5. Fail-closed effective privilege postcondition assertions.
     IF has_app_role THEN
         -- 5a. All 18 public tables must deny TRUNCATE, REFERENCES, and TRIGGER.
-        SELECT pg_catalog.string_agg(t.tablename, ', ' ORDER BY t.tablename)
+        SELECT pg_catalog.string_agg(c.relname, ', ' ORDER BY c.relname)
           INTO offending_list
-          FROM pg_catalog.pg_tables t
-         WHERE t.schemaname = 'public'
-           AND t.tablename = ANY(target_tables || hardened_tables)
+          FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE n.nspname = 'public'
+           AND c.relkind IN ('r', 'p')
+           AND c.relname = ANY(target_tables || hardened_tables)
            AND (
-               pg_catalog.has_table_privilege('udharbook_app', pg_catalog.format('public.%I', t.tablename), 'TRUNCATE')
-               OR pg_catalog.has_table_privilege('udharbook_app', pg_catalog.format('public.%I', t.tablename), 'REFERENCES')
-               OR pg_catalog.has_table_privilege('udharbook_app', pg_catalog.format('public.%I', t.tablename), 'TRIGGER')
+               pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRUNCATE')
+               OR pg_catalog.has_table_privilege('udharbook_app', c.oid, 'REFERENCES')
+               OR pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRIGGER')
            );
         IF offending_list IS NOT NULL THEN
             RAISE EXCEPTION 'Migration 015 postcondition failed: TRUNCATE/REFERENCES/TRIGGER still effective for udharbook_app on: %',

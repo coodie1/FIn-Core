@@ -82,18 +82,20 @@ GROUP BY table_name
 ORDER BY table_name;
 
 \echo '=== 9b. Excessive Privileges Check Across ALL 18 Tables (expect 0 rows) ==='
-SELECT t.tablename,
-       has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRUNCATE') AS can_truncate,
-       has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'REFERENCES') AS can_references,
-       has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRIGGER') AS can_trigger
-FROM pg_tables t
-WHERE t.schemaname = 'public'
+SELECT c.relname AS tablename,
+       pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRUNCATE') AS can_truncate,
+       pg_catalog.has_table_privilege('udharbook_app', c.oid, 'REFERENCES') AS can_references,
+       pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRIGGER') AS can_trigger
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relkind IN ('r', 'p')
   AND (
-      has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRUNCATE')
-      OR has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'REFERENCES')
-      OR has_table_privilege('udharbook_app', format('public.%I', t.tablename), 'TRIGGER')
+      pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRUNCATE')
+      OR pg_catalog.has_table_privilege('udharbook_app', c.oid, 'REFERENCES')
+      OR pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRIGGER')
   )
-ORDER BY t.tablename;
+ORDER BY c.relname;
 
 \echo '=== 9c. Default ACLs on public schema (review pg_default_acl) ==='
 SELECT r.rolname AS owner_role,
