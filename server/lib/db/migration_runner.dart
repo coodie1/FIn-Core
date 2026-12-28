@@ -109,6 +109,11 @@ class MigrationRunner {
       'name': '013_role_rls_users_isolation_and_sync_state.sql',
       'path': 'lib/db/migrations/013_role_rls_users_isolation_and_sync_state.sql',
     },
+    {
+      'version': '014',
+      'name': '014_protect_schema_migrations_and_harden_triggers.sql',
+      'path': 'lib/db/migrations/014_protect_schema_migrations_and_harden_triggers.sql',
+    },
   ];
 
   /// Initialize migration tracking table

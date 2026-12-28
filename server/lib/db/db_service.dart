@@ -16,6 +16,37 @@ class DbService {
   bool get isReady => _isAvailable && _pool != null;
   Pool? get pool => _pool;
 
+  /// Builds the PostgreSQL TLS settings used by [initialize].
+  /// Always enforces [SslMode.verifyFull] (CA trust + hostname verification)
+  /// whenever `config.dbSsl` is `true` — never downgrades to [SslMode.require].
+  static PoolSettings buildPoolSettings(EnvConfig config) {
+    if (!config.dbSsl) {
+      return const PoolSettings(
+        maxConnectionCount: 15,
+        sslMode: SslMode.disable,
+      );
+    }
+
+    final caPath = config.dbCaCertPath?.trim();
+    final SecurityContext securityContext;
+    if (caPath != null && caPath.isNotEmpty) {
+      final caFile = File(caPath);
+      if (!caFile.existsSync()) {
+        throw FormatException('DB_CA_CERT file does not exist: $caPath');
+      }
+      securityContext = SecurityContext(withTrustedRoots: false)
+        ..setTrustedCertificates(caPath);
+    } else {
+      securityContext = SecurityContext(withTrustedRoots: true);
+    }
+
+    return PoolSettings(
+      maxConnectionCount: 15,
+      sslMode: SslMode.verifyFull,
+      securityContext: securityContext,
+    );
+  }
+
   Future<bool> initialize() async {
     try {
       final endpoint = Endpoint(
@@ -26,16 +57,11 @@ class DbService {
         password: config.dbPassword,
       );
 
-      final settings = ConnectionSettings(
-        sslMode: config.dbSsl ? SslMode.require : SslMode.disable,
-      );
+      final poolSettings = buildPoolSettings(config);
 
       _pool = Pool.withEndpoints(
         [endpoint],
-        settings: PoolSettings(
-          maxConnectionCount: 15,
-          sslMode: settings.sslMode,
-        ),
+        settings: poolSettings,
       );
 
       // Verify connection with timeout

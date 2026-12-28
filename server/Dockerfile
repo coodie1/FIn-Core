@@ -19,9 +19,12 @@ RUN dart build cli --target bin/server.dart -o output
 FROM scratch
 WORKDIR /app
 COPY --from=build /runtime/ /
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /app/output/bundle/ /app/
 COPY --from=build /app/lib/db/migrations/ /app/lib/db/migrations/
 COPY --from=build /app/docs/openapi.yaml /app/docs/openapi.yaml
+
+ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 
 # Start server.
 EXPOSE 8080

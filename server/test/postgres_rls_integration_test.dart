@@ -2481,12 +2481,12 @@ void main() {
           final applied = await freshDb.pool!.withConnection(
             (conn) => runner.runPending(conn),
           );
-          expect(applied.length, equals(13));
+          expect(applied.length, equals(14));
 
           final versions = await freshDb.pool!.withConnection(
             (conn) => runner.getAppliedVersions(conn),
           );
-          expect(versions, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]));
+          expect(versions, equals([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]));
 
           final repeat = await freshDb.pool!.withConnection(
             (conn) => runner.runPending(conn),
@@ -5081,10 +5081,29 @@ void main() {
             expect(roleFlags.first[1], isFalse);
 
             final applied = await MigrationRunner().runPending(conn);
-            expect(applied.length, equals(13));
+            expect(applied.length, equals(14));
           });
 
           expect(await appOnManaged.initialize(), isTrue);
+
+          // Migration 014: udharbook_app can SELECT schema_migrations (for /api/v1/version)
+          // and CANNOT INSERT, UPDATE, DELETE, or TRUNCATE it.
+          final migRows = await appOnManaged.pool!.execute(
+            'SELECT version FROM public.schema_migrations ORDER BY version ASC',
+          );
+          expect(migRows.length, equals(14));
+          for (final forbiddenSql in [
+            "INSERT INTO public.schema_migrations (version, name) VALUES (999, 'evil.sql')",
+            "UPDATE public.schema_migrations SET name = 'evil.sql' WHERE version = 1",
+            'DELETE FROM public.schema_migrations WHERE version = 1',
+            'TRUNCATE TABLE public.schema_migrations',
+          ]) {
+            await expectLater(
+              () => appOnManaged.pool!.execute(forbiddenSql),
+              throwsA(isA<ServerException>()),
+              reason: 'udharbook_app must be blocked from: $forbiddenSql',
+            );
+          }
 
           // Exercise full app workflow as udharbook_app backed by NOSUPERUSER NOBYPASSRLS function owner
           final mgrOwnerUserId = (await appOnManaged.pool!.execute(

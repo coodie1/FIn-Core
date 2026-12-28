@@ -247,7 +247,7 @@ void main() {
       final body = jsonDecode(await res.readAsString()) as Map<String, dynamic>;
       final supported = (body['supported_migrations'] as List).cast<int>();
       expect(supported.length, MigrationRunner.bundledMigrations.length);
-      expect(supported, contains(13));
+      expect(supported, contains(14));
       expect(body.containsKey('applied_migrations'), isTrue);
       expect(body['applied_migrations'], isNull);
     });

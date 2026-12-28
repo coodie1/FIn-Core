@@ -9,6 +9,7 @@ class EnvConfig {
   final String dbUser;
   final String dbPassword;
   final bool dbSsl;
+  final String? dbCaCertPath;
   final String jwtSecret;
   final String refreshSecret;
   final String firebaseProjectId;
@@ -151,6 +152,7 @@ class EnvConfig {
     required this.dbUser,
     required this.dbPassword,
     required this.dbSsl,
+    this.dbCaCertPath,
     required this.jwtSecret,
     required this.refreshSecret,
     required this.firebaseProjectId,
@@ -289,6 +291,7 @@ class EnvConfig {
       dbUser: appDbUser,
       dbPassword: appDbPassword,
       dbSsl: dbSsl,
+      dbCaCertPath: dbCaCertPath,
       jwtSecret: jwtSecret,
       refreshSecret: refreshSecret,
       firebaseProjectId: firebaseProjectId,
@@ -382,6 +385,10 @@ class EnvConfig {
     );
     final dbPassword = env['DB_PASSWORD'] ?? (isProd ? '' : 'postgres');
     final dbSsl = (env['DB_SSL'] ?? 'false').trim().toLowerCase() == 'true';
+    final rawCaCert = env['DB_CA_CERT']?.trim();
+    final dbCaCertPath = (rawCaCert != null && rawCaCert.isNotEmpty)
+        ? rawCaCert
+        : null;
     final firebaseProjectId =
         env['FIREBASE_PROJECT_ID'] ?? (isProd ? '' : 'udharbook-app');
 
@@ -394,6 +401,7 @@ class EnvConfig {
       dbUser: env['DB_USER'] ?? 'postgres',
       dbPassword: dbPassword,
       dbSsl: dbSsl,
+      dbCaCertPath: dbCaCertPath,
       jwtSecret: jwtSecret,
       refreshSecret: refreshSecret,
       firebaseProjectId: firebaseProjectId,
