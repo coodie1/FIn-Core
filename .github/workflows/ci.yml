@@ -55,6 +55,14 @@ jobs:
       - name: Verify production server Docker image builds with pinned SDK and lockfile
         run: docker build -f server/Dockerfile -t udharbook-server:ci .
 
+      - name: Run production server Docker runtime smoke test
+        env:
+          SERVER_IMAGE: "udharbook-server:ci"
+          POSTGRES_IMAGE: "postgres:16-alpine@sha256:1d5b02d3a9941fbd52437db4107f8c52d6297dac553ca1e5c299ebb3756b4857"
+        run: |
+          chmod +x scripts/smoke_test_server_docker.sh
+          ./scripts/smoke_test_server_docker.sh
+
   flutter-client-validation:
     name: Flutter Client Quality & Security Suite
     runs-on: ubuntu-latest

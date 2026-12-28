@@ -42,7 +42,21 @@ class SyncRoutes {
         );
       }
 
-      final role = await rbacGuard.resolveRole(auth, id);
+      final roleResult = await rbacGuard.resolveRoleDetailed(auth, id);
+      if (roleResult.status == RoleResolutionStatus.unavailable) {
+        return ApiError.serviceUnavailable(
+          'Workspace authorization is temporarily unavailable.',
+        );
+      }
+      if (roleResult.status == RoleResolutionStatus.userDeactivated) {
+        return ApiError.forbidden('Account has been deactivated.');
+      }
+      if (roleResult.status == RoleResolutionStatus.revoked) {
+        return ApiError.workspaceMembershipRevoked(
+          'Workspace membership has been revoked.',
+        );
+      }
+      final role = roleResult.role;
       if (role == null) {
         return ApiError.forbidden('Not a workspace member.');
       }
@@ -122,7 +136,21 @@ class SyncRoutes {
         );
       }
 
-      final role = await rbacGuard.resolveRole(auth, id);
+      final roleResult = await rbacGuard.resolveRoleDetailed(auth, id);
+      if (roleResult.status == RoleResolutionStatus.unavailable) {
+        return ApiError.serviceUnavailable(
+          'Workspace authorization is temporarily unavailable.',
+        );
+      }
+      if (roleResult.status == RoleResolutionStatus.userDeactivated) {
+        return ApiError.forbidden('Account has been deactivated.');
+      }
+      if (roleResult.status == RoleResolutionStatus.revoked) {
+        return ApiError.workspaceMembershipRevoked(
+          'Workspace membership has been revoked.',
+        );
+      }
+      final role = roleResult.role;
       if (role == null) {
         return ApiError.forbidden('Not a workspace member.');
       }

@@ -675,7 +675,8 @@ class SettlementSyncWireAdapter {
     Settlement settlement, {
     String? fallbackWorkspaceId,
   }) {
-    final wsId = fallbackWorkspaceId?.trim();
+    final wsId =
+        settlement.workspaceId?.trim() ?? fallbackWorkspaceId?.trim();
     if (wsId == null || wsId.isEmpty) {
       throw const FormatException(
         'Settlement requires a valid workspaceId for sync wire format.',
@@ -793,8 +794,14 @@ class SettlementSyncWireAdapter {
       wirePayload,
       const ['created_at', 'createdAt', 'updated_at', 'updatedAt'],
     );
+    final wsId = _WireHelpers.optionalTrimmedString(
+      wirePayload,
+      'workspace_id',
+      alias: 'workspaceId',
+    );
     return Settlement(
       id: id,
+      workspaceId: wsId,
       fromPersonId: fromPersonId,
       toPersonId: toPersonId,
       amount: Money.fromPaisa(amountPaisa),
@@ -825,7 +832,7 @@ class ReminderSyncWireAdapter {
     ScheduledReminder reminder, {
     String? fallbackWorkspaceId,
   }) {
-    final wsId = fallbackWorkspaceId?.trim();
+    final wsId = reminder.workspaceId?.trim() ?? fallbackWorkspaceId?.trim();
     if (wsId == null || wsId.isEmpty) {
       throw const FormatException(
         'Reminder requires a valid workspaceId for sync wire format.',
@@ -986,9 +993,15 @@ class ReminderSyncWireAdapter {
       const ['created_at', 'createdAt', 'updated_at', 'updatedAt'],
       fallback: scheduledDate,
     );
+    final wsId = _WireHelpers.optionalTrimmedString(
+      wirePayload,
+      'workspace_id',
+      alias: 'workspaceId',
+    );
 
     return ScheduledReminder(
       id: id,
+      workspaceId: wsId,
       recipientName: recipientName,
       recipientPhone: recipientPhone,
       amount: Money.fromPaisa(amountPaisa),

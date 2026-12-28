@@ -413,7 +413,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
               widget.wide ? 28 : 16,
               0,
               widget.wide ? 32 : 16,
-              24,
+              widget.wide ? 24 : MediaQuery.paddingOf(context).bottom + 24,
             ),
             children: [
               // 1. Group Health Summary Cards
@@ -477,6 +477,149 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
     List<SharedExpense> filteredExpenses,
     List<RecurringBill> filteredRecurringBills,
   ) {
+    final titleBlock = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 10,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            const Text(
+              'Shared Expenses & Rent',
+              style: TextStyle(
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.5,
+                color: Colors.white,
+              ),
+            ),
+            Container(
+              padding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 3,
+              ),
+              decoration: BoxDecoration(
+                color: AppTheme.glassEmerald,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: AppTheme.brightEmerald.withValues(alpha: 0.3),
+                ),
+              ),
+              child: Text(
+                widget.activeWorkspaceName,
+                style: const TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w700,
+                  color: AppTheme.brightEmerald,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 3),
+        const Text(
+          'Group balances, unequal splits, recurring rent, and 1-tap debt settlements.',
+          style: TextStyle(fontSize: 12, color: AppTheme.mutedLight),
+        ),
+      ],
+    );
+
+    final actions = Wrap(
+      spacing: 10,
+      runSpacing: 8,
+      children: [
+        AppScaleTap(
+          onTap: () => showStatementExportDialog(
+            context,
+            workspace: activeWs,
+            transactions: widget.transactions,
+            sharedExpenses: filteredExpenses,
+            recurringBills: filteredRecurringBills,
+          ),
+          child: OutlinedButton.icon(
+            onPressed: () => showStatementExportDialog(
+              context,
+              workspace: activeWs,
+              transactions: widget.transactions,
+              sharedExpenses: filteredExpenses,
+              recurringBills: filteredRecurringBills,
+            ),
+            icon: const Icon(Icons.share_rounded, size: 15),
+            label: Text(widget.wide ? 'Flat Statement' : 'Export'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.brightEmerald,
+              side: BorderSide(
+                color: AppTheme.brightEmerald.withValues(alpha: 0.4),
+              ),
+              backgroundColor: AppTheme.glassEmerald,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+        ),
+        AppScaleTap(
+          onTap: () => showAddRecurringBillDialog(
+            context,
+            people: widget.people,
+            workspaces: widget.workspaces,
+            activeWorkspaceName: widget.activeWorkspaceName,
+            onBillAdded: widget.onDataChanged,
+          ),
+          child: OutlinedButton.icon(
+            onPressed: () => showAddRecurringBillDialog(
+              context,
+              people: widget.people,
+              workspaces: widget.workspaces,
+              activeWorkspaceName: widget.activeWorkspaceName,
+              onBillAdded: widget.onDataChanged,
+            ),
+            icon: const Icon(Icons.event_repeat_rounded, size: 15),
+            label: Text(widget.wide ? 'Add Recurring Bill' : 'Recurring'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: AppTheme.amber,
+              side: BorderSide(
+                color: AppTheme.amber.withValues(alpha: 0.4),
+              ),
+              backgroundColor: AppTheme.amber.withValues(alpha: 0.08),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+        ),
+        AppScaleTap(
+          onTap: () => showAddSharedExpenseDialog(
+            context,
+            people: widget.people,
+            workspaces: widget.workspaces,
+            activeWorkspaceName: widget.activeWorkspaceName,
+            onExpenseAdded: widget.onDataChanged,
+          ),
+          child: FilledButton.icon(
+            onPressed: () => showAddSharedExpenseDialog(
+              context,
+              people: widget.people,
+              workspaces: widget.workspaces,
+              activeWorkspaceName: widget.activeWorkspaceName,
+              onExpenseAdded: widget.onDataChanged,
+            ),
+            icon: const Icon(Icons.call_split_rounded, size: 16),
+            label: Text(widget.wide ? 'Add Shared Bill' : 'Add Bill'),
+            style: FilledButton.styleFrom(
+              backgroundColor: AppTheme.emerald,
+              foregroundColor: Colors.white,
+              elevation: 0,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+
     return Padding(
       padding: EdgeInsets.fromLTRB(
         widget.wide ? 28 : 16,
@@ -484,148 +627,22 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
         widget.wide ? 32 : 16,
         14,
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
+      child: widget.wide
+          ? Row(
+              children: [
+                Expanded(child: titleBlock),
+                const SizedBox(width: 12),
+                actions,
+              ],
+            )
+          : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    const Text(
-                      'Shared Expenses & Rent',
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -0.5,
-                        color: Colors.white,
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppTheme.glassEmerald,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: AppTheme.brightEmerald.withValues(alpha: 0.3),
-                        ),
-                      ),
-                      child: Text(
-                        widget.activeWorkspaceName,
-                        style: const TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          color: AppTheme.brightEmerald,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 3),
-                const Text(
-                  'Group balances, unequal splits, recurring rent, and 1-tap debt settlements.',
-                  style: TextStyle(fontSize: 12, color: AppTheme.mutedLight),
-                ),
+                titleBlock,
+                const SizedBox(height: 12),
+                actions,
               ],
             ),
-          ),
-          // Actions
-          AppScaleTap(
-            onTap: () => showStatementExportDialog(
-              context,
-              workspace: activeWs,
-              transactions: widget.transactions,
-              sharedExpenses: filteredExpenses,
-              recurringBills: filteredRecurringBills,
-            ),
-            child: OutlinedButton.icon(
-              onPressed: () => showStatementExportDialog(
-                context,
-                workspace: activeWs,
-                transactions: widget.transactions,
-                sharedExpenses: filteredExpenses,
-                recurringBills: filteredRecurringBills,
-              ),
-              icon: const Icon(Icons.share_rounded, size: 15),
-              label: Text(widget.wide ? 'Flat Statement' : 'Export'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppTheme.brightEmerald,
-                side: BorderSide(
-                  color: AppTheme.brightEmerald.withValues(alpha: 0.4),
-                ),
-                backgroundColor: AppTheme.glassEmerald,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          AppScaleTap(
-            onTap: () => showAddRecurringBillDialog(
-              context,
-              people: widget.people,
-              workspaces: widget.workspaces,
-              activeWorkspaceName: widget.activeWorkspaceName,
-              onBillAdded: widget.onDataChanged,
-            ),
-            child: OutlinedButton.icon(
-              onPressed: () => showAddRecurringBillDialog(
-                context,
-                people: widget.people,
-                workspaces: widget.workspaces,
-                activeWorkspaceName: widget.activeWorkspaceName,
-                onBillAdded: widget.onDataChanged,
-              ),
-              icon: const Icon(Icons.event_repeat_rounded, size: 15),
-              label: Text(widget.wide ? 'Add Recurring Bill' : 'Recurring'),
-              style: OutlinedButton.styleFrom(
-                foregroundColor: AppTheme.amber,
-                side: BorderSide(
-                  color: AppTheme.amber.withValues(alpha: 0.4),
-                ),
-                backgroundColor: AppTheme.amber.withValues(alpha: 0.08),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          AppScaleTap(
-            onTap: () => showAddSharedExpenseDialog(
-              context,
-              people: widget.people,
-              workspaces: widget.workspaces,
-              activeWorkspaceName: widget.activeWorkspaceName,
-              onExpenseAdded: widget.onDataChanged,
-            ),
-            child: FilledButton.icon(
-              onPressed: () => showAddSharedExpenseDialog(
-                context,
-                people: widget.people,
-                workspaces: widget.workspaces,
-                activeWorkspaceName: widget.activeWorkspaceName,
-                onExpenseAdded: widget.onDataChanged,
-              ),
-              icon: const Icon(Icons.call_split_rounded, size: 16),
-              label: Text(widget.wide ? 'Add Shared Bill' : 'Add Bill'),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.emerald,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 

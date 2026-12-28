@@ -10,6 +10,7 @@ enum ReminderStatus {
 
 class ScheduledReminder {
   final String id;
+  final String? workspaceId;
   final String recipientName;
   final String? recipientPhone;
   final Money amount;
@@ -22,6 +23,7 @@ class ScheduledReminder {
 
   ScheduledReminder({
     String? id,
+    this.workspaceId,
     required this.recipientName,
     this.recipientPhone,
     required this.amount,
@@ -45,6 +47,7 @@ class ScheduledReminder {
       DateTime.now().isAfter(scheduledDate);
 
   ScheduledReminder copyWith({
+    String? workspaceId,
     String? recipientName,
     String? recipientPhone,
     Money? amount,
@@ -56,6 +59,7 @@ class ScheduledReminder {
   }) {
     return ScheduledReminder(
       id: id,
+      workspaceId: workspaceId ?? this.workspaceId,
       recipientName: recipientName ?? this.recipientName,
       recipientPhone: recipientPhone ?? this.recipientPhone,
       amount: amount ?? this.amount,
@@ -70,6 +74,7 @@ class ScheduledReminder {
 
   Map<String, dynamic> toJson() => {
         'id': id,
+        if (workspaceId != null) 'workspaceId': workspaceId,
         'recipientName': recipientName,
         'recipientPhone': recipientPhone,
         'amountPaisa': amount.paisa,
@@ -84,6 +89,7 @@ class ScheduledReminder {
   factory ScheduledReminder.fromJson(Map<String, dynamic> json) {
     return ScheduledReminder(
       id: json['id'] as String,
+      workspaceId: json['workspaceId'] as String?,
       recipientName: json['recipientName'] as String,
       recipientPhone: json['recipientPhone'] as String?,
       amount: Money.fromPaisa(json['amountPaisa'] as int),

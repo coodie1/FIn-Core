@@ -65,10 +65,10 @@ class SharedExpense {
 }
 
 class Settlement {
-  Settlement({String? id, required this.fromPersonId, required this.toPersonId, required this.amount, DateTime? createdAt, this.isDemo = false}) : id = id ?? _uuid.v4(), createdAt = createdAt ?? DateTime.now().toUtc() { if (fromPersonId == toPersonId || amount.isNegative || amount.isZero) throw ArgumentError('Settlement needs two people and a positive amount.'); }
-  final String id, fromPersonId, toPersonId; final Money amount; final DateTime createdAt; final bool isDemo;
-  Map<String, Object?> toJson() => {'schemaVersion': 1, 'id': id, 'fromPersonId': fromPersonId, 'toPersonId': toPersonId, 'amount': amount.toJson(), 'createdAt': _date(createdAt), 'isDemo': isDemo};
-  factory Settlement.fromJson(Map<String, dynamic> j) { _version(j); return Settlement(id: j['id'], fromPersonId: j['fromPersonId'], toPersonId: j['toPersonId'], amount: Money.fromJson(Map<String, dynamic>.from(j['amount'])), createdAt: _readDate(j['createdAt']), isDemo: j['isDemo'] == true); }
+  Settlement({String? id, this.workspaceId, required this.fromPersonId, required this.toPersonId, required this.amount, DateTime? createdAt, this.isDemo = false}) : id = id ?? _uuid.v4(), createdAt = createdAt ?? DateTime.now().toUtc() { if (fromPersonId == toPersonId || amount.isNegative || amount.isZero) throw ArgumentError('Settlement needs two people and a positive amount.'); }
+  final String id, fromPersonId, toPersonId; final String? workspaceId; final Money amount; final DateTime createdAt; final bool isDemo;
+  Map<String, Object?> toJson() => {'schemaVersion': 1, 'id': id, if (workspaceId != null) 'workspaceId': workspaceId, 'fromPersonId': fromPersonId, 'toPersonId': toPersonId, 'amount': amount.toJson(), 'createdAt': _date(createdAt), 'isDemo': isDemo};
+  factory Settlement.fromJson(Map<String, dynamic> j) { _version(j); return Settlement(id: j['id'], workspaceId: j['workspaceId'] as String?, fromPersonId: j['fromPersonId'], toPersonId: j['toPersonId'], amount: Money.fromJson(Map<String, dynamic>.from(j['amount'])), createdAt: _readDate(j['createdAt']), isDemo: j['isDemo'] == true); }
 }
 
 void _version(Map<String, dynamic> j) { if (j['schemaVersion'] != 1) throw FormatException('Unsupported schema version ${j['schemaVersion']}.'); }

@@ -11,6 +11,39 @@ typedef RoleResolver = Future<WorkspaceRole?> Function(
   String workspaceId,
 );
 
+/// Distinguishes confirmed non-membership from account deactivation and
+/// transient authorization unavailability so clients never infer permanent
+/// workspace revocation from outages or action-level denials.
+enum RoleResolutionStatus {
+  authorized,
+  revoked,
+  notMember,
+  userDeactivated,
+  unavailable,
+}
+
+class RoleResolutionResult {
+  final RoleResolutionStatus status;
+  final WorkspaceRole? role;
+
+  const RoleResolutionResult._(this.status, [this.role]);
+
+  const RoleResolutionResult.authorized(WorkspaceRole role)
+      : this._(RoleResolutionStatus.authorized, role);
+
+  const RoleResolutionResult.revoked()
+      : this._(RoleResolutionStatus.revoked);
+
+  const RoleResolutionResult.notMember()
+      : this._(RoleResolutionStatus.notMember);
+
+  const RoleResolutionResult.userDeactivated()
+      : this._(RoleResolutionStatus.userDeactivated);
+
+  const RoleResolutionResult.unavailable()
+      : this._(RoleResolutionStatus.unavailable);
+}
+
 class RbacGuard {
   final DbService? dbService;
   final RoleResolver? customResolver;
@@ -57,19 +90,22 @@ class RbacGuard {
     return _inMemoryMemberships[workspaceId]?[userId];
   }
 
-  /// Resolve user's role in a workspace
-  Future<WorkspaceRole?> resolveRole(
+  /// Resolve user's role in a workspace with authoritative failure classification.
+  Future<RoleResolutionResult> resolveRoleDetailed(
     JwtUserClaims auth,
     String workspaceId,
   ) async {
     // 0. Deactivated users immediately lose workspace authorization.
     if (isUserDeactivated(auth.userId)) {
-      return null;
+      return const RoleResolutionResult.userDeactivated();
     }
 
     // 1. Check custom resolver if provided (e.g. for testing)
     if (customResolver != null) {
-      return await customResolver!(auth.userId, workspaceId);
+      final role = await customResolver!(auth.userId, workspaceId);
+      return role != null
+          ? RoleResolutionResult.authorized(role)
+          : const RoleResolutionResult.notMember();
     }
 
     // 2. Authoritative database verification (when DB is available)
@@ -78,7 +114,7 @@ class RbacGuard {
         dbService!.pool != null) {
       if (!Validator.isValidUuid(workspaceId) ||
           !Validator.isValidUuid(auth.userId)) {
-        return null;
+        return const RoleResolutionResult.notMember();
       }
 
       try {
@@ -87,53 +123,92 @@ class RbacGuard {
         ) async {
           return await session.execute(
             r'''
-            SELECT wm.role::text
-            FROM workspace_memberships wm
-            JOIN users u ON u.id = wm.user_id
-            WHERE wm.workspace_id = $1::uuid
-              AND wm.user_id = $2::uuid
-              AND wm.is_active = TRUE
-              AND u.is_active IS TRUE
+            SELECT
+              (public.current_app_user_id() = $2::uuid) AS ctx_matches,
+              (SELECT u.is_active FROM public.users u WHERE u.id = $2::uuid) AS user_is_active,
+              (SELECT wm.is_active
+                 FROM public.workspace_memberships wm
+                WHERE wm.workspace_id = $1::uuid
+                  AND wm.user_id = $2::uuid) AS member_is_active,
+              (SELECT wm.role::text
+                 FROM public.workspace_memberships wm
+                WHERE wm.workspace_id = $1::uuid
+                  AND wm.user_id = $2::uuid
+                  AND wm.is_active IS TRUE) AS member_role
             ''',
             parameters: [workspaceId, auth.userId],
           );
         });
-        if (result.isNotEmpty) {
-          final dbRole = result.first[0]?.toString();
-          return WorkspaceRole.fromString(dbRole);
+        if (result.isEmpty) {
+          return const RoleResolutionResult.unavailable();
         }
-        // Authoritative: not found or is_active is false in database -> fail closed.
-        // Never fall back to stale JWT claims when database is available.
-        return null;
+        final row = result.first;
+        final ctxMatches = row[0] == true;
+        if (!ctxMatches) {
+          // Never misclassify missing/mismatched RLS context as revocation.
+          return const RoleResolutionResult.unavailable();
+        }
+        final userIsActive = row[1];
+        if (userIsActive != true) {
+          // Deactivated user (false) or NULL is_active must fail closed as
+          // account denial, never as confirmed workspace revocation.
+          return const RoleResolutionResult.userDeactivated();
+        }
+        final memberIsActive = row[2];
+        final dbRole = row[3]?.toString();
+        if (memberIsActive == true) {
+          final parsed = WorkspaceRole.fromString(dbRole);
+          return parsed != null
+              ? RoleResolutionResult.authorized(parsed)
+              : const RoleResolutionResult.notMember();
+        }
+        if (memberIsActive == false) {
+          // Authoritative soft revocation (UPDATE workspace_memberships SET is_active = FALSE).
+          return const RoleResolutionResult.revoked();
+        }
+        // Active user with no visible membership row (never-a-member or ambiguous absence).
+        return const RoleResolutionResult.notMember();
       } catch (_) {
-        // Fail closed on database query error
-        return null;
+        // Distinguish transient DB query errors from confirmed non-membership.
+        return const RoleResolutionResult.unavailable();
       }
     }
 
     // 3. Fail closed in production when PostgreSQL is unavailable (never fall back
     // to in-memory memberships or unverified JWT workspace claims).
     if (dbService != null && dbService!.isProduction) {
-      return null;
+      return const RoleResolutionResult.unavailable();
     }
 
     // 4. In-memory / fallback mode (development/test only when database is not available)
     if (isRevoked(workspaceId, auth.userId)) {
-      return null;
+      return const RoleResolutionResult.revoked();
     }
 
     if (_inMemoryMemberships.containsKey(workspaceId)) {
-      return _inMemoryMemberships[workspaceId]?[auth.userId];
+      final role = _inMemoryMemberships[workspaceId]?[auth.userId];
+      return role != null
+          ? RoleResolutionResult.authorized(role)
+          : const RoleResolutionResult.notMember();
     }
 
-    // 4. Fallback to JWT claims only for untracked mock workspaces
+    // 5. Fallback to JWT claims only for untracked mock workspaces
     final roleStr = auth.workspaces[workspaceId];
     if (roleStr != null) {
       final role = WorkspaceRole.fromString(roleStr);
-      if (role != null) return role;
+      if (role != null) return RoleResolutionResult.authorized(role);
     }
 
-    return null;
+    return const RoleResolutionResult.notMember();
+  }
+
+  /// Resolve user's role in a workspace
+  Future<WorkspaceRole?> resolveRole(
+    JwtUserClaims auth,
+    String workspaceId,
+  ) async {
+    final result = await resolveRoleDetailed(auth, workspaceId);
+    return result.role;
   }
 
   /// Shelf middleware or guard helper to enforce permission

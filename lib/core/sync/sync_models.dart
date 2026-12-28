@@ -136,6 +136,7 @@ class SyncQueueEntry {
 class SyncStatus {
   final SyncState state;
   final DateTime? lastSyncTime;
+  final String? lastSyncedWorkspaceId;
   final int pendingOperationsCount;
   final int lastSyncVersion;
   final Map<String, int> workspaceSyncVersions;
@@ -144,6 +145,7 @@ class SyncStatus {
   const SyncStatus({
     this.state = SyncState.idle,
     this.lastSyncTime,
+    this.lastSyncedWorkspaceId,
     this.pendingOperationsCount = 0,
     this.lastSyncVersion = 0,
     this.workspaceSyncVersions = const {},
@@ -156,20 +158,26 @@ class SyncStatus {
   SyncStatus copyWith({
     SyncState? state,
     DateTime? lastSyncTime,
+    String? lastSyncedWorkspaceId,
+    bool clearLastSync = false,
     int? pendingOperationsCount,
     int? lastSyncVersion,
     Map<String, int>? workspaceSyncVersions,
     String? lastError,
+    bool clearLastError = false,
   }) {
     return SyncStatus(
       state: state ?? this.state,
-      lastSyncTime: lastSyncTime ?? this.lastSyncTime,
+      lastSyncTime: clearLastSync ? null : (lastSyncTime ?? this.lastSyncTime),
+      lastSyncedWorkspaceId: clearLastSync
+          ? null
+          : (lastSyncedWorkspaceId ?? this.lastSyncedWorkspaceId),
       pendingOperationsCount:
           pendingOperationsCount ?? this.pendingOperationsCount,
       lastSyncVersion: lastSyncVersion ?? this.lastSyncVersion,
       workspaceSyncVersions:
           workspaceSyncVersions ?? this.workspaceSyncVersions,
-      lastError: lastError,
+      lastError: clearLastError ? null : (lastError ?? this.lastError),
     );
   }
 }

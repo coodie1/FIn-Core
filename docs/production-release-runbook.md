@@ -11,7 +11,11 @@
 - **Required Firebase Console actions:**
   1. Create or select the production Firebase project (`<FIREBASE_PROJECT_ID>`).
   2. Enable **Email/Password** under *Authentication → Sign-in method*.
-  3. Register Android app `app.udharbook.client` and add the release upload keystore **SHA-1** and **SHA-256** fingerprints (see Section 5).
+     - **Important:** Email/Password works independently of Google Sign-In and Phone Auth, and does **not** require an upload keystore or SHA fingerprints for basic sign-in/registration testing.
+  3. Register Android app `app.udharbook.client`. When configuring SHA fingerprints (required for Google Sign-In, Phone Auth / Play Integrity, App Check, or Dynamic Links):
+     - **Debug SHA-1/SHA-256:** local debug keystore (dev/emulator only).
+     - **Upload SHA-1/SHA-256:** your local upload keystore (`udharbook-upload.jks`, used to sign the `.aab` uploaded to Play Console).
+     - **Play App Signing SHA-1/SHA-256:** Google-managed signing key from *Play Console → Setup → App integrity → App signing* (this is the key installed on end-user devices from Google Play — must be registered in Firebase for features that verify app signatures!).
   4. Download `google-services.json` → place locally at `android/app/google-services.json` (**gitignored**; Gradle applies `com.google.gms.google-services` automatically when present). Alternatively pass all `--dart-define=FIREBASE_*` keys at build time:
      - `FIREBASE_API_KEY`
      - `FIREBASE_APP_ID`
@@ -24,7 +28,10 @@
 
 ## 2. PostgreSQL 16 Provisioning & Migrations (`001`–`013`)
 
-Use PostgreSQL **16** with SSL enabled (`DB_SSL=true`). Two roles are required:
+Use PostgreSQL **16** with SSL enabled (`DB_SSL=true`).
+> **TLS verification caveat:** `DbService.initialize()` (`server/lib/db/db_service.dart`) currently configures `package:postgres` with `SslMode.require` when `DB_SSL=true`. This encrypts transport over TLS, **but does not verify the server certificate chain or hostname** (unlike `SslMode.verifyFull`). Protect DB access with private networking/firewalling as defense in depth, and treat upgrading to `SslMode.verifyFull` (with a CA certificate bundle inside the runtime image) as a follow-up hardening item.
+
+Two roles are required:
 - **Migration/pool owner (`DB_USER`):** owns schema objects and runs migrations (`pgcrypto` and `uuid-ossp` extensions required).
 - **Restricted runtime role (`APP_DB_USER`, default `udharbook_app`):** `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS`.
 
@@ -39,7 +46,8 @@ GRANT CONNECT ON DATABASE "<DB_NAME>" TO udharbook_app;
 GRANT ALL ON SCHEMA public TO "<DB_USER>";
 ```
 
-Apply migrations strictly in order **`001` through `013`** from `server/lib/db/migrations/` as `<DB_USER>` (or invoke `MigrationRunner().runPending(conn)` — there is no standalone `bin/migrate.dart` CLI script):
+Apply migrations strictly in order **`001` through `013`** from `server/lib/db/migrations/` as `<DB_USER>` via **`MigrationRunner().runPending(conn)`** (there is no standalone `bin/migrate.dart` CLI script).
+- **Important (`schema_migrations` consistency):** Never execute raw `.sql` migration files manually without inserting the corresponding row into `schema_migrations` inside the **same transaction**. Manually applied SQL leaves `/api/v1/version` (`applied_migrations`) out of sync and causes subsequent `MigrationRunner().runPending(conn)` runs to re-apply migrations.
 - `001_core_identity.sql` → `013_role_rls_users_isolation_and_sync_state.sql`.
 - Migration `013` introduces `public.workspace_sync_state`, so `set_server_version()` works under managed-PostgreSQL `NOSUPERUSER NOBYPASSRLS` migration owners without updating `FORCE RLS public.workspaces`.
 
@@ -62,7 +70,8 @@ The Dockerfile is pinned to `FROM dart:3.13.3 AS build` with `RUN dart pub get -
 
 Configure **all mandatory variables** listed in [../server/.env.example](../server/.env.example) via your host's secret manager (`ENVIRONMENT=production`, `DB_SSL=true`, `ENABLE_MOCK_AUTH=false`, distinct 32+ char `JWT_SECRET` & `REFRESH_SECRET`, non-default `DB_PASSWORD`, `APP_DB_PASSWORD`, `FIREBASE_PROJECT_ID`, explicit `TRUSTED_PROXIES`, optional `CORS_ALLOWED_ORIGINS`).
 
-**Deploy as a single instance (`maxScale = 1`)** until distributed rate limiting / WebSocket pub-sub are introduced (see [deployment_topology.md](deployment_topology.md)).
+**Deploy as a single authoritative instance (`maxScale = 1`)** until distributed rate limiting / WebSocket pub-sub are introduced (see [deployment_topology.md](deployment_topology.md)).
+> **Cloud Run / serverless overlap caveat:** On platforms like Google Cloud Run, `--max-instances 1` is **not an absolute process-exclusivity guarantee** — instances can briefly overlap during revision rollouts/deployments or sharp traffic spikes (per-revision limit). During any overlap, in-memory rate-limit counters split, WebSocket broadcasts can miss clients connected to the other instance, and total DB connections temporarily double (plan `max_connections` accordingly, since each process opens up to `15` pooled connections). Prefer a single-container VM / container host with controlled restarts if strict single-process exclusivity is required.
 
 ### Post-Deploy Verification
 - `GET https://<api-host>/health` → HTTP `200`, `status: "healthy"`, `database: "connected"`, positive `uptime_seconds` (returns `503 unhealthy` in production if DB disconnects).
