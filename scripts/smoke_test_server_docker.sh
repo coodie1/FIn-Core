@@ -265,7 +265,7 @@ Future<void> _runMigrations() async {
 
     final runner = MigrationRunner();
     final firstRun = await runner.runPending(conn);
-    await _expectEqual(firstRun.length, 14, 'initial applied migration count');
+    await _expectEqual(firstRun.length, 15, 'initial applied migration count');
 
     final secondRun = await runner.runPending(conn);
     await _expectEqual(secondRun.length, 0, 'idempotent re-run migration count');
@@ -273,10 +273,10 @@ Future<void> _runMigrations() async {
     final versions = await runner.getAppliedVersions(conn);
     await _expectEqual(
       versions.join(','),
-      List.generate(14, (i) => i + 1).join(','),
-      'schema_migrations versions 1..14',
+      List.generate(15, (i) => i + 1).join(','),
+      'schema_migrations versions 1..15',
     );
-    print('PASS: Migrations 001-014 applied over SslMode.verifyFull and re-run idempotently (0 pending).');
+    print('PASS: Migrations 001-015 applied over SslMode.verifyFull and re-run idempotently (0 pending).');
   } finally {
     await conn.close();
   }
@@ -295,7 +295,7 @@ Future<void> _verifyRuntimeEndpoints() async {
   }
 
   final version = await _httpGetJson(Uri.parse('$base/api/v1/version'));
-  final expectedMigrations = List.generate(14, (i) => i + 1).join(',');
+  final expectedMigrations = List.generate(15, (i) => i + 1).join(',');
   final supported = (version['supported_migrations'] as List).join(',');
   final applied = (version['applied_migrations'] as List).join(',');
   await _expectEqual(supported, expectedMigrations, '/api/v1/version supported_migrations');
@@ -368,7 +368,7 @@ Future<void> _verifyRuntimeEndpoints() async {
         'FAIL [pg_stat_ssl]: expected >= 1 active TLS connection from server container, got $activeTlsCount',
       );
     }
-    print('PASS: /health, /api/v1/version (1..14), /docs/openapi.yaml, 401 guard, WS auth contract, and active PG verifyFull TLS ($activeTlsCount conn).');
+    print('PASS: /health, /api/v1/version (1..15), /docs/openapi.yaml, 401 guard, WS auth contract, and active PG verifyFull TLS ($activeTlsCount conn).');
   } finally {
     await conn.close();
   }
@@ -388,7 +388,7 @@ Future<void> main(List<String> args) async {
 }
 EOF
 
-echo "[4/8] Applying migrations 001-014 over SslMode.verifyFull and checking idempotency..."
+echo "[4/8] Applying migrations 001-015 over SslMode.verifyFull and checking idempotency..."
 (
     cd "${SERVER_DIR}"
     SMOKE_PG_PORT="${PG_HOST_PORT}" \
@@ -504,7 +504,7 @@ wait_for_health() {
 
 wait_for_health "${SERVER_HOST_PORT}"
 
-echo "[6/8] Verifying live HTTP routes, migrations 1-14, protected-route 401, WebSocket auth, and PG verifyFull TLS..."
+echo "[6/8] Verifying live HTTP routes, migrations 1-15, protected-route 401, WebSocket auth, and PG verifyFull TLS..."
 (
     cd "${SERVER_DIR}"
     SMOKE_BASE_URL="http://127.0.0.1:${SERVER_HOST_PORT}" \

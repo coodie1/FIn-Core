@@ -3,7 +3,7 @@
 -- Target: Neon PostgreSQL 16 (read-only SELECT checks ONLY)
 --
 -- Usage: Run via psql or Neon SQL Editor as neondb_owner AFTER
--- applying migrations 001–014 via `server/bin/migrate.dart --apply`.
+-- applying migrations 001–015 via `server/bin/migrate.dart --apply`.
 -- Zero writes, zero destructive operations, zero broad grants.
 -- ============================================================
 
@@ -16,7 +16,7 @@ FROM pg_extension
 WHERE extname IN ('pgcrypto', 'uuid-ossp')
 ORDER BY extname;
 
-\echo '=== 3. Migration Bookkeeping (expect exactly 14 rows, versions 1..14) ==='
+\echo '=== 3. Migration Bookkeeping (expect exactly 15 rows, versions 1..15) ==='
 SELECT COUNT(*) AS migration_count, MIN(version) AS min_ver, MAX(version) AS max_ver
 FROM public.schema_migrations;
 
@@ -80,6 +80,33 @@ WHERE table_schema = 'public'
   AND grantee = 'udharbook_app'
 GROUP BY table_name
 ORDER BY table_name;
+
+\echo '=== 9b. Excessive Privileges Check Across ALL 18 Tables (expect 0 rows) ==='
+SELECT c.relname AS tablename,
+       pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRUNCATE') AS can_truncate,
+       pg_catalog.has_table_privilege('udharbook_app', c.oid, 'REFERENCES') AS can_references,
+       pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRIGGER') AS can_trigger
+FROM pg_catalog.pg_class c
+JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'public'
+  AND c.relkind IN ('r', 'p')
+  AND (
+      pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRUNCATE')
+      OR pg_catalog.has_table_privilege('udharbook_app', c.oid, 'REFERENCES')
+      OR pg_catalog.has_table_privilege('udharbook_app', c.oid, 'TRIGGER')
+  )
+ORDER BY c.relname;
+
+\echo '=== 9c. Default ACLs on public schema (review pg_default_acl) ==='
+SELECT r.rolname AS owner_role,
+       n.nspname AS schema_name,
+       d.defaclobjtype AS object_type,
+       d.defaclacl
+FROM pg_default_acl d
+JOIN pg_roles r ON r.oid = d.defaclrole
+LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
+WHERE n.nspname = 'public' OR d.defaclnamespace = 0
+ORDER BY r.rolname, n.nspname, d.defaclobjtype;
 
 \echo '=== 10. Column-Level Grants on public.users for udharbook_app ==='
 SELECT column_name, privilege_type
