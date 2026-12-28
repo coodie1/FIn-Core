@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../core/sync/sync_engine.dart';
 import '../../core/sync/sync_models.dart';
+import '../../core/sync/sync_websocket_client.dart';
+import '../../core/workspaces/active_workspace_controller.dart';
 import '../../theme/app_theme.dart';
 import 'conflict_resolution_dialog.dart';
 
@@ -26,28 +28,59 @@ class SyncStatusIndicator extends StatelessWidget {
   final SyncEngine syncEngine;
   final String activeWorkspaceId;
   final bool? isAuthenticated;
+  final bool isSigningIn;
+  final ActiveWorkspaceController? workspaceController;
+  final SyncWebSocketClient? wsClient;
 
   const SyncStatusIndicator({
     super.key,
     required this.syncEngine,
     required this.activeWorkspaceId,
     this.isAuthenticated,
+    this.isSigningIn = false,
+    this.workspaceController,
+    this.wsClient,
   });
 
-  /// Maps raw [SyncStatus] + auth/workspace context to an honest status label.
+  /// Maps raw [SyncStatus] + auth/workspace/realtime context to an honest status label.
   ///
   /// Guarantees:
   /// - Signed-out local-only mode never shows "Synced".
-  /// - Never shows "Synced" unless authenticated, idle, queue is empty, and
-  ///   [activeWorkspaceId] has actually completed a sync in this session.
-  /// - Pending operations, in-flight syncs, conflicts, offline states, and
-  ///   errors remain clearly distinguishable.
+  /// - Never shows "Synced" unless authenticated, workspace is ready (valid
+  ///   active ID), idle, queue is empty, and [activeWorkspaceId] has actually
+  ///   completed a sync in this session.
+  /// - Pending operations, in-flight syncs, conflicts, offline states, session
+  ///   expiration, revoked access, and errors remain clearly distinguishable.
   static SyncIndicatorDisplay resolveDisplay(
     SyncStatus status, {
     required bool isAuthenticated,
     required String activeWorkspaceId,
+    bool isSigningIn = false,
+    WorkspaceInitStatus? workspaceStatus,
+    RealtimeConnectionState? realtimeState,
   }) {
+    if (isSigningIn) {
+      return SyncIndicatorDisplay(
+        label: 'Signing in',
+        stateText: 'SIGNING IN',
+        bgColor: Colors.blueAccent.withValues(alpha: 0.15),
+        fgColor: Colors.lightBlueAccent,
+        icon: Icons.login_rounded,
+        showSpinner: true,
+      );
+    }
+
     if (!isAuthenticated) {
+      if (realtimeState == RealtimeConnectionState.sessionExpired ||
+          workspaceStatus == WorkspaceInitStatus.sessionExpired) {
+        return SyncIndicatorDisplay(
+          label: 'Session expired',
+          stateText: 'SESSION EXPIRED',
+          bgColor: Colors.redAccent.withValues(alpha: 0.18),
+          fgColor: Colors.redAccent,
+          icon: Icons.lock_clock_rounded,
+        );
+      }
       return SyncIndicatorDisplay(
         label: 'Local only',
         stateText: 'LOCAL ONLY (SIGNED OUT)',
@@ -55,6 +88,89 @@ class SyncStatusIndicator extends StatelessWidget {
         fgColor: AppTheme.mutedLight,
         icon: Icons.smartphone_rounded,
       );
+    }
+
+    if (workspaceStatus == WorkspaceInitStatus.sessionExpired ||
+        realtimeState == RealtimeConnectionState.sessionExpired) {
+      return SyncIndicatorDisplay(
+        label: 'Session expired',
+        stateText: 'SESSION EXPIRED',
+        bgColor: Colors.redAccent.withValues(alpha: 0.18),
+        fgColor: Colors.redAccent,
+        icon: Icons.lock_clock_rounded,
+      );
+    }
+
+    if (workspaceStatus == WorkspaceInitStatus.accessRevoked ||
+        realtimeState == RealtimeConnectionState.accessRevoked) {
+      return SyncIndicatorDisplay(
+        label: 'Access revoked',
+        stateText: 'ACCESS REVOKED',
+        bgColor: Colors.redAccent.withValues(alpha: 0.2),
+        fgColor: Colors.redAccent,
+        icon: Icons.block_rounded,
+      );
+    }
+
+    if (workspaceStatus == WorkspaceInitStatus.loading) {
+      return SyncIndicatorDisplay(
+        label: 'Loading workspaces',
+        stateText: 'LOADING WORKSPACES',
+        bgColor: Colors.blueAccent.withValues(alpha: 0.15),
+        fgColor: Colors.lightBlueAccent,
+        icon: Icons.cloud_sync_rounded,
+        showSpinner: true,
+      );
+    }
+
+    if (workspaceStatus == WorkspaceInitStatus.creating) {
+      return SyncIndicatorDisplay(
+        label: 'Creating workspace',
+        stateText: 'CREATING WORKSPACE',
+        bgColor: Colors.blueAccent.withValues(alpha: 0.15),
+        fgColor: Colors.lightBlueAccent,
+        icon: Icons.add_business_rounded,
+        showSpinner: true,
+      );
+    }
+
+    if (workspaceStatus == WorkspaceInitStatus.needsSelection) {
+      return SyncIndicatorDisplay(
+        label: 'Select workspace',
+        stateText: 'WORKSPACE SELECTION REQUIRED',
+        bgColor: Colors.amber.withValues(alpha: 0.15),
+        fgColor: AppTheme.amber,
+        icon: Icons.workspaces_outline,
+      );
+    }
+
+    if (workspaceStatus == WorkspaceInitStatus.failed) {
+      return SyncIndicatorDisplay(
+        label: 'Sync failed',
+        stateText: 'SYNCHRONIZATION FAILED',
+        bgColor: Colors.redAccent.withValues(alpha: 0.18),
+        fgColor: Colors.redAccent,
+        icon: Icons.error_outline_rounded,
+      );
+    }
+
+    if (realtimeState == RealtimeConnectionState.connecting ||
+        realtimeState == RealtimeConnectionState.authenticating ||
+        realtimeState == RealtimeConnectionState.reconnecting) {
+      if (status.state != SyncState.pulling &&
+          status.state != SyncState.pushing &&
+          status.pendingOperationsCount == 0 &&
+          status.state != SyncState.error &&
+          status.state != SyncState.offline) {
+        return SyncIndicatorDisplay(
+          label: 'Connecting',
+          stateText: 'CONNECTING',
+          bgColor: Colors.blueAccent.withValues(alpha: 0.15),
+          fgColor: Colors.lightBlueAccent,
+          icon: Icons.cloud_sync_outlined,
+          showSpinner: true,
+        );
+      }
     }
 
     switch (status.state) {
@@ -91,7 +207,7 @@ class SyncStatusIndicator extends StatelessWidget {
           label: status.pendingOperationsCount > 0
               ? '${status.pendingOperationsCount} queued'
               : 'Sync error',
-          stateText: 'ERROR',
+          stateText: 'SYNCHRONIZATION FAILED',
           bgColor: Colors.redAccent.withValues(alpha: 0.18),
           fgColor: Colors.redAccent,
           icon: Icons.error_outline_rounded,
@@ -100,13 +216,16 @@ class SyncStatusIndicator extends StatelessWidget {
         if (status.pendingOperationsCount > 0) {
           return SyncIndicatorDisplay(
             label: '${status.pendingOperationsCount} pending',
-            stateText: 'PENDING SYNC',
+            stateText: 'PENDING CHANGES',
             bgColor: Colors.amber.withValues(alpha: 0.15),
             fgColor: AppTheme.amber,
             icon: Icons.cloud_upload_outlined,
           );
         }
-        final hasSyncedActiveWorkspace = status.lastSyncTime != null &&
+        final hasValidWorkspace = activeWorkspaceId.trim().isNotEmpty &&
+            !WorkspaceIdValidator.isPlaceholder(activeWorkspaceId);
+        final hasSyncedActiveWorkspace = hasValidWorkspace &&
+            status.lastSyncTime != null &&
             status.lastSyncedWorkspaceId == activeWorkspaceId;
         if (hasSyncedActiveWorkspace) {
           return SyncIndicatorDisplay(
@@ -152,6 +271,9 @@ class SyncStatusIndicator extends StatelessWidget {
       status,
       isAuthenticated: authed,
       activeWorkspaceId: activeWorkspaceId,
+      isSigningIn: isSigningIn,
+      workspaceStatus: workspaceController?.status,
+      realtimeState: wsClient?.state,
     );
 
     return InkWell(
@@ -310,7 +432,9 @@ class SyncStatusIndicator extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
               ],
-              if (authed)
+              if (authed &&
+                  activeWorkspaceId.trim().isNotEmpty &&
+                  !WorkspaceIdValidator.isPlaceholder(activeWorkspaceId))
                 SizedBox(
                   width: double.infinity,
                   height: 46,
@@ -330,6 +454,34 @@ class SyncStatusIndicator extends StatelessWidget {
                     ),
                   ),
                 ),
+              if (authed &&
+                  workspaceController != null &&
+                  (workspaceController!.status == WorkspaceInitStatus.failed ||
+                      workspaceController!.status ==
+                          WorkspaceInitStatus.needsSelection)) ...[
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  height: 46,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      workspaceController!.initializeForCurrentSession(
+                        forceRefresh: true,
+                      );
+                      Navigator.pop(ctx);
+                    },
+                    icon: const Icon(Icons.refresh_rounded),
+                    label: const Text('Retry Workspace Setup'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: AppTheme.softEmerald,
+                      side: const BorderSide(color: AppTheme.emerald),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         );

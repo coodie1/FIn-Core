@@ -1,6 +1,7 @@
 import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import '../../core/config/api_config.dart';
 import '../../core/security/session_security_manager.dart';
 import '../../theme/app_theme.dart';
 import 'auth_session_service.dart';
@@ -71,6 +72,7 @@ class _AuthSheetState extends State<_AuthSheet> {
   @override
   void initState() {
     super.initState();
+    widget.authService.addListener(_onAuthServiceChanged);
     if (widget.authService.isAwaitingEmailVerification) {
       _view = _AuthSheetView.verifyEmail;
       _emailController.text =
@@ -82,8 +84,15 @@ class _AuthSheetState extends State<_AuthSheet> {
     }
   }
 
+  void _onAuthServiceChanged() {
+    if (mounted && _loading) {
+      setState(() {});
+    }
+  }
+
   @override
   void dispose() {
+    widget.authService.removeListener(_onAuthServiceChanged);
     if (_hasUnresolvedConflict) {
       _hasUnresolvedConflict = false;
       widget.authService.securityManager?.dismissAccountSwitchLock();
@@ -622,6 +631,49 @@ class _AuthSheetState extends State<_AuthSheet> {
             style: const TextStyle(color: Colors.white70, fontSize: 13, height: 1.4),
           ),
         ),
+        if (_loading && widget.authService.connectingMessage != null) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AppTheme.softEmerald,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  widget.authService.connectingMessage!,
+                  style: const TextStyle(
+                    color: AppTheme.softEmerald,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+        if (!kReleaseMode &&
+            ApiConfig.isLoopbackUrl(widget.authService.apiBaseUrl)) ...[
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+            ),
+            child: Text(
+              'Dev target: ${ApiConfig.safeTargetLabel(widget.authService.apiBaseUrl)} '
+              '(pass --dart-define=API_BASE_URL=https://... for cloud testing)',
+              style: const TextStyle(color: Colors.amberAccent, fontSize: 11),
+            ),
+          ),
+        ],
         if (_infoMessage != null) ...[
           const SizedBox(height: 10),
           Text(_infoMessage!,
@@ -722,6 +774,49 @@ class _AuthSheetState extends State<_AuthSheet> {
             ),
           ),
         ),
+        if (_loading && widget.authService.connectingMessage != null) ...[
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: AppTheme.softEmerald,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  widget.authService.connectingMessage!,
+                  style: const TextStyle(
+                    color: AppTheme.softEmerald,
+                    fontSize: 12,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+        if (!kReleaseMode &&
+            ApiConfig.isLoopbackUrl(widget.authService.apiBaseUrl)) ...[
+          const SizedBox(height: 10),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: Colors.amber.withValues(alpha: 0.12),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+            ),
+            child: Text(
+              'Dev target: ${ApiConfig.safeTargetLabel(widget.authService.apiBaseUrl)} '
+              '(pass --dart-define=API_BASE_URL=https://... for cloud testing)',
+              style: const TextStyle(color: Colors.amberAccent, fontSize: 11),
+            ),
+          ),
+        ],
         if (_infoMessage != null) ...[
           const SizedBox(height: 10),
           Text(_infoMessage!,

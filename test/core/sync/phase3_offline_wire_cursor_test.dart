@@ -184,20 +184,33 @@ void main() {
       String? activeUserId;
       String? getUserId() => activeUserId;
 
+      final pId = uuid.v4();
+      final p2Id = uuid.v4();
+      final wsId = uuid.v4();
+      final txId = uuid.v4();
+      final expId = uuid.v4();
+      final setId = uuid.v4();
+      final remId = uuid.v4();
+      final billId = uuid.v4();
+      final budId = uuid.v4();
+
       final personRepo = HybridPersonRepository(
         localRepo: HivePersonRepository(b.peopleBox),
         syncQueue: queue,
         getUserId: getUserId,
+        activeWorkspaceId: wsId,
       );
       final txRepo = HybridTransactionRepository(
         localRepo: HiveTransactionRepository(b.txBox),
         syncQueue: queue,
         getUserId: getUserId,
+        getActiveWorkspaceId: () => wsId,
       );
       final expRepo = HybridSharedExpenseRepository(
         localRepo: HiveSharedExpenseRepository(b.expBox),
         syncQueue: queue,
         getUserId: getUserId,
+        getActiveWorkspaceId: () => wsId,
       );
       final wsRepo = HybridWorkspaceRepository(
         localRepo: HiveWorkspaceRepository(b.wsBox),
@@ -208,32 +221,26 @@ void main() {
         localRepo: HiveSettlementRepository(b.setBox),
         syncQueue: queue,
         getUserId: getUserId,
+        activeWorkspaceId: wsId,
       );
       final remRepo = HybridReminderRepository(
         localRepo: HiveReminderRepository(b.remBox),
         syncQueue: queue,
         getUserId: getUserId,
+        activeWorkspaceId: wsId,
       );
       final billRepo = HybridRecurringBillRepository(
         localRepo: HiveRecurringBillRepository(b.billBox),
         syncQueue: queue,
         getUserId: getUserId,
+        getActiveWorkspaceId: () => wsId,
       );
       final budRepo = HybridBudgetRepository(
         localRepo: HiveBudgetRepository(b.budBox),
         syncQueue: queue,
         getUserId: getUserId,
+        getActiveWorkspaceId: () => wsId,
       );
-
-      final pId = uuid.v4();
-      final p2Id = uuid.v4();
-      final wsId = uuid.v4();
-      final txId = uuid.v4();
-      final expId = uuid.v4();
-      final setId = uuid.v4();
-      final remId = uuid.v4();
-      final billId = uuid.v4();
-      final budId = uuid.v4();
 
       // Unauthenticated (null userId) CRUD succeeds locally without StateError
       await wsRepo.save(Workspace(id: wsId, name: 'Offline Shop'));

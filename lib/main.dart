@@ -10,6 +10,9 @@ import 'core/sync/entity_sync_wire_adapters.dart';
 import 'core/sync/http_sync_transport.dart';
 import 'core/sync/sync_engine.dart';
 import 'core/sync/sync_queue.dart';
+import 'core/sync/sync_websocket_client.dart';
+import 'core/workspaces/active_workspace_controller.dart';
+import 'core/workspaces/local_data_migration_service.dart';
 import 'data/repositories/hive_repositories.dart';
 import 'data/repositories/hybrid_repositories.dart';
 import 'data/seed_data.dart';
@@ -285,17 +288,54 @@ Future<void> main() async {
   // Validate and restore any persisted UdharBook backend session bound to Firebase user.
   await authService.restoreSession();
 
+  final activeWorkspaceController = ActiveWorkspaceController(
+    authService: authService,
+    store: SecureActiveWorkspaceStore(keyStore: encryptionService.keyStore),
+    accessController: workspaceAccessController,
+    localWorkspaceRepo: hiveWorkspaces,
+  );
+
+  String? activeCloudWorkspaceId() =>
+      activeWorkspaceController.isReadyForCloudSync
+          ? activeWorkspaceController.activeWorkspaceId
+          : null;
+
+  final wsClient = SyncWebSocketClient(
+    authService: authService,
+    workspaceController: activeWorkspaceController,
+    syncEngine: syncEngine,
+    onWorkspaceRevoked: (wsId) =>
+        activeWorkspaceController.handleWorkspaceRevoked(wsId),
+  );
+  sessionSecurityManager.registerRealtimeConnection(wsClient);
+
+  // Immediately initialize cloud workspaces + WebSocket on restored session.
+  if (authService.isAuthenticated && !authService.isMockSession) {
+    await activeWorkspaceController.initializeForCurrentSession();
+    await wsClient.synchronizeConnectionState();
+    final readyWs = activeCloudWorkspaceId();
+    if (readyWs != null) {
+      syncEngine
+          .synchronize(readyWs)
+          .catchError((_) => SyncResult(success: false));
+    }
+  }
+
   final people = HybridPersonRepository(
     localRepo: hivePeople,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
     getUserId: () => authService.currentUser?.id,
+    getActiveWorkspaceId: activeCloudWorkspaceId,
+    requireCloudUuid: true,
   );
   final transactions = HybridTransactionRepository(
     localRepo: hiveTransactions,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
     getUserId: () => authService.currentUser?.id,
+    getActiveWorkspaceId: activeCloudWorkspaceId,
+    requireCloudUuid: true,
   );
   final workspaces = HybridWorkspaceRepository(
     localRepo: hiveWorkspaces,
@@ -308,30 +348,55 @@ Future<void> main() async {
     syncQueue: syncQueue,
     syncEngine: syncEngine,
     getUserId: () => authService.currentUser?.id,
+    getActiveWorkspaceId: activeCloudWorkspaceId,
+    requireCloudUuid: true,
   );
+  final hiveSettlements = HiveSettlementRepository(settlementBox);
   final settlements = HybridSettlementRepository(
-    localRepo: HiveSettlementRepository(settlementBox),
+    localRepo: hiveSettlements,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
     getUserId: () => authService.currentUser?.id,
+    getActiveWorkspaceId: activeCloudWorkspaceId,
+    requireCloudUuid: true,
   );
   final hybridReminders = HybridReminderRepository(
     localRepo: reminders,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
     getUserId: () => authService.currentUser?.id,
+    getActiveWorkspaceId: activeCloudWorkspaceId,
+    requireCloudUuid: true,
   );
   final hybridBills = HybridRecurringBillRepository(
     localRepo: recurringBills,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
     getUserId: () => authService.currentUser?.id,
+    getActiveWorkspaceId: activeCloudWorkspaceId,
+    requireCloudUuid: true,
   );
   final hybridBudgets = HybridBudgetRepository(
     localRepo: budgets,
     syncQueue: syncQueue,
     syncEngine: syncEngine,
     getUserId: () => authService.currentUser?.id,
+    getActiveWorkspaceId: activeCloudWorkspaceId,
+    requireCloudUuid: true,
+  );
+
+  final localDataMigrationService = LocalDataMigrationService(
+    peopleRepo: hivePeople,
+    transactionsRepo: hiveTransactions,
+    expensesRepo: hiveExpenses,
+    settlementsRepo: hiveSettlements,
+    remindersRepo: reminders,
+    recurringBillsRepo: recurringBills,
+    budgetsRepo: budgets,
+    syncQueue: syncQueue,
+    decisionStore: SecureLocalImportDecisionStore(
+      keyStore: encryptionService.keyStore,
+    ),
   );
 
   // Load demo seed data ONLY in debug mode on a truly unowned fresh/wiped
@@ -357,13 +422,23 @@ Future<void> main() async {
 
   runApp(
     _AppLifecycleScope(
+      authService: authService,
+      workspaceController: activeWorkspaceController,
+      wsClient: wsClient,
       syncEngine: syncEngine,
       syncTransport: syncTransport,
       child: MultiProvider(
         providers: [
           ChangeNotifierProvider<AuthSessionService>.value(value: authService),
+          ChangeNotifierProvider<ActiveWorkspaceController>.value(
+            value: activeWorkspaceController,
+          ),
+          ChangeNotifierProvider<SyncWebSocketClient>.value(value: wsClient),
           ChangeNotifierProvider<WorkspaceAccessController>.value(
             value: workspaceAccessController,
+          ),
+          Provider<LocalDataMigrationService>.value(
+            value: localDataMigrationService,
           ),
           Provider<SessionSecurityManager>.value(value: sessionSecurityManager),
           Provider<SyncEngine>.value(value: syncEngine),
@@ -391,13 +466,20 @@ Future<void> main() async {
   );
 }
 
-/// Disposes application-scoped sync and HTTP resources cleanly on teardown.
+/// Coordinates cloud workspace initialization, WebSocket lifecycle, Android
+/// foreground/background transitions, and clean disposal.
 class _AppLifecycleScope extends StatefulWidget {
+  final AuthSessionService authService;
+  final ActiveWorkspaceController workspaceController;
+  final SyncWebSocketClient wsClient;
   final SyncEngine syncEngine;
   final HttpSyncTransport syncTransport;
   final Widget child;
 
   const _AppLifecycleScope({
+    required this.authService,
+    required this.workspaceController,
+    required this.wsClient,
     required this.syncEngine,
     required this.syncTransport,
     required this.child,
@@ -407,9 +489,72 @@ class _AppLifecycleScope extends StatefulWidget {
   State<_AppLifecycleScope> createState() => _AppLifecycleScopeState();
 }
 
-class _AppLifecycleScopeState extends State<_AppLifecycleScope> {
+class _AppLifecycleScopeState extends State<_AppLifecycleScope>
+    with WidgetsBindingObserver {
+  String? _lastObservedUserId;
+  String? _lastSyncedWsId;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _lastObservedUserId = widget.authService.currentUser?.id;
+    _lastSyncedWsId = widget.workspaceController.activeWorkspaceId;
+    widget.authService.addListener(_onAuthChanged);
+    widget.workspaceController.addListener(_onWorkspaceChanged);
+  }
+
+  void _onAuthChanged() {
+    final userId = widget.authService.isAuthenticated
+        ? widget.authService.currentUser?.id
+        : null;
+    if (userId == _lastObservedUserId) return;
+    _lastObservedUserId = userId;
+    _lastSyncedWsId = null;
+
+    if (userId == null) {
+      widget.wsClient.close();
+      widget.workspaceController.resetForLogout();
+      return;
+    }
+
+    if (!widget.authService.isMockSession) {
+      widget.workspaceController.initializeForCurrentSession();
+    }
+  }
+
+  void _onWorkspaceChanged() {
+    widget.wsClient.synchronizeConnectionState();
+    final readyWs = widget.workspaceController.isReadyForCloudSync
+        ? widget.workspaceController.activeWorkspaceId
+        : null;
+    if (readyWs != null && readyWs != _lastSyncedWsId) {
+      _lastSyncedWsId = readyWs;
+      widget.syncEngine
+          .synchronize(readyWs)
+          .catchError((_) => SyncResult(success: false));
+    } else if (readyWs == null) {
+      _lastSyncedWsId = null;
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      widget.wsClient.handleAppPaused();
+    } else if (state == AppLifecycleState.resumed) {
+      widget.wsClient.handleAppResumed();
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    widget.authService.removeListener(_onAuthChanged);
+    widget.workspaceController.removeListener(_onWorkspaceChanged);
+    widget.wsClient.dispose();
+    widget.workspaceController.dispose();
     widget.syncEngine.dispose();
     widget.syncTransport.close();
     super.dispose();

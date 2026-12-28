@@ -6,6 +6,7 @@ import 'package:uuid/uuid.dart';
 import '../../core/config/api_config.dart';
 import '../../core/security/encryption_service.dart';
 import '../../core/security/session_security_manager.dart';
+import 'auth_diagnostics.dart';
 import 'firebase_auth_gateway.dart';
 import 'secure_session_store.dart';
 
@@ -156,23 +157,33 @@ class AuthSessionService extends ChangeNotifier {
   bool _isMockSession = false;
   String? _pendingVerificationEmail;
   AuthActionResult? _lastAuthResult;
+  AuthDiagnosticEvent? _lastAuthDiagnostic;
+  String? _connectingMessage;
   SessionRestoreResult? _lastRestoreResult;
   SessionSecurityManager? _securityManager;
   int _sessionGeneration = 0;
   Future<bool>? _refreshInFlight;
 
+  final AuthDiagnosticsClassifier diagnostics;
   final Duration requestTimeout;
   final Duration logoutTimeout;
+  final Duration coldStartRetryDelay;
+  final int maxLoginAttempts;
 
   AuthSessionService({
     String? apiBaseUrl,
     FirebaseAuthGateway? firebaseGateway,
     SecureSessionStore? sessionStore,
+    AuthDiagnosticsClassifier? diagnostics,
     this.requestTimeout = const Duration(seconds: 45),
     this.logoutTimeout = const Duration(seconds: 15),
+    this.coldStartRetryDelay = const Duration(seconds: 2),
+    this.maxLoginAttempts = 2,
   })  : apiBaseUrl = ApiConfig.resolve(overrideUrl: apiBaseUrl),
         _firebaseGateway = firebaseGateway ?? LiveFirebaseAuthGateway(),
-        _sessionStore = sessionStore;
+        _sessionStore = sessionStore,
+        diagnostics = diagnostics ?? AuthDiagnosticsClassifier(),
+        assert(maxLoginAttempts >= 1);
 
   UserProfile? get currentUser => _currentUser;
   String? get accessToken => _accessToken;
@@ -187,6 +198,8 @@ class AuthSessionService extends ChangeNotifier {
   bool get isAwaitingEmailVerification => _pendingVerificationEmail != null;
   String? get pendingVerificationEmail => _pendingVerificationEmail;
   AuthActionResult? get lastAuthResult => _lastAuthResult;
+  AuthDiagnosticEvent? get lastAuthDiagnostic => _lastAuthDiagnostic;
+  String? get connectingMessage => _connectingMessage;
   SessionRestoreResult? get lastRestoreResult => _lastRestoreResult;
   FirebaseAuthGateway get firebaseGateway => _firebaseGateway;
   SecureSessionStore? get sessionStore => _sessionStore;
@@ -626,8 +639,29 @@ class AuthSessionService extends ChangeNotifier {
     String? deviceId,
     http.Client? client,
   }) async {
-    final idToken =
-        await _firebaseGateway.getIdToken(forceRefresh: forceRefresh);
+    final tokenSw = Stopwatch()..start();
+    final String idToken;
+    try {
+      idToken = await _firebaseGateway.getIdToken(forceRefresh: forceRefresh);
+    } on FirebaseAuthGatewayException {
+      rethrow;
+    } catch (e) {
+      tokenSw.stop();
+      final diag = diagnostics.recordFirebaseTokenFailure(
+        e,
+        elapsedMs: tokenSw.elapsedMilliseconds,
+      );
+      _lastAuthDiagnostic = diag;
+      final result = AuthActionResult.failed(
+        reason: AuthFailureReason.tokenRejected,
+        message: diag.toUserMessage(),
+      );
+      _isLoading = false;
+      _connectingMessage = null;
+      _lastAuthResult = result;
+      notifyListeners();
+      return result;
+    }
     final success = await loginWithIdToken(
       idToken,
       deviceId: deviceId,
@@ -928,14 +962,17 @@ class AuthSessionService extends ChangeNotifier {
     String accessToken,
     http.Client httpClient,
   ) async {
+    const endpointPath = '/api/v1/auth/me';
+    final sw = Stopwatch()..start();
     try {
       final res = await httpClient.get(
-        Uri.parse('$apiBaseUrl/api/v1/auth/me'),
+        Uri.parse('$apiBaseUrl$endpointPath'),
         headers: {
           'accept': 'application/json',
           'authorization': 'Bearer $accessToken',
         },
       ).timeout(requestTimeout);
+      sw.stop();
 
       if (res.statusCode == 200) {
         final dynamic decoded = jsonDecode(res.body);
@@ -952,15 +989,48 @@ class AuthSessionService extends ChangeNotifier {
             );
           }
         }
+        diagnostics.recordHttpFailure(
+          category: AuthFailureCategory.malformedResponse,
+          endpointPath: endpointPath,
+          httpStatus: res.statusCode,
+          elapsedMs: sw.elapsedMilliseconds,
+          attempt: 1,
+          responseHeaders: res.headers,
+        );
         return const _MeValidationOutcome(outcome: _MeOutcomeType.transientFailure);
       }
 
       if (res.statusCode == 401 || res.statusCode == 403) {
+        diagnostics.recordHttpFailure(
+          category: AuthFailureCategory.backendAuthRejected,
+          endpointPath: endpointPath,
+          httpStatus: res.statusCode,
+          elapsedMs: sw.elapsedMilliseconds,
+          attempt: 1,
+          responseHeaders: res.headers,
+        );
         return const _MeValidationOutcome(outcome: _MeOutcomeType.unauthorized);
       }
 
+      diagnostics.recordHttpFailure(
+        category: res.statusCode == 429
+            ? AuthFailureCategory.rateLimited
+            : AuthFailureCategory.backendServerError,
+        endpointPath: endpointPath,
+        httpStatus: res.statusCode,
+        elapsedMs: sw.elapsedMilliseconds,
+        attempt: 1,
+        responseHeaders: res.headers,
+      );
       return const _MeValidationOutcome(outcome: _MeOutcomeType.transientFailure);
-    } catch (_) {
+    } catch (e) {
+      sw.stop();
+      diagnostics.recordException(
+        e,
+        endpointPath: endpointPath,
+        elapsedMs: sw.elapsedMilliseconds,
+        attempt: 1,
+      );
       return const _MeValidationOutcome(outcome: _MeOutcomeType.transientFailure);
     }
   }
@@ -970,15 +1040,18 @@ class AuthSessionService extends ChangeNotifier {
     String? deviceId,
     required http.Client httpClient,
   }) async {
+    const endpointPath = '/api/v1/auth/refresh';
+    final sw = Stopwatch()..start();
     try {
       final res = await httpClient.post(
-        Uri.parse('$apiBaseUrl/api/v1/auth/refresh'),
+        Uri.parse('$apiBaseUrl$endpointPath'),
         headers: {'content-type': 'application/json'},
         body: jsonEncode({
           'refreshToken': refreshToken,
           if (deviceId != null) 'deviceId': deviceId,
         }),
       ).timeout(requestTimeout);
+      sw.stop();
 
       if (res.statusCode == 200) {
         final dynamic data = jsonDecode(res.body);
@@ -996,21 +1069,54 @@ class AuthSessionService extends ChangeNotifier {
             );
           }
         }
+        diagnostics.recordHttpFailure(
+          category: AuthFailureCategory.malformedResponse,
+          endpointPath: endpointPath,
+          httpStatus: res.statusCode,
+          elapsedMs: sw.elapsedMilliseconds,
+          attempt: 1,
+          responseHeaders: res.headers,
+        );
         return const _RefreshAttemptOutcome(
           outcome: _RefreshOutcomeType.transientFailure,
         );
       }
 
       if (res.statusCode == 401 || res.statusCode == 403) {
+        diagnostics.recordHttpFailure(
+          category: AuthFailureCategory.backendAuthRejected,
+          endpointPath: endpointPath,
+          httpStatus: res.statusCode,
+          elapsedMs: sw.elapsedMilliseconds,
+          attempt: 1,
+          responseHeaders: res.headers,
+        );
         return const _RefreshAttemptOutcome(
           outcome: _RefreshOutcomeType.rejected,
         );
       }
 
+      diagnostics.recordHttpFailure(
+        category: res.statusCode == 429
+            ? AuthFailureCategory.rateLimited
+            : AuthFailureCategory.backendServerError,
+        endpointPath: endpointPath,
+        httpStatus: res.statusCode,
+        elapsedMs: sw.elapsedMilliseconds,
+        attempt: 1,
+        responseHeaders: res.headers,
+      );
       return const _RefreshAttemptOutcome(
         outcome: _RefreshOutcomeType.transientFailure,
       );
-    } catch (_) {
+    } catch (e) {
+      sw.stop();
+      diagnostics.recordException(
+        e,
+        endpointPath: endpointPath,
+        elapsedMs: sw.elapsedMilliseconds,
+        attempt: 1,
+      );
       return const _RefreshAttemptOutcome(
         outcome: _RefreshOutcomeType.transientFailure,
       );
@@ -1018,7 +1124,14 @@ class AuthSessionService extends ChangeNotifier {
   }
 
   /// Authenticate with backend API using a verified Firebase ID token.
-  /// Fails closed on network error, timeout, non-200 status, or malformed response.
+  ///
+  /// Implements sanitized diagnostics and bounded Render cold-start recovery:
+  /// - Retries at most once (`maxLoginAttempts`, default 2) strictly on
+  ///   transient wake-up failures (timeout, connection reset, connection
+  ///   refused, HTTP 502/503/504).
+  /// - Never retries TLS/handshake errors, auth rejections (401/403), rate
+  ///   limits (429), malformed responses, or unexpected exceptions.
+  /// - Never logs tokens, emails, passwords, authorization headers, or bodies.
   Future<bool> loginWithIdToken(
     String idToken, {
     String? deviceId,
@@ -1035,31 +1148,135 @@ class AuthSessionService extends ChangeNotifier {
         reason: AuthFailureReason.tokenRejected,
         message: 'Missing Firebase ID token.',
       );
+      _connectingMessage = null;
       _isLoading = false;
       notifyListeners();
       return false;
     }
 
+    const endpointPath = '/api/v1/auth/login';
     _isLoading = true;
+    _lastAuthDiagnostic = null;
+    _connectingMessage = 'Connecting to UdharBook server...';
     notifyListeners();
 
     final effectiveDeviceId =
         deviceId ?? _deviceId ?? await _readOrCreateDeviceIdSafely();
     final httpClient = client ?? http.Client();
+    final loginUri = Uri.parse('$apiBaseUrl$endpointPath');
+    final requestBody = jsonEncode({
+      'idToken': idToken,
+      if (effectiveDeviceId != null) 'deviceId': effectiveDeviceId,
+    });
+
     try {
-      final res = await httpClient
-          .post(
-            Uri.parse('$apiBaseUrl/api/v1/auth/login'),
-            headers: {'content-type': 'application/json'},
-            body: jsonEncode({
-              'idToken': idToken,
-              if (effectiveDeviceId != null) 'deviceId': effectiveDeviceId,
-            }),
-          )
-          .timeout(requestTimeout);
+      http.Response? res;
+      AuthDiagnosticEvent? lastDiag;
+      var retried = false;
+
+      for (var attempt = 1; attempt <= maxLoginAttempts; attempt++) {
+        if (attempt > 1) {
+          retried = true;
+          _connectingMessage = 'Server is waking up — retrying connection...';
+          notifyListeners();
+          if (coldStartRetryDelay > Duration.zero) {
+            await Future<void>.delayed(coldStartRetryDelay);
+          }
+        }
+
+        final sw = Stopwatch()..start();
+        try {
+          final attemptRes = await httpClient
+              .post(
+                loginUri,
+                headers: const {'content-type': 'application/json'},
+                body: requestBody,
+              )
+              .timeout(requestTimeout);
+          sw.stop();
+
+          final isColdStartHttp = attemptRes.statusCode == 502 ||
+              attemptRes.statusCode == 503 ||
+              attemptRes.statusCode == 504;
+          if (isColdStartHttp && attempt < maxLoginAttempts) {
+            lastDiag = diagnostics.recordHttpFailure(
+              category: AuthFailureCategory.backendServerError,
+              endpointPath: endpointPath,
+              httpStatus: attemptRes.statusCode,
+              elapsedMs: sw.elapsedMilliseconds,
+              attempt: attempt,
+              responseHeaders: attemptRes.headers,
+              retryable: true,
+            );
+            continue;
+          }
+
+          res = attemptRes;
+          break;
+        } on SecureStorageException {
+          rethrow;
+        } catch (e) {
+          sw.stop();
+          final diag = diagnostics.recordException(
+            e,
+            endpointPath: endpointPath,
+            elapsedMs: sw.elapsedMilliseconds,
+            attempt: attempt,
+          );
+          lastDiag = diag;
+          if (diag.retryable && attempt < maxLoginAttempts) {
+            continue;
+          }
+          _lastAuthDiagnostic = diag;
+          _lastAuthResult = AuthActionResult.failed(
+            reason: diag.category == AuthFailureCategory.malformedResponse
+                ? AuthFailureReason.serverError
+                : AuthFailureReason.networkError,
+            message: diag.toUserMessage(retried: retried),
+          );
+          _connectingMessage = null;
+          _isLoading = false;
+          notifyListeners();
+          return false;
+        }
+      }
+
+      if (res == null) {
+        _lastAuthDiagnostic = lastDiag;
+        _lastAuthResult = AuthActionResult.failed(
+          reason: AuthFailureReason.networkError,
+          message: lastDiag?.toUserMessage(retried: retried) ??
+              'Unable to reach UdharBook server. Check your connection.',
+        );
+        _connectingMessage = null;
+        _isLoading = false;
+        notifyListeners();
+        return false;
+      }
 
       if (res.statusCode == 200) {
-        final dynamic data = jsonDecode(res.body);
+        final dynamic data;
+        try {
+          data = jsonDecode(res.body);
+        } on FormatException catch (e) {
+          final diag = diagnostics.recordException(
+            e,
+            endpointPath: endpointPath,
+            elapsedMs: 0,
+            attempt: retried ? maxLoginAttempts : 1,
+            responseHeaders: res.headers,
+          );
+          _lastAuthDiagnostic = diag;
+          _lastAuthResult = AuthActionResult.failed(
+            reason: AuthFailureReason.serverError,
+            message: diag.toUserMessage(retried: retried),
+          );
+          _connectingMessage = null;
+          _isLoading = false;
+          notifyListeners();
+          return false;
+        }
+
         if (data is Map<String, dynamic>) {
           final accessToken = data['access_token'] as String?;
           final refreshToken = data['refresh_token'] as String?;
@@ -1074,6 +1291,7 @@ class AuthSessionService extends ChangeNotifier {
                 reason: AuthFailureReason.serverError,
                 message: 'Backend user identity missing from login response.',
               );
+              _connectingMessage = null;
               _isLoading = false;
               notifyListeners();
               return false;
@@ -1090,6 +1308,7 @@ class AuthSessionService extends ChangeNotifier {
                 reason: AuthFailureReason.tokenRejected,
                 message: 'Backend identity mismatch with signed-in Firebase user.',
               );
+              _connectingMessage = null;
               _isLoading = false;
               notifyListeners();
               return false;
@@ -1107,6 +1326,7 @@ class AuthSessionService extends ChangeNotifier {
                 reason: AuthFailureReason.serverError,
                 message: 'Backend did not issue a refresh token for durable session.',
               );
+              _connectingMessage = null;
               _isLoading = false;
               notifyListeners();
               return false;
@@ -1124,6 +1344,7 @@ class AuthSessionService extends ChangeNotifier {
                   message: e.message,
                   email: parsedUser.email,
                 );
+                _connectingMessage = null;
                 _isLoading = false;
                 notifyListeners();
                 return false;
@@ -1166,6 +1387,7 @@ class AuthSessionService extends ChangeNotifier {
                   message: e.message,
                   email: parsedUser.email,
                 );
+                _connectingMessage = null;
                 _isLoading = false;
                 notifyListeners();
                 return false;
@@ -1194,43 +1416,72 @@ class AuthSessionService extends ChangeNotifier {
             _lastRestoreResult = const SessionRestoreResult(
               status: SessionRestoreStatus.restored,
             );
+            _connectingMessage = null;
             _isLoading = false;
             _securityManager?.notifyAuthenticated();
             notifyListeners();
             return true;
           }
         }
-        _lastAuthResult = const AuthActionResult.failed(
-          reason: AuthFailureReason.serverError,
-          message: 'Received malformed authentication response from server.',
+        final diag = diagnostics.recordHttpFailure(
+          category: AuthFailureCategory.malformedResponse,
+          endpointPath: endpointPath,
+          httpStatus: res.statusCode,
+          elapsedMs: 0,
+          attempt: retried ? maxLoginAttempts : 1,
+          responseHeaders: res.headers,
         );
-      } else if (res.statusCode == 401 || res.statusCode == 403) {
-        _lastAuthResult = const AuthActionResult.failed(
-          reason: AuthFailureReason.tokenRejected,
-          message: 'Authentication credentials were rejected by the server.',
-        );
-      } else if (res.statusCode == 429) {
-        _lastAuthResult = const AuthActionResult.failed(
-          reason: AuthFailureReason.rateLimited,
-          message: 'Too many login attempts. Please wait and try again.',
-        );
-      } else {
+        _lastAuthDiagnostic = diag;
         _lastAuthResult = AuthActionResult.failed(
           reason: AuthFailureReason.serverError,
-          message: 'Server authentication failed (HTTP ${res.statusCode}).',
+          message: diag.toUserMessage(retried: retried),
+        );
+      } else if (res.statusCode == 401 || res.statusCode == 403) {
+        final diag = diagnostics.recordHttpFailure(
+          category: AuthFailureCategory.backendAuthRejected,
+          endpointPath: endpointPath,
+          httpStatus: res.statusCode,
+          elapsedMs: 0,
+          attempt: retried ? maxLoginAttempts : 1,
+          responseHeaders: res.headers,
+        );
+        _lastAuthDiagnostic = diag;
+        _lastAuthResult = AuthActionResult.failed(
+          reason: AuthFailureReason.tokenRejected,
+          message: diag.toUserMessage(),
+        );
+      } else if (res.statusCode == 429) {
+        final diag = diagnostics.recordHttpFailure(
+          category: AuthFailureCategory.rateLimited,
+          endpointPath: endpointPath,
+          httpStatus: res.statusCode,
+          elapsedMs: 0,
+          attempt: retried ? maxLoginAttempts : 1,
+          responseHeaders: res.headers,
+        );
+        _lastAuthDiagnostic = diag;
+        _lastAuthResult = AuthActionResult.failed(
+          reason: AuthFailureReason.rateLimited,
+          message: diag.toUserMessage(),
+        );
+      } else {
+        final diag = diagnostics.recordHttpFailure(
+          category: AuthFailureCategory.backendServerError,
+          endpointPath: endpointPath,
+          httpStatus: res.statusCode,
+          elapsedMs: 0,
+          attempt: retried ? maxLoginAttempts : 1,
+          responseHeaders: res.headers,
+        );
+        _lastAuthDiagnostic = diag;
+        _lastAuthResult = AuthActionResult.failed(
+          reason: AuthFailureReason.serverError,
+          message: diag.toUserMessage(retried: retried),
         );
       }
 
       // Rejected credentials, non-200 HTTP status, or malformed response payload: fail closed
-      _isLoading = false;
-      notifyListeners();
-      return false;
-    } on TimeoutException {
-      _lastAuthResult = const AuthActionResult.failed(
-        reason: AuthFailureReason.networkError,
-        message:
-            'Server request timed out. If the server was waking up, please wait a moment and try again.',
-      );
+      _connectingMessage = null;
       _isLoading = false;
       notifyListeners();
       return false;
@@ -1239,15 +1490,23 @@ class AuthSessionService extends ChangeNotifier {
         reason: AuthFailureReason.serverError,
         message: 'Failed to store session securely: ${e.message}',
       );
+      _connectingMessage = null;
       _isLoading = false;
       notifyListeners();
       return false;
-    } catch (_) {
-      // Network failure, socket error, or format exception: fail closed
-      _lastAuthResult = const AuthActionResult.failed(
-        reason: AuthFailureReason.networkError,
-        message: 'Unable to reach UdharBook server. Check your connection.',
+    } catch (e) {
+      final diag = diagnostics.recordException(
+        e,
+        endpointPath: endpointPath,
+        elapsedMs: 0,
+        attempt: 1,
       );
+      _lastAuthDiagnostic = diag;
+      _lastAuthResult = AuthActionResult.failed(
+        reason: AuthFailureReason.networkError,
+        message: diag.toUserMessage(),
+      );
+      _connectingMessage = null;
       _isLoading = false;
       notifyListeners();
       return false;
@@ -1268,6 +1527,7 @@ class AuthSessionService extends ChangeNotifier {
     _firebaseUid = null;
     _isMockSession = false;
     _pendingVerificationEmail = null;
+    _connectingMessage = null;
     notifyListeners();
   }
 
