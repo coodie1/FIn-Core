@@ -28,6 +28,7 @@ POSTGRES_IMAGE="${POSTGRES_IMAGE:-postgres:16-alpine@sha256:1d5b02d3a9941fbd5243
 RUN_ID="$(date +%s)_$$"
 NET_NAME="udharbook_smoke_net_${RUN_ID}"
 PG_CONTAINER="udharbook_smoke_pg_${RUN_ID}"
+WRONG_HOST_ALIAS="wrong-pg-host-${RUN_ID}"
 SERVER_CONTAINER="udharbook_smoke_srv_${RUN_ID}"
 TMP_DIR="$(mktemp -d)"
 TMP_DART="${SERVER_DIR}/.smoke_test_runner_${RUN_ID}.dart"
@@ -112,6 +113,7 @@ chmod 600 "${TMP_DIR}/server.key" "${TMP_DIR}/ca.key" "${TMP_DIR}/untrusted_ca.k
 docker run -d \
     --name "${PG_CONTAINER}" \
     --network "${NET_NAME}" \
+    --network-alias "${WRONG_HOST_ALIAS}" \
     -e POSTGRES_PASSWORD="${DB_PASSWORD}" \
     -e POSTGRES_DB=udharbook \
     -v "${TMP_DIR}:/certs:ro" \
@@ -427,9 +429,6 @@ assert_no_secret_leak "${UNTRUSTED_LOG}" "untrusted-ca"
 echo "PASS: Untrusted CA certificate rejected cleanly (exit ${UNTRUSTED_EXIT})."
 
 echo "[4c/8] Verifying SslMode.verifyFull rejects wrong server hostname..."
-WRONG_HOST_ALIAS="wrong-pg-host-${RUN_ID}"
-docker network disconnect "${NET_NAME}" "${PG_CONTAINER}" > /dev/null
-docker network connect --alias "${PG_CONTAINER}" --alias "${WRONG_HOST_ALIAS}" "${NET_NAME}" "${PG_CONTAINER}" > /dev/null
 WRONG_HOST_LOG="${TMP_DIR}/wrong_host.log"
 set +e
 docker run --rm --network "${NET_NAME}" \
