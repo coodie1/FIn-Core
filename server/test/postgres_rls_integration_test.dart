@@ -5781,10 +5781,16 @@ void main() {
               await conn.execute('DROP TABLE IF EXISTS public._tmp_m015_upg_probe');
             }
 
-            // Fail-closed rollback check: running Migration 015 as udharbook_app
-            // (lacking permission to revoke) must throw and NOT swallow the error.
+            // Fail-closed rollback check: simulate an un-remediated excessive
+            // privilege, then run Migration 015 as udharbook_app (which lacks
+            // ownership/grant-option to revoke). PostgreSQL emits a WARNING on
+            // REVOKE instead of throwing, so Migration 015's postcondition MUST
+            // raise an exception and force transaction rollback.
             await conn.execute('BEGIN');
             try {
+              await conn.execute(
+                'GRANT TRUNCATE ON TABLE public.workspaces TO udharbook_app',
+              );
               await conn.execute('SET LOCAL ROLE udharbook_app');
               await expectLater(
                 () => conn.execute(
@@ -5793,12 +5799,24 @@ void main() {
                   ),
                   queryMode: QueryMode.simple,
                 ),
-                throwsA(isA<ServerException>()),
-                reason: 'Migration 015 must fail loudly on insufficient_privilege',
+                throwsA(
+                  isA<ServerException>().having(
+                    (e) => e.message,
+                    'message',
+                    contains('Migration 015 postcondition failed'),
+                  ),
+                ),
+                reason:
+                    'Migration 015 must fail loudly when excessive privileges remain effective',
               );
             } finally {
               await conn.execute('ROLLBACK');
             }
+            final postRollbackTrunc = (await conn.execute(
+              "SELECT pg_catalog.has_table_privilege('udharbook_app', 'public.workspaces'::regclass, 'TRUNCATE')",
+            ))
+                .first[0];
+            expect(postRollbackTrunc, isFalse);
 
             // Cleanup temporary unrelated ACL fixtures
             try {
