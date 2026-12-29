@@ -15,13 +15,132 @@ import 'package:udhar_book/core/security/workspace_access_controller.dart';
 import 'package:udhar_book/core/sync/http_sync_transport.dart';
 import 'package:udhar_book/core/sync/sync_engine.dart';
 import 'package:udhar_book/core/sync/sync_queue.dart';
-import 'package:udhar_book/data/repositories/hive_repositories.dart';
 import 'package:udhar_book/domain/repositories/repositories.dart';
 import 'package:udhar_book/features/auth/auth_session_service.dart';
+import 'package:udhar_book/features/budgeting/budget_models.dart';
 import 'package:udhar_book/features/nlp/llm_gateway.dart';
 import 'package:udhar_book/features/reminders/reminder_model.dart';
+import 'package:udhar_book/features/shared_expenses/shared_expense_models.dart';
 import 'package:udhar_book/presentation/udhar_app.dart';
 import 'package:udhar_book/theme/app_theme.dart';
+
+class _MemPerson implements IPersonRepository {
+  _MemPerson(List<Person> seed) : items = List.of(seed);
+  final List<Person> items;
+  @override
+  Future<void> delete(String id) async => items.removeWhere((p) => p.id == id);
+  @override
+  Future<List<Person>> getAll() async => List.of(items);
+  @override
+  Future<Person?> getById(String id) async =>
+      items.where((p) => p.id == id).firstOrNull;
+  @override
+  Future<void> save(Person person) async {
+    items.removeWhere((p) => p.id == person.id);
+    items.add(person);
+  }
+}
+
+class _MemTx implements ITransactionRepository {
+  _MemTx(List<LedgerTransaction> seed) : items = List.of(seed);
+  final List<LedgerTransaction> items;
+  @override
+  Future<void> delete(String id) async => items.removeWhere((t) => t.id == id);
+  @override
+  Future<List<LedgerTransaction>> getAll({String? workspaceId}) async =>
+      workspaceId == null
+          ? List.of(items)
+          : items.where((t) => t.workspaceId == workspaceId).toList();
+  @override
+  Future<LedgerTransaction?> getById(String id) async =>
+      items.where((t) => t.id == id).firstOrNull;
+  @override
+  Future<void> save(LedgerTransaction transaction) async {
+    items.removeWhere((t) => t.id == transaction.id);
+    items.add(transaction);
+  }
+}
+
+class _MemWs implements IWorkspaceRepository {
+  _MemWs(List<Workspace> seed) : items = List.of(seed);
+  final List<Workspace> items;
+  @override
+  Future<void> delete(String id) async => items.removeWhere((w) => w.id == id);
+  @override
+  Future<List<Workspace>> getAll() async => List.of(items);
+  @override
+  Future<Workspace?> getById(String id) async =>
+      items.where((w) => w.id == id).firstOrNull;
+  @override
+  Future<void> save(Workspace workspace) async {
+    items.removeWhere((w) => w.id == workspace.id);
+    items.add(workspace);
+  }
+}
+
+class _MemExp implements ISharedExpenseRepository {
+  final List<SharedExpense> items = [];
+  @override
+  Future<void> delete(String id) async => items.removeWhere((e) => e.id == id);
+  @override
+  Future<List<SharedExpense>> getAll({String? workspaceId}) async =>
+      List.of(items);
+  @override
+  Future<void> save(SharedExpense expense) async {
+    items.removeWhere((e) => e.id == expense.id);
+    items.add(expense);
+  }
+}
+
+class _MemSet implements ISettlementRepository {
+  @override
+  Future<void> delete(String id) async {}
+  @override
+  Future<List<Settlement>> getAll() async => [];
+  @override
+  Future<void> save(Settlement settlement) async {}
+}
+
+class _MemRem implements IReminderRepository {
+  _MemRem(List<ScheduledReminder> seed) : items = List.of(seed);
+  final List<ScheduledReminder> items;
+  @override
+  Future<void> delete(String id) async => items.removeWhere((r) => r.id == id);
+  @override
+  Future<List<ScheduledReminder>> getAll() async => List.of(items);
+  @override
+  Future<List<ScheduledReminder>> getPendingReminders() async =>
+      items.where((r) => r.status == ReminderStatus.scheduled).toList();
+  @override
+  Future<void> save(ScheduledReminder reminder) async {
+    items.removeWhere((r) => r.id == reminder.id);
+    items.add(reminder);
+  }
+}
+
+class _MemBill implements IRecurringBillRepository {
+  @override
+  Future<void> delete(String id) async {}
+  @override
+  Future<List<RecurringBill>> getAll({String? workspaceId}) async => [];
+  @override
+  Future<RecurringBill?> getById(String id) async => null;
+  @override
+  Future<void> save(RecurringBill bill) async {}
+}
+
+class _MemBudget implements IBudgetRepository {
+  @override
+  Future<void> delete(String id) async {}
+  @override
+  Future<List<CategoryBudget>> getAll(
+          {String? workspaceId, int? month, int? year}) async =>
+      [];
+  @override
+  Future<CategoryBudget?> getById(String id) async => null;
+  @override
+  Future<void> save(CategoryBudget budget) async {}
+}
 
 Future<void> _loadFonts() async {
   Future<void> loadFamily(String family, List<String> paths) async {
@@ -91,29 +210,14 @@ Future<Widget> _buildApp({
   required List<ScheduledReminder> reminders,
   required String tag,
   double textScale = 1.0,
+  double keyboardBottom = 0.0,
   bool disableAnimations = true,
 }) async {
-  final tempDir = await Directory.systemTemp.createTemp('udhar_8d3_${tag}_');
+  final tempDir = await Directory.systemTemp.createTemp('udhar_8d4_${tag}_');
   Hive.init(tempDir.path);
   final cipher =
       await HiveEncryptionService(keyStore: InMemorySecureKeyStore())
           .getCipher();
-  final peopleBox =
-      await Hive.openBox<String>('people_$tag', encryptionCipher: cipher);
-  final txBox =
-      await Hive.openBox<String>('tx_$tag', encryptionCipher: cipher);
-  final wsBox =
-      await Hive.openBox<String>('ws_$tag', encryptionCipher: cipher);
-  final expBox =
-      await Hive.openBox<String>('exp_$tag', encryptionCipher: cipher);
-  final setBox =
-      await Hive.openBox<String>('set_$tag', encryptionCipher: cipher);
-  final remBox =
-      await Hive.openBox<String>('rem_$tag', encryptionCipher: cipher);
-  final billBox =
-      await Hive.openBox<String>('bill_$tag', encryptionCipher: cipher);
-  final budBox =
-      await Hive.openBox<String>('bud_$tag', encryptionCipher: cipher);
   final queueBox =
       await Hive.openBox<String>('queue_$tag', encryptionCipher: cipher);
   final quarBox =
@@ -121,27 +225,14 @@ Future<Widget> _buildApp({
   final accessBox =
       await Hive.openBox<String>('access_$tag', encryptionCipher: cipher);
 
-  final peopleRepo = HivePersonRepository(peopleBox);
-  final txRepo = HiveTransactionRepository(txBox);
-  final wsRepo = HiveWorkspaceRepository(wsBox);
-  final expRepo = HiveSharedExpenseRepository(expBox);
-  final setRepo = HiveSettlementRepository(setBox);
-  final remRepo = HiveReminderRepository(remBox);
-  final billRepo = HiveRecurringBillRepository(billBox);
-  final budRepo = HiveBudgetRepository(budBox);
-
-  for (final p in people) {
-    await peopleRepo.save(p);
-  }
-  for (final w in workspaces) {
-    await wsRepo.save(w);
-  }
-  for (final t in transactions) {
-    await txRepo.save(t);
-  }
-  for (final r in reminders) {
-    await remRepo.save(r);
-  }
+  final peopleRepo = _MemPerson(people);
+  final txRepo = _MemTx(transactions);
+  final wsRepo = _MemWs(workspaces);
+  final expRepo = _MemExp();
+  final setRepo = _MemSet();
+  final remRepo = _MemRem(reminders);
+  final billRepo = _MemBill();
+  final budRepo = _MemBudget();
 
   final syncQueue = HiveSyncQueue(queueBox, quarantineBox: quarBox);
   final authService = AuthSessionService(apiBaseUrl: 'http://localhost:8080');
@@ -157,16 +248,7 @@ Future<Widget> _buildApp({
   );
   final secMgr = SessionSecurityManager(
     authService: authService,
-    userBoxes: [
-      peopleBox,
-      txBox,
-      wsBox,
-      expBox,
-      setBox,
-      remBox,
-      billBox,
-      budBox,
-    ],
+    userBoxes: [queueBox],
     syncQueue: syncQueue,
     syncEngine: syncEngine,
     markerStore: InMemoryCleanupMarkerStore(),
@@ -198,6 +280,7 @@ Future<Widget> _buildApp({
         builder: (ctx, child) => MediaQuery(
           data: MediaQuery.of(ctx).copyWith(
             textScaler: TextScaler.linear(textScale),
+            viewInsets: EdgeInsets.only(bottom: keyboardBottom),
             disableAnimations: disableAnimations,
           ),
           child: child ?? const SizedBox.shrink(),
@@ -209,11 +292,11 @@ Future<Widget> _buildApp({
 }
 
 void main() {
-  final outDir = Platform.environment['HOME_REDESIGN_EVIDENCE_DIR'];
-  final framesDir = Platform.environment['HOME_REDESIGN_FRAMES_DIR'];
+  final outDir = Platform.environment['PHASE8D4_EVIDENCE_DIR'];
+  final framesDir = Platform.environment['PHASE8D4_FRAMES_DIR'];
   if ((outDir == null || outDir.trim().isEmpty) &&
       (framesDir == null || framesDir.trim().isEmpty)) {
-    test('home redesign capture skipped (env unset)', () {});
+    test('phase 8d.4 capture skipped (env unset)', () {});
     return;
   }
 
@@ -221,7 +304,7 @@ void main() {
         Person(id: 'p-ali', name: 'Ali Raza', phone: '+923001112233'),
         Person(id: 'p-sara', name: 'Sara Khan', phone: '+923004445566'),
         Person(id: 'p-ahmed', name: 'Ahmed Malik', phone: '+923215556677'),
-        Person(id: 'p-zain', name: 'Zainab Tariq', phone: '+923337778899'),
+        Person(id: 'p-bilal', name: 'Bilal Ahmed', phone: '+923337778899'),
       ];
 
   List<Workspace> workspaces() => [
@@ -245,6 +328,7 @@ void main() {
           type: TransactionType.debtGiven,
           description: 'Dinner at Kolachi',
           amount: Money.fromRupees(4500),
+          category: 'Dining',
           date: DateTime.now().subtract(const Duration(hours: 2)),
           parties: [
             TransactionParty(
@@ -260,6 +344,7 @@ void main() {
           type: TransactionType.repaymentReceived,
           description: 'October rent payment',
           amount: Money.fromRupees(35000),
+          category: 'Rent',
           date: DateTime.now().subtract(const Duration(days: 1)),
           parties: [
             TransactionParty(
@@ -275,6 +360,7 @@ void main() {
           type: TransactionType.sharedExpense,
           description: 'Groceries & utilities',
           amount: Money.fromRupees(8200),
+          category: 'Utilities',
           date: DateTime.now().subtract(const Duration(days: 2)),
           parties: [
             TransactionParty(
@@ -290,6 +376,7 @@ void main() {
           type: TransactionType.debtGiven,
           description: 'Laptop charger loan',
           amount: Money.fromRupees(35000),
+          category: 'Personal',
           date: DateTime.now().subtract(const Duration(days: 4)),
           parties: [
             TransactionParty(
@@ -305,10 +392,11 @@ void main() {
           type: TransactionType.debtReceived,
           description: 'Camera lens deposit',
           amount: Money.fromRupees(15000),
+          category: 'Equipment',
           date: DateTime.now().subtract(const Duration(days: 6)),
           parties: [
             TransactionParty(
-              personId: 'p-zain',
+              personId: 'p-bilal',
               role: PartyRole.payer,
               amount: Money.fromRupees(15000),
             ),
@@ -346,7 +434,8 @@ void main() {
         ),
       ];
 
-  testWidgets('capture Phase 8D.3 screenshots & motion frames', (tester) async {
+  testWidgets('capture Phase 8D.4 screenshots & 22s 30fps video frames',
+      (tester) async {
     await tester.runAsync(_loadFonts);
     addTearDown(() async => Hive.close());
 
@@ -369,7 +458,7 @@ void main() {
 
       await tester.drag(
         find.byType(SingleChildScrollView).first,
-        const Offset(0, -520),
+        const Offset(0, -480),
       );
       await tester.pumpAndSettle();
       await _savePng(tester, k, '$outDir/03_home_scrolled.png');
@@ -381,6 +470,12 @@ void main() {
       await tester.tap(find.text('Ledger'));
       await tester.pumpAndSettle();
       await _savePng(tester, k, '$outDir/08_ledger.png');
+
+      await tester.tap(find.bySemanticsLabel('Filter ledger'));
+      await tester.pumpAndSettle();
+      await _savePng(tester, k, '$outDir/08b_ledger_filter_sheet.png');
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
 
       await tester.tap(find.text('More'));
       await tester.pumpAndSettle();
@@ -408,64 +503,30 @@ void main() {
       await tester.pumpAndSettle();
       await _savePng(tester, k, '$outDir/06_quick_entry_review.png');
 
-      // Empty
-      final kEmpty = GlobalKey();
-      final appEmpty = await tester.runAsync(() => _buildApp(
-            key: kEmpty,
-            people: [],
-            workspaces: workspaces(),
-            transactions: [],
-            reminders: [],
-            tag: 'empty',
-          ));
-      await tester.pumpWidget(appEmpty!);
+      await tester.enterText(
+        find.byType(TextField),
+        'Dinner bill 6000 I paid 4000 Ali paid 2000 split between 3 people',
+      );
+      await tester.tap(find.text('Review entry'));
       await tester.pumpAndSettle();
-      await _savePng(tester, kEmpty, '$outDir/11_home_empty.png');
+      await _savePng(tester, k, '$outDir/06b_multi_payer_review.png');
 
-      // Large balance
-      final kLarge = GlobalKey();
-      final appLarge = await tester.runAsync(() => _buildApp(
-            key: kLarge,
+      // Keyboard visible state on Record money
+      final kKb = GlobalKey();
+      final appKb = await tester.runAsync(() => _buildApp(
+            key: kKb,
             people: people(),
             workspaces: workspaces(),
-            transactions: [
-              LedgerTransaction(
-                id: 'tb1',
-                workspaceId: 'ws-personal',
-                type: TransactionType.debtGiven,
-                description: 'Commercial warehouse advance',
-                amount: Money.fromPaisa(12548925075),
-                date: DateTime.now(),
-                parties: [
-                  TransactionParty(
-                    personId: 'p-ali',
-                    role: PartyRole.recipient,
-                    amount: Money.fromPaisa(12548925075),
-                  ),
-                ],
-              ),
-              LedgerTransaction(
-                id: 'tb2',
-                workspaceId: 'ws-personal',
-                type: TransactionType.debtReceived,
-                description: 'Equipment supplier payable',
-                amount: Money.fromPaisa(342100050),
-                date: DateTime.now().subtract(const Duration(days: 1)),
-                parties: [
-                  TransactionParty(
-                    personId: 'p-sara',
-                    role: PartyRole.payer,
-                    amount: Money.fromPaisa(342100050),
-                  ),
-                ],
-              ),
-            ],
+            transactions: transactions(),
             reminders: reminders(),
-            tag: 'large',
+            tag: 'kb',
+            keyboardBottom: 280,
           ));
-      await tester.pumpWidget(appLarge!);
+      await tester.pumpWidget(appKb!);
       await tester.pumpAndSettle();
-      await _savePng(tester, kLarge, '$outDir/12_home_large_balance.png');
+      await tester.tap(find.bySemanticsLabel('Record money'));
+      await tester.pumpAndSettle();
+      await _savePng(tester, kKb, '$outDir/15_record_money_keyboard.png');
 
       // Small device (320 x 568)
       tester.view.physicalSize = const Size(320 * 2, 568 * 2);
@@ -503,6 +564,8 @@ void main() {
     }
 
     if (framesDir != null && framesDir.isNotEmpty) {
+      // 30 FPS demo sequence covering all 15 user journeys (~22 seconds = 660 frames).
+      // Identical dwell frames are duplicated directly on disk for fast deterministic encoding.
       tester.view.physicalSize = const Size(390 * 2, 844 * 2);
       tester.view.devicePixelRatio = 2.0;
 
@@ -513,63 +576,134 @@ void main() {
             workspaces: workspaces(),
             transactions: transactions(),
             reminders: reminders(),
-            tag: 'anim',
+            tag: 'video',
             disableAnimations: false,
           ));
       await tester.pumpWidget(appAnim!);
 
       var frame = 0;
+      String? lastPath;
       Future<void> snap() async {
-        await _savePng(
-          tester,
-          kAnim,
-          '$framesDir/frame_${frame.toString().padLeft(4, '0')}.png',
-          pixelRatio: 2.0,
-        );
+        final path =
+            '$framesDir/frame_${frame.toString().padLeft(4, '0')}.png';
+        await _savePng(tester, kAnim, path, pixelRatio: 1.5);
+        lastPath = path;
         frame++;
       }
 
+      Future<void> dwell(int frames) async {
+        if (lastPath == null) {
+          await snap();
+          frames--;
+        }
+        final src = File(lastPath!);
+        await tester.runAsync(() async {
+          for (var i = 0; i < frames; i++) {
+            await src.copy(
+              '$framesDir/frame_${frame.toString().padLeft(4, '0')}.png',
+            );
+            frame++;
+          }
+        });
+      }
+
+      Future<void> animateSteps(int count, {int stepMs = 33}) async {
+        for (var i = 0; i < count; i++) {
+          await tester.pump(Duration(milliseconds: stepMs));
+          await snap();
+        }
+      }
+
+      // 1-2. Home initial entrance + balance count-up completion (~2.6s)
       await tester.pump();
-      for (var i = 0; i < 28; i++) {
-        await snap();
-        await tester.pump(const Duration(milliseconds: 40));
-      }
+      await animateSteps(30); // 1.0s entrance + counter
+      await dwell(48); // 1.6s dwell
 
+      // 3. Privacy toggle (~1.2s)
+      await tester.tap(find.bySemanticsLabel('Hide balances'));
+      await animateSteps(6);
+      await dwell(30);
+
+      // 4. Privacy restoration (~1.2s)
+      await tester.tap(find.bySemanticsLabel('Show balances'));
+      await animateSteps(12);
+      await dwell(24);
+
+      // 5-6. People navigation + filtering (~3.2s)
+      await tester.tap(find.text('People'));
+      await animateSteps(14);
+      await dwell(26);
+      await tester.tap(find.text("You'll receive"));
+      await animateSteps(6);
+      await dwell(24);
+      await tester.tap(find.text('Settled'));
+      await animateSteps(6);
+      await dwell(20);
+
+      // 7-8. Ledger navigation + filter sheet (~3.0s)
+      await tester.tap(find.text('Ledger'));
+      await animateSteps(14);
+      await dwell(24);
+      await tester.tap(find.bySemanticsLabel('Filter ledger'));
+      await animateSteps(12);
+      await dwell(24);
+      await tester.tapAt(const Offset(10, 10));
+      await animateSteps(10);
+
+      // 9. Manual entry (~2.0s)
       await tester.tap(find.bySemanticsLabel('Record money'));
-      for (var i = 0; i < 12; i++) {
-        await tester.pump(const Duration(milliseconds: 40));
-        await snap();
-      }
+      await animateSteps(14);
+      await dwell(28);
+      await tester.enterText(find.byType(TextField).first, '2500');
+      await tester.pump();
+      await snap();
+      await dwell(18);
 
+      // 10-11. Quick entry parsing + draft review (~2.6s)
       await tester.tap(find.text('Quick entry'));
-      for (var i = 0; i < 14; i++) {
-        await tester.pump(const Duration(milliseconds: 40));
-        await snap();
+      await animateSteps(12);
+      await tester.enterText(
+        find.byType(TextField).first,
+        'Gave Ali Rs 5000 for dinner',
+      );
+      await tester.tap(find.text('Review entry'));
+      await animateSteps(12);
+      await dwell(34);
+      if (find.text('Ali Raza').evaluate().isNotEmpty) {
+        await tester.ensureVisible(find.text('Ali Raza').last);
+        await tester.pump();
+        await tester.tap(find.text('Ali Raza').last);
+        await animateSteps(6);
+        await dwell(16);
       }
 
-      await tester.tap(find.byTooltip('Close'));
-      for (var i = 0; i < 10; i++) {
-        await tester.pump(const Duration(milliseconds: 40));
-        await snap();
-      }
+      // 12. Multi-payer transaction review (~2.4s)
+      await tester.enterText(
+        find.byType(TextField).first,
+        'Dinner bill 6000 I paid 4000 Ali paid 2000 split between 3 people',
+      );
+      await tester.tap(find.text('Review entry'));
+      await animateSteps(12);
+      await dwell(38);
 
-      await tester.tap(find.text('Reminders').first);
-      for (var i = 0; i < 12; i++) {
-        await tester.pump(const Duration(milliseconds: 40));
-        await snap();
+      // 13-14. Confirm & save isolated multi-payer split + updated balance (~2.0s)
+      if (find.text('Confirm & save').evaluate().isNotEmpty) {
+        await tester.ensureVisible(find.text('Confirm & save').last);
+        await tester.pump();
+        await tester.tap(find.text('Confirm & save').last);
       }
-
-      await tester.tap(find.text('More'));
-      for (var i = 0; i < 12; i++) {
-        await tester.pump(const Duration(milliseconds: 40));
-        await snap();
+      await animateSteps(16);
+      await dwell(20);
+      if (find.byTooltip('Close').evaluate().isNotEmpty) {
+        await tester.tap(find.byTooltip('Close').last);
+        await animateSteps(10);
       }
+      await dwell(16);
 
+      // 15. Return to Home — smooth balance transition without counter replay through zero (~2.4s)
       await tester.tap(find.text('Home'));
-      for (var i = 0; i < 12; i++) {
-        await tester.pump(const Duration(milliseconds: 40));
-        await snap();
-      }
+      await animateSteps(18);
+      await dwell(54);
 
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();

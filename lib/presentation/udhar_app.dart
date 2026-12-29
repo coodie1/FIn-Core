@@ -38,7 +38,9 @@ import '../features/workspaces/audit_log_dialog.dart';
 import 'widgets/sync_status_indicator.dart';
 import 'home/floating_nav_bar.dart';
 import 'home/home_dashboard_widgets.dart';
+import 'home/ledger_screen.dart';
 import 'home/more_screen.dart';
+import 'home/people_screen.dart';
 import 'home/record_money_sheet.dart';
 import 'home/reminders_screen.dart';
 
@@ -53,22 +55,16 @@ class _UdharAppState extends State<UdharApp> {
   int _selectedNav = 0;
   int _sharedInitialSection = 0;
   bool _hideBalances = false;
+  bool _hasPlayedHomeEntrance = false;
+  int? _lastNetPaisa;
+  int? _lastReceivePaisa;
+  int? _lastPayPaisa;
   List<Person> _latestPeople = const [];
   List<Workspace> _latestWorkspaces = const [];
+  List<dynamic>? _cachedSnapshotData;
   String _activeWorkspaceName = 'All workspaces';
-  final _ledgerSearchController = TextEditingController();
   bool _resetting = false;
   bool _erasingDeviceData = false;
-
-  String _ledgerSearchQuery = '';
-  TransactionType? _ledgerFilterType;
-  String _ledgerDateFilter = 'all';
-
-  @override
-  void dispose() {
-    _ledgerSearchController.dispose();
-    super.dispose();
-  }
 
   Widget _buildLockedAccountGate(
     BuildContext context,
@@ -389,24 +385,28 @@ class _UdharAppState extends State<UdharApp> {
                         ),
                       );
                     }
-                    if (!snapshot.hasData) {
+                    if (snapshot.hasData) {
+                      _cachedSnapshotData = snapshot.data!;
+                    }
+                    final effectiveData = snapshot.data ?? _cachedSnapshotData;
+                    if (effectiveData == null) {
                       return const Center(child: CircularProgressIndicator());
                     }
 
                     final rawTransactions =
-                        snapshot.data![0] as List<LedgerTransaction>;
-                    final people = snapshot.data![1] as List<Person>;
-                    final rawWorkspaces = snapshot.data![2] as List<Workspace>;
+                        effectiveData[0] as List<LedgerTransaction>;
+                    final people = effectiveData[1] as List<Person>;
+                    final rawWorkspaces = effectiveData[2] as List<Workspace>;
                     final rawSharedExpenses =
-                        snapshot.data![3] as List<SharedExpense>;
+                        effectiveData[3] as List<SharedExpense>;
                     final rawReminders =
-                        snapshot.data![4] as List<ScheduledReminder>;
+                        effectiveData[4] as List<ScheduledReminder>;
                     final rawRecurringBills =
-                        snapshot.data![5] as List<RecurringBill>;
+                        effectiveData[5] as List<RecurringBill>;
                     final rawBudgets =
-                        snapshot.data![6] as List<CategoryBudget>;
+                        effectiveData[6] as List<CategoryBudget>;
                     final rawSettlements =
-                        snapshot.data![7] as List<Settlement>;
+                        effectiveData[7] as List<Settlement>;
 
                     // Single shared boundary: exclude records belonging to any
                     // workspace with confirmed revoked membership for this account
@@ -461,9 +461,7 @@ class _UdharAppState extends State<UdharApp> {
                     _latestWorkspaces = workspaces;
 
                     final showTopBar = wide ||
-                        (_selectedNav != 0 &&
-                            _selectedNav != 5 &&
-                            _selectedNav != 6);
+                        (_selectedNav == 2 || _selectedNav == 3);
 
                     return Column(
                       children: [
@@ -1299,7 +1297,50 @@ class _UdharAppState extends State<UdharApp> {
   ) {
     final Widget page;
     if (_selectedNav == 1) {
-      page = _buildPeoplePage(context, people, transactions, workspaces, wide);
+      final auth = context.read<AuthSessionService>();
+      final syncEngine = context.read<SyncEngine>();
+      final activeWsId = workspaces
+              .where((w) => w.name == _activeWorkspaceName)
+              .firstOrNull
+              ?.id ??
+          'default-workspace';
+      page = PeopleScreen(
+        people: people,
+        transactions: transactions,
+        workspaces: workspaces,
+        activeWorkspaceName: _activeWorkspaceName,
+        onWorkspaceChanged: (name) =>
+            setState(() => _activeWorkspaceName = name),
+        syncEngine: syncEngine,
+        isAuthenticated: auth.isAuthenticated,
+        activeWorkspaceId: activeWsId,
+        wide: wide,
+        onAddPerson: () => _showAddPersonDialog(context),
+        onGaveMoney: (p) => _showRecordMoneyDialog(context, p, isGiving: true),
+        onReceivedMoney: (p) =>
+            _showRecordMoneyDialog(context, p, isGiving: false),
+        onSettleUp: (p, bal) => _confirmSettlement(context, p, bal),
+        onScheduleReminder: (p, bal) => _showScheduleReminderDialog(
+          context,
+          recipientName: p.name,
+          amount: bal,
+          phoneNumber: p.phone,
+        ),
+        onSendReminder: (p, bal) => _showReminderDialog(
+          context,
+          recipientName: p.name,
+          amount: bal,
+          phoneNumber: p.phone,
+        ),
+        onViewStatement: (p, entries, netPaisa) => _showContactStatementDialog(
+          context,
+          person: p,
+          entries: entries,
+          netPaisa: netPaisa,
+        ),
+        onTransactionTap: (tx) =>
+            _showEditTransactionDialog(context, tx, people, workspaces),
+      );
     } else if (_selectedNav == 2) {
       page = _buildExpensesPage(
         context,
@@ -1315,8 +1356,32 @@ class _UdharAppState extends State<UdharApp> {
     } else if (_selectedNav == 3) {
       page = _buildWorkspacePage(context, workspaces, wide);
     } else if (_selectedNav == 4) {
-      page = _buildTransactionsPage(
-          context, transactions, people, workspaces, wide);
+      final auth = context.read<AuthSessionService>();
+      final syncEngine = context.read<SyncEngine>();
+      final activeWsId = workspaces
+              .where((w) => w.name == _activeWorkspaceName)
+              .firstOrNull
+              ?.id ??
+          'default-workspace';
+      page = LedgerScreen(
+        transactions: transactions,
+        people: people,
+        workspaces: workspaces,
+        activeWorkspaceName: _activeWorkspaceName,
+        onWorkspaceChanged: (name) =>
+            setState(() => _activeWorkspaceName = name),
+        syncEngine: syncEngine,
+        isAuthenticated: auth.isAuthenticated,
+        activeWorkspaceId: activeWsId,
+        wide: wide,
+        concealed: _hideBalances,
+        onAddTransaction: () =>
+            _showAddTransactionDialog(context, people, workspaces),
+        onExportStatements: (filtered) =>
+            showStatementExportDialog(context, transactions: filtered),
+        onTransactionTap: (tx) =>
+            _showEditTransactionDialog(context, tx, people, workspaces),
+      );
     } else if (_selectedNav == 5) {
       final auth = context.read<AuthSessionService>();
       final syncEngine = context.read<SyncEngine>();
@@ -1499,10 +1564,76 @@ class _UdharAppState extends State<UdharApp> {
       personIds: allPersonIds,
       transactions: transactions,
     );
+    final currentNetPaisa = metrics.receivablePaisa - metrics.payablePaisa;
+    final skipEntrance = _hasPlayedHomeEntrance;
+    final initialNet = _lastNetPaisa;
+    final initialReceive = _lastReceivePaisa;
+    final initialPay = _lastPayPaisa;
+
+    // Cache displayed balance & mark entrance complete so returning from tabs
+    // or closing modals never replays the count-up through zero.
+    if (!_hasPlayedHomeEntrance ||
+        _lastNetPaisa != currentNetPaisa ||
+        _lastReceivePaisa != metrics.receivablePaisa ||
+        _lastPayPaisa != metrics.payablePaisa) {
+      _hasPlayedHomeEntrance = true;
+      _lastNetPaisa = currentNetPaisa;
+      _lastReceivePaisa = metrics.receivablePaisa;
+      _lastPayPaisa = metrics.payablePaisa;
+    }
+
     final hPad = wide ? 28.0 : 20.0;
     final bottomPad = wide ? 28.0 : FloatingNavigationBar.bottomClearance(context);
     final hasScheduledReminders =
         reminders.any((r) => r.status == ReminderStatus.scheduled);
+
+    final headerWidget = HomeHeader(
+      displayName: auth.currentUser?.displayName,
+      workspaces: workspaces,
+      activeWorkspaceName: _activeWorkspaceName,
+      onWorkspaceChanged: (name) =>
+          setState(() => _activeWorkspaceName = name),
+      syncEngine: syncEngine,
+      isAuthenticated: auth.isAuthenticated,
+      activeWorkspaceId: activeWsId,
+      horizontalPadding: hPad,
+      onAvatarTap: () {
+        if (auth.isAuthenticated) {
+          AuthDialogs.showProfileModal(context, auth);
+        } else {
+          AuthDialogs.showLoginModal(context, auth);
+        }
+      },
+    );
+
+    final overviewCard = FinancialOverviewCard(
+      receivablePaisa: metrics.receivablePaisa,
+      payablePaisa: metrics.payablePaisa,
+      initialNetPaisa: initialNet,
+      initialReceivePaisa: initialReceive,
+      initialPayPaisa: initialPay,
+      concealed: _hideBalances,
+      onTogglePrivacy: () => setState(() => _hideBalances = !_hideBalances),
+      onReceiveTap: () => setState(() => _selectedNav = 1),
+      onPayTap: () => setState(() => _selectedNav = 1),
+    );
+
+    final recentSection = RecentActivitySection(
+      transactions: transactions,
+      people: people,
+      concealed: _hideBalances,
+      skipEntranceAnimation: skipEntrance,
+      onViewAll: () => setState(() => _selectedNav = 4),
+      onTransactionTap: (tx) =>
+          _showEditTransactionDialog(context, tx, people, workspaces),
+      onEmptyRecordTap: () => showRecordMoneySheet(
+        context,
+        people: people,
+        workspaces: workspaces,
+        activeWorkspaceName: _activeWorkspaceName,
+        onSaved: () => setState(() {}),
+      ),
+    );
 
     return SingleChildScrollView(
       padding: EdgeInsets.fromLTRB(0, 0, 0, bottomPad),
@@ -1510,29 +1641,14 @@ class _UdharAppState extends State<UdharApp> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (!wide)
-            StaggeredEntrance(
-              baseDelay: const Duration(milliseconds: 40),
-              duration: const Duration(milliseconds: 300),
-              slideOffset: const Offset(0, 10),
-              child: HomeHeader(
-                displayName: auth.currentUser?.displayName,
-                workspaces: workspaces,
-                activeWorkspaceName: _activeWorkspaceName,
-                onWorkspaceChanged: (name) =>
-                    setState(() => _activeWorkspaceName = name),
-                syncEngine: syncEngine,
-                isAuthenticated: auth.isAuthenticated,
-                activeWorkspaceId: activeWsId,
-                horizontalPadding: hPad,
-                onAvatarTap: () {
-                  if (auth.isAuthenticated) {
-                    AuthDialogs.showProfileModal(context, auth);
-                  } else {
-                    AuthDialogs.showLoginModal(context, auth);
-                  }
-                },
-              ),
-            )
+            skipEntrance
+                ? headerWidget
+                : StaggeredEntrance(
+                    baseDelay: const Duration(milliseconds: 30),
+                    duration: const Duration(milliseconds: 280),
+                    slideOffset: const Offset(0, 8),
+                    child: headerWidget,
+                  )
           else
             const SizedBox(height: 8),
           Padding(
@@ -1540,23 +1656,18 @@ class _UdharAppState extends State<UdharApp> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const SizedBox(height: 8),
-                StaggeredEntrance(
-                  baseDelay: const Duration(milliseconds: 90),
-                  duration: const Duration(milliseconds: 360),
-                  slideOffset: const Offset(0, 14),
-                  child: FinancialOverviewCard(
-                    receivablePaisa: metrics.receivablePaisa,
-                    payablePaisa: metrics.payablePaisa,
-                    concealed: _hideBalances,
-                    onTogglePrivacy: () =>
-                        setState(() => _hideBalances = !_hideBalances),
-                    onReceiveTap: () => setState(() => _selectedNav = 1),
-                    onPayTap: () => setState(() => _selectedNav = 1),
-                  ),
-                ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 6),
+                skipEntrance
+                    ? overviewCard
+                    : StaggeredEntrance(
+                        baseDelay: const Duration(milliseconds: 80),
+                        duration: const Duration(milliseconds: 340),
+                        slideOffset: const Offset(0, 12),
+                        child: overviewCard,
+                      ),
+                const SizedBox(height: 20),
                 HomeQuickActionsRow(
+                  skipEntranceAnimation: skipEntrance,
                   onGave: () => showRecordMoneySheet(
                     context,
                     people: people,
@@ -1581,33 +1692,17 @@ class _UdharAppState extends State<UdharApp> {
                   }),
                   onReminders: () => setState(() => _selectedNav = 6),
                 ),
-                const SizedBox(height: 28),
-                StaggeredEntrance(
-                  baseDelay: const Duration(milliseconds: 260),
-                  duration: const Duration(milliseconds: 320),
-                  slideOffset: const Offset(0, 12),
-                  child: RecentActivitySection(
-                    transactions: transactions,
-                    people: people,
-                    concealed: _hideBalances,
-                    onViewAll: () => setState(() => _selectedNav = 4),
-                    onTransactionTap: (tx) => _showEditTransactionDialog(
-                      context,
-                      tx,
-                      people,
-                      workspaces,
-                    ),
-                    onEmptyRecordTap: () => showRecordMoneySheet(
-                      context,
-                      people: people,
-                      workspaces: workspaces,
-                      activeWorkspaceName: _activeWorkspaceName,
-                      onSaved: () => setState(() {}),
-                    ),
-                  ),
-                ),
+                const SizedBox(height: 24),
+                skipEntrance
+                    ? recentSection
+                    : StaggeredEntrance(
+                        baseDelay: const Duration(milliseconds: 200),
+                        duration: const Duration(milliseconds: 300),
+                        slideOffset: const Offset(0, 10),
+                        child: recentSection,
+                      ),
                 if (hasScheduledReminders) ...[
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 24),
                   UpcomingPaymentsSection(
                     reminders: reminders,
                     concealed: _hideBalances,
@@ -1620,271 +1715,6 @@ class _UdharAppState extends State<UdharApp> {
           ),
         ],
       ),
-    );
-  }
-
-  Widget _buildPeoplePage(
-    BuildContext context,
-    List<Person> people,
-    List<LedgerTransaction> transactions,
-    List<Workspace> workspaces,
-    bool wide,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildPageHeader(
-          'People',
-          'Track open balances, repayments, and contact history.',
-          action: AppScaleTap(
-            onTap: () => _showAddPersonDialog(context),
-            child: FilledButton.icon(
-              onPressed: () => _showAddPersonDialog(context),
-              icon: const Icon(Icons.person_add_alt_1_outlined, size: 17),
-              label: const Text('Add person', style: TextStyle(fontSize: 13)),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppTheme.interactiveBlue,
-                foregroundColor: const Color(0xFF06101B),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(12),
-                ),
-              ),
-            ),
-          ),
-        ),
-        Expanded(
-          child: ListView(
-            padding: EdgeInsets.fromLTRB(
-              wide ? 28 : 20,
-              0,
-              wide ? 32 : 20,
-              wide ? 28 : FloatingNavigationBar.bottomClearance(context),
-            ),
-            children: List.generate(people.length, (index) {
-              final p = people[index];
-              final entries = transactions
-                  .where((t) => t.parties.any((x) => x.personId == p.id))
-                  .toList();
-              final netPaisa = ContactLedgerCalculator.calculateNetPaisa(
-                personId: p.id,
-                transactions: entries,
-              );
-
-              return AppStaggeredEntrance(
-                index: index,
-                child: Card(
-                  color: AppTheme.surfaceCard,
-                  margin: const EdgeInsets.only(bottom: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
-                    side: const BorderSide(color: AppTheme.borderColor, width: 0.8),
-                  ),
-                  child: ExpansionTile(
-                    leading: Hero(
-                      tag: 'person_avatar_${p.id}',
-                      child: CircleAvatar(
-                        backgroundColor: AppTheme.darkTeal,
-                        child: Text(
-                          p.name.isEmpty ? '?' : p.name[0].toUpperCase(),
-                          style: const TextStyle(
-                              color: AppTheme.brightEmerald,
-                              fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                    ),
-                    title: Text(p.name,
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w700, color: Colors.white)),
-                    subtitle: Text(
-                      '${entries.length} ${entries.length == 1 ? 'entry' : 'entries'} • ${p.phone ?? 'No phone'}',
-                      style: const TextStyle(
-                          fontSize: 12, color: AppTheme.mutedLight),
-                    ),
-                    trailing: Text(
-                      netPaisa == 0
-                          ? 'Rs 0.00'
-                          : '${netPaisa >= 0 ? '+' : '−'}${Money.fromPaisa(netPaisa.abs()).formatted}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 14,
-                        color: netPaisa >= 0
-                            ? AppTheme.brightEmerald
-                            : AppTheme.amber,
-                      ),
-                    ),
-                    children: [
-                      if (entries.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.all(16),
-                          child: Text(
-                              'No transactions recorded for this contact yet.',
-                              style: TextStyle(color: AppTheme.mutedLight)),
-                        )
-                      else
-                        ...entries.map((t) => _buildTransactionTile(t, people)),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            AppScaleTap(
-                              onTap: () => _showRecordMoneyDialog(context, p,
-                                  isGiving: true),
-                              child: FilledButton.icon(
-                                onPressed: () => _showRecordMoneyDialog(context, p,
-                                    isGiving: true),
-                                icon: const Icon(Icons.arrow_upward_rounded,
-                                    size: 14),
-                                label: const Text('Gave money'),
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: AppTheme.emerald,
-                                  foregroundColor: const Color(0xFF06101B),
-                                  visualDensity: VisualDensity.compact,
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12)),
-                                ),
-                              ),
-                            ),
-                            AppScaleTap(
-                              onTap: () => _showRecordMoneyDialog(context, p,
-                                  isGiving: false),
-                              child: OutlinedButton.icon(
-                                onPressed: () => _showRecordMoneyDialog(context, p,
-                                    isGiving: false),
-                                icon: const Icon(Icons.arrow_downward_rounded,
-                                    size: 14, color: AppTheme.brightEmerald),
-                                label: const Text('Received money',
-                                    style: TextStyle(color: Colors.white)),
-                                style: OutlinedButton.styleFrom(
-                                  backgroundColor: AppTheme.surfaceCard,
-                                  side: const BorderSide(
-                                      color: AppTheme.borderColor),
-                                  visualDensity: VisualDensity.compact,
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12)),
-                                ),
-                              ),
-                            ),
-                            if (netPaisa != 0) ...[
-                              AppScaleTap(
-                                onTap: () => _confirmSettlement(
-                                    context, p, Money.fromPaisa(netPaisa)),
-                                child: FilledButton.tonalIcon(
-                                  onPressed: () => _confirmSettlement(
-                                      context, p, Money.fromPaisa(netPaisa)),
-                                  icon: const Icon(Icons.check_circle_outline,
-                                      size: 14),
-                                  label: const Text('Settle up'),
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: AppTheme.surfaceCardLight,
-                                    foregroundColor: Colors.white,
-                                    visualDensity: VisualDensity.compact,
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12)),
-                                  ),
-                                ),
-                              ),
-                            ],
-                            if (netPaisa > 0) ...[
-                              AppScaleTap(
-                                onTap: () => _showScheduleReminderDialog(
-                                  context,
-                                  recipientName: p.name,
-                                  amount: Money.fromPaisa(netPaisa),
-                                  phoneNumber: p.phone,
-                                ),
-                                child: OutlinedButton.icon(
-                                  onPressed: () => _showScheduleReminderDialog(
-                                    context,
-                                    recipientName: p.name,
-                                    amount: Money.fromPaisa(netPaisa),
-                                    phoneNumber: p.phone,
-                                  ),
-                                  icon: const Icon(Icons.schedule_send_rounded,
-                                      size: 14, color: AppTheme.brightEmerald),
-                                  label: const Text('Schedule reminder',
-                                      style: TextStyle(color: Colors.white)),
-                                  style: OutlinedButton.styleFrom(
-                                    backgroundColor: AppTheme.surfaceCard,
-                                    side: const BorderSide(
-                                        color: AppTheme.borderColor),
-                                    visualDensity: VisualDensity.compact,
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12)),
-                                  ),
-                                ),
-                              ),
-                              AppScaleTap(
-                                onTap: () => _showReminderDialog(
-                                  context,
-                                  recipientName: p.name,
-                                  amount: Money.fromPaisa(netPaisa),
-                                  phoneNumber: p.phone,
-                                ),
-                                child: OutlinedButton.icon(
-                                  onPressed: () => _showReminderDialog(
-                                    context,
-                                    recipientName: p.name,
-                                    amount: Money.fromPaisa(netPaisa),
-                                    phoneNumber: p.phone,
-                                  ),
-                                  icon: const Icon(
-                                      Icons.chat_bubble_outline_rounded,
-                                      size: 14,
-                                      color: Color(0xFF25D366)),
-                                  label: const Text('Send Reminder',
-                                      style: TextStyle(color: Colors.white)),
-                                  style: OutlinedButton.styleFrom(
-                                    backgroundColor: AppTheme.surfaceCard,
-                                    side: const BorderSide(
-                                        color: AppTheme.borderColor),
-                                    visualDensity: VisualDensity.compact,
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12)),
-                                  ),
-                                ),
-                              ),
-                            ],
-                            AppScaleTap(
-                              onTap: () => _showContactStatementDialog(
-                                context,
-                                person: p,
-                                entries: entries,
-                                netPaisa: netPaisa,
-                              ),
-                              child: OutlinedButton.icon(
-                                onPressed: () => _showContactStatementDialog(
-                                  context,
-                                  person: p,
-                                  entries: entries,
-                                  netPaisa: netPaisa,
-                                ),
-                                icon: const Icon(Icons.receipt_long_outlined,
-                                    size: 14, color: AppTheme.amber),
-                                label: const Text('Statement',
-                                    style: TextStyle(color: Colors.white)),
-                                style: OutlinedButton.styleFrom(
-                                  backgroundColor: AppTheme.surfaceCard,
-                                  side: const BorderSide(
-                                      color: AppTheme.borderColor),
-                                  visualDensity: VisualDensity.compact,
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12)),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }),
-          ),
-        ),
-      ],
     );
   }
 
@@ -2125,555 +1955,6 @@ class _UdharAppState extends State<UdharApp> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _buildTransactionsPage(
-    BuildContext context,
-    List<LedgerTransaction> transactions,
-    List<Person> people,
-    List<Workspace> workspaces,
-    bool wide,
-  ) {
-    final now = DateTime.now();
-    final query = _ledgerSearchQuery.trim().toLowerCase();
-
-    final filtered = transactions.where((t) {
-      // Type filter
-      if (_ledgerFilterType != null && t.type != _ledgerFilterType) {
-        return false;
-      }
-      // Date filter
-      if (_ledgerDateFilter == 'today') {
-        if (t.date.year != now.year ||
-            t.date.month != now.month ||
-            t.date.day != now.day) {
-          return false;
-        }
-      } else if (_ledgerDateFilter == 'week') {
-        if (t.date.isBefore(now.subtract(const Duration(days: 7)))) {
-          return false;
-        }
-      } else if (_ledgerDateFilter == 'month') {
-        if (t.date.isBefore(now.subtract(const Duration(days: 30)))) {
-          return false;
-        }
-      }
-      // Search query
-      if (query.isNotEmpty) {
-        final matchesDesc = t.description.toLowerCase().contains(query);
-        final matchesCat = (t.category ?? '').toLowerCase().contains(query);
-        final matchesParty = t.parties.any((party) {
-          final p = people.where((x) => x.id == party.personId).firstOrNull;
-          return p != null && p.name.toLowerCase().contains(query);
-        });
-        if (!matchesDesc && !matchesCat && !matchesParty) {
-          return false;
-        }
-      }
-      return true;
-    }).toList();
-
-    filtered.sort((a, b) => b.date.compareTo(a.date));
-
-    final totalPaisa =
-        filtered.fold<int>(0, (sum, t) => sum + t.amount.paisa);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildPageHeader(
-          'Transaction ledger',
-          '${filtered.length} entries matching filters • Total volume: ${Money.fromPaisa(totalPaisa).formatted}',
-          action: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              AppScaleTap(
-                onTap: () => showStatementExportDialog(
-                  context,
-                  transactions: filtered,
-                ),
-                child: OutlinedButton.icon(
-                  onPressed: () => showStatementExportDialog(
-                    context,
-                    transactions: filtered,
-                  ),
-                  icon: const Icon(Icons.file_download_outlined,
-                      size: 15, color: AppTheme.brightEmerald),
-                  label: const Text('Export Statement / CSV',
-                      style: TextStyle(fontSize: 12, color: Colors.white)),
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: AppTheme.surfaceCard,
-                    side: const BorderSide(color: AppTheme.borderColor),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-              ),
-              AppScaleTap(
-                onTap: () => showNoteImportDialog(
-                  context,
-                  people: people,
-                  workspaces: workspaces,
-                  activeWorkspaceName: _activeWorkspaceName,
-                  onImportSuccess: () => setState(() {}),
-                ),
-                child: FilledButton.tonalIcon(
-                  onPressed: () => showNoteImportDialog(
-                    context,
-                    people: people,
-                    workspaces: workspaces,
-                    activeWorkspaceName: _activeWorkspaceName,
-                    onImportSuccess: () => setState(() {}),
-                  ),
-                  icon: const Icon(Icons.document_scanner_rounded,
-                      size: 15, color: AppTheme.brightEmerald),
-                  label: const Text('Import Keep / Notes',
-                      style: TextStyle(fontSize: 12)),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppTheme.glassEmerald,
-                    foregroundColor: Colors.white,
-                    side: BorderSide(
-                        color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-              ),
-              FilledButton.icon(
-                onPressed: () =>
-                    _showAddTransactionDialog(context, people, workspaces),
-                icon: const Icon(Icons.add_rounded, size: 16),
-                label: const Text('Add transaction'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.emerald,
-                  foregroundColor: const Color(0xFF06101B),
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        // Search & Filter Bar
-        Padding(
-          padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 0, wide ? 32 : 16, 12),
-          child: Column(
-            children: [
-              // Search input
-              Container(
-                height: 44,
-                decoration: BoxDecoration(
-                  color: AppTheme.surfaceCard,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppTheme.borderColor),
-                ),
-                child: TextField(
-                  controller: _ledgerSearchController,
-                  style: const TextStyle(fontSize: 13, color: Colors.white),
-                  onChanged: (val) =>
-                      setState(() => _ledgerSearchQuery = val),
-                  decoration: InputDecoration(
-                    hintText:
-                        'Search by note, description, category, or person…',
-                    hintStyle: const TextStyle(
-                        fontSize: 12, color: AppTheme.mutedLight),
-                    prefixIcon: const Icon(Icons.search_rounded,
-                        size: 18, color: AppTheme.brightEmerald),
-                    suffixIcon: _ledgerSearchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear_rounded,
-                                size: 16, color: AppTheme.mutedLight),
-                            onPressed: () {
-                              _ledgerSearchController.clear();
-                              setState(() => _ledgerSearchQuery = '');
-                            },
-                          )
-                        : null,
-                    border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(
-                        vertical: 11, horizontal: 12),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              // Type and Date Filter Chips
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    // Date filters
-                    _buildFilterChip(
-                      label: 'All Time',
-                      isSelected: _ledgerDateFilter == 'all',
-                      onTap: () =>
-                          setState(() => _ledgerDateFilter = 'all'),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Today',
-                      isSelected: _ledgerDateFilter == 'today',
-                      onTap: () =>
-                          setState(() => _ledgerDateFilter = 'today'),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: '7 Days',
-                      isSelected: _ledgerDateFilter == 'week',
-                      onTap: () =>
-                          setState(() => _ledgerDateFilter = 'week'),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: '30 Days',
-                      isSelected: _ledgerDateFilter == 'month',
-                      onTap: () =>
-                          setState(() => _ledgerDateFilter = 'month'),
-                    ),
-                    const SizedBox(width: 12),
-                    Container(
-                      height: 20,
-                      width: 1,
-                      color: AppTheme.borderColor,
-                    ),
-                    const SizedBox(width: 12),
-                    // Type filters
-                    _buildFilterChip(
-                      label: 'All Types',
-                      isSelected: _ledgerFilterType == null,
-                      onTap: () =>
-                          setState(() => _ledgerFilterType = null),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Debt Given',
-                      icon: Icons.north_east_rounded,
-                      isSelected:
-                          _ledgerFilterType == TransactionType.debtGiven,
-                      onTap: () => setState(() => _ledgerFilterType =
-                          _ledgerFilterType == TransactionType.debtGiven
-                              ? null
-                              : TransactionType.debtGiven),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Repayment Received',
-                      icon: Icons.south_west_rounded,
-                      isSelected: _ledgerFilterType ==
-                          TransactionType.repaymentReceived,
-                      onTap: () => setState(() => _ledgerFilterType =
-                          _ledgerFilterType ==
-                                  TransactionType.repaymentReceived
-                              ? null
-                              : TransactionType.repaymentReceived),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Shared Bill',
-                      icon: Icons.call_split_rounded,
-                      isSelected:
-                          _ledgerFilterType == TransactionType.sharedExpense,
-                      onTap: () => setState(() => _ledgerFilterType =
-                          _ledgerFilterType == TransactionType.sharedExpense
-                              ? null
-                              : TransactionType.sharedExpense),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Rent',
-                      icon: Icons.home_work_outlined,
-                      isSelected:
-                          _ledgerFilterType == TransactionType.rentPayment,
-                      onTap: () => setState(() => _ledgerFilterType =
-                          _ledgerFilterType == TransactionType.rentPayment
-                              ? null
-                              : TransactionType.rentPayment),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Expense',
-                      icon: Icons.receipt_long_outlined,
-                      isSelected:
-                          _ledgerFilterType == TransactionType.expense,
-                      onTap: () => setState(() => _ledgerFilterType =
-                          _ledgerFilterType == TransactionType.expense
-                              ? null
-                              : TransactionType.expense),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        // Transactions List
-        Expanded(
-          child: filtered.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 54,
-                          height: 54,
-                          decoration: BoxDecoration(
-                            color: AppTheme.surfaceCard,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: AppTheme.borderColor),
-                          ),
-                          child: const Icon(Icons.receipt_long_outlined,
-                              size: 26, color: AppTheme.mutedLight),
-                        ),
-                        const SizedBox(height: 14),
-                        const Text(
-                          'No transactions match your search or filter.',
-                          style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white),
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'Try resetting the filters or add a new transaction above.',
-                          style: TextStyle(
-                              fontSize: 11, color: AppTheme.mutedLight),
-                        ),
-                        const SizedBox(height: 14),
-                        OutlinedButton(
-                          onPressed: () {
-                            _ledgerSearchController.clear();
-                            setState(() {
-                              _ledgerSearchQuery = '';
-                              _ledgerFilterType = null;
-                              _ledgerDateFilter = 'all';
-                            });
-                          },
-                          child: const Text('Reset filters'),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              : ListView.builder(
-                  padding: EdgeInsets.fromLTRB(
-                    wide ? 28 : 20,
-                    0,
-                    wide ? 32 : 20,
-                    wide ? 28 : FloatingNavigationBar.bottomClearance(context),
-                  ),
-                  itemCount: filtered.length,
-                  itemBuilder: (context, idx) {
-                    final t = filtered[idx];
-                    return _buildEditableTransactionTile(
-                        context, t, people, workspaces);
-                  },
-                ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildFilterChip({
-    required String label,
-    required bool isSelected,
-    required VoidCallback onTap,
-    IconData? icon,
-  }) {
-    return AppScaleTap(
-      onTap: onTap,
-      pressedScale: 0.94,
-      child: AnimatedContainer(
-        duration: AppMotion.shortDuration,
-        curve: AppMotion.curveEnter,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? AppTheme.glassEmerald
-              : AppTheme.surfaceCard,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: isSelected
-                ? AppTheme.brightEmerald.withValues(alpha: 0.6)
-                : AppTheme.borderColor,
-            width: isSelected ? 1.2 : 0.8,
-          ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: AppTheme.emerald.withValues(alpha: 0.2),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(
-                icon,
-                size: 13,
-                color: isSelected ? AppTheme.brightEmerald : AppTheme.mutedLight,
-              ),
-              const SizedBox(width: 6),
-            ],
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color: isSelected ? Colors.white : AppTheme.mutedLight,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildEditableTransactionTile(
-    BuildContext context,
-    LedgerTransaction t,
-    List<Person> people,
-    List<Workspace> workspaces,
-  ) {
-    final party = t.parties.isEmpty
-        ? null
-        : people.where((p) => p.id == t.parties.first.personId).firstOrNull;
-    final ws = t.workspaceId == null
-        ? null
-        : workspaces.where((w) => w.id == t.workspaceId).firstOrNull;
-    final negative = [
-      TransactionType.expense,
-      TransactionType.debtGiven,
-      TransactionType.repaymentGiven,
-    ].contains(t.type);
-
-    return AppScaleTap(
-      onTap: () =>
-          _showEditTransactionDialog(context, t, people, workspaces),
-      pressedScale: 0.98,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: AppTheme.surfaceCard,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppTheme.borderColor, width: 0.8),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: negative
-                    ? AppTheme.amber.withValues(alpha: 0.15)
-                    : AppTheme.glassEmerald,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: negative
-                      ? AppTheme.amber.withValues(alpha: 0.3)
-                      : AppTheme.borderColor,
-                ),
-              ),
-              child: Icon(
-                switch (t.type) {
-                  TransactionType.debtGiven => Icons.north_east_rounded,
-                  TransactionType.repaymentReceived => Icons.south_west_rounded,
-                  TransactionType.rentPayment => Icons.home_work_outlined,
-                  TransactionType.sharedExpense => Icons.call_split_rounded,
-                  _ => Icons.receipt_long_outlined,
-                },
-                color: negative ? AppTheme.amber : AppTheme.brightEmerald,
-                size: 19,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    t.description,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                      color: Colors.white,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 3),
-                  Row(
-                    children: [
-                      Text(
-                        '${party?.name ?? t.category ?? t.type.name} • ${_formatDate(t.date)}',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppTheme.mutedLight,
-                        ),
-                      ),
-                      if (ws != null) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppTheme.darkTeal,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            ws.name,
-                            style: const TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.mutedLight,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  '${negative ? '−' : '+'}${t.amount.formatted}',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: negative ? AppTheme.amber : AppTheme.brightEmerald,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.edit_outlined,
-                        size: 11, color: AppTheme.mutedLight),
-                    SizedBox(width: 2),
-                    Text(
-                      'Edit',
-                      style:
-                          TextStyle(fontSize: 10, color: AppTheme.mutedLight),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -3447,86 +2728,6 @@ class _UdharAppState extends State<UdharApp> {
     );
   }
 
-  Widget _buildTransactionTile(LedgerTransaction t, List<Person> people) {
-    final party = t.parties.isEmpty
-        ? null
-        : people.where((p) => p.id == t.parties.first.personId).firstOrNull;
-    final negative = [
-      TransactionType.expense,
-      TransactionType.debtGiven,
-      TransactionType.repaymentGiven
-    ].contains(t.type);
-
-    return AppScaleTap(
-      pressedScale: 0.98,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: AppTheme.surfaceCard,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppTheme.borderColor, width: 0.8),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color:
-                    negative ? AppTheme.amber.withValues(alpha: 0.15) : AppTheme.glassEmerald,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: negative ? AppTheme.amber.withValues(alpha: 0.3) : AppTheme.borderColor,
-                ),
-              ),
-              child: Icon(
-                switch (t.type) {
-                  TransactionType.debtGiven => Icons.north_east_rounded,
-                  TransactionType.repaymentReceived => Icons.south_west_rounded,
-                  TransactionType.rentPayment => Icons.home_work_outlined,
-                  TransactionType.sharedExpense => Icons.call_split_rounded,
-                  _ => Icons.receipt_long_outlined,
-                },
-                color:
-                    negative ? AppTheme.amber : AppTheme.brightEmerald,
-                size: 18,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(t.description,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w700, fontSize: 13, color: Colors.white),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis),
-                  const SizedBox(height: 3),
-                  Text(
-                    '${party?.name ?? t.category ?? t.type.name} • ${_formatDate(t.date)}',
-                    style:
-                        const TextStyle(fontSize: 11, color: AppTheme.mutedLight),
-                  ),
-                ],
-              ),
-            ),
-            Text(
-              '${negative ? '−' : '+'}${t.amount.formatted}',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-                color:
-                    negative ? AppTheme.amber : AppTheme.brightEmerald,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildPageHeader(String title, String subtitle, {Widget? action}) {
     final wide = MediaQuery.sizeOf(context).width >= 940;
     final titleBlock = Column(
@@ -3565,13 +2766,6 @@ class _UdharAppState extends State<UdharApp> {
               ],
             ),
     );
-  }
-
-  String _formatDate(DateTime d) {
-    final diff = DateTime.now().difference(d).inDays;
-    if (diff == 0) return 'Today';
-    if (diff == 1) return 'Yesterday';
-    return DateFormat('d MMM').format(d);
   }
 
   // Dialogs & Actions
