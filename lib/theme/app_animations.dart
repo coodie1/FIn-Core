@@ -423,6 +423,8 @@ class AnimatedMoneyText extends StatefulWidget {
   final TextAlign? textAlign;
   final int? maxLines;
   final TextOverflow? overflow;
+  final Widget Function(BuildContext context, Money displayMoney, TextStyle style)?
+      builder;
 
   const AnimatedMoneyText({
     super.key,
@@ -436,6 +438,7 @@ class AnimatedMoneyText extends StatefulWidget {
     this.textAlign,
     this.maxLines,
     this.overflow,
+    this.builder,
   });
 
   @override
@@ -555,16 +558,19 @@ class _AnimatedMoneyTextState extends State<AnimatedMoneyText>
     final finalLabel = _format(widget.money.paisa);
 
     if (AppMotion.isReducedMotion(context)) {
+      final child = widget.builder != null
+          ? widget.builder!(context, widget.money, baseStyle)
+          : Text(
+              finalLabel,
+              style: baseStyle,
+              textAlign: widget.textAlign,
+              maxLines: widget.maxLines,
+              overflow: widget.overflow,
+            );
       return Semantics(
         label: finalLabel,
         excludeSemantics: true,
-        child: Text(
-          finalLabel,
-          style: baseStyle,
-          textAlign: widget.textAlign,
-          maxLines: widget.maxLines,
-          overflow: widget.overflow,
-        ),
+        child: child,
       );
     }
 
@@ -574,9 +580,18 @@ class _AnimatedMoneyTextState extends State<AnimatedMoneyText>
       child: AnimatedBuilder(
         animation: _controller,
         builder: (context, _) {
-          final currentText = _controller.isCompleted
-              ? finalLabel
-              : _format(_animation.value.round());
+          final currentPaisa = _controller.isCompleted
+              ? widget.money.paisa
+              : _animation.value.round();
+          if (widget.builder != null) {
+            return widget.builder!(
+              context,
+              Money.fromPaisa(currentPaisa),
+              baseStyle,
+            );
+          }
+          final currentText =
+              _controller.isCompleted ? finalLabel : _format(currentPaisa);
           return Text(
             currentText,
             style: baseStyle,

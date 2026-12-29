@@ -9,6 +9,7 @@ import '../../domain/repositories/repositories.dart';
 import '../reminders/reminder_service.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
+import '../../presentation/home/floating_nav_bar.dart';
 import 'add_recurring_bill_dialog.dart';
 import 'add_shared_expense_dialog.dart';
 import 'settle_debt_dialog.dart';
@@ -28,6 +29,7 @@ class SharedFinanceDashboardView extends StatefulWidget {
     required this.recurringBills,
     this.settlements = const [],
     this.budgets = const [],
+    this.initialSection = 0,
     required this.activeWorkspaceName,
     required this.wide,
     required this.onDataChanged,
@@ -40,6 +42,7 @@ class SharedFinanceDashboardView extends StatefulWidget {
   final List<RecurringBill> recurringBills;
   final List<Settlement> settlements;
   final List<CategoryBudget> budgets;
+  final int initialSection;
   final String activeWorkspaceName;
   final bool wide;
   final VoidCallback onDataChanged;
@@ -297,7 +300,21 @@ class SharedFinanceDashboardView extends StatefulWidget {
 }
 
 class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView> {
-  int _selectedSection = 0; // 0: Overview & Debts, 1: Recurring Bills & Rent, 2: Shared Expenses Ledger
+  late int _selectedSection; // 0: Overview & Debts, 1: Recurring Bills & Rent, 2: Shared Expenses Ledger, 3: Budgets & Analytics
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedSection = widget.initialSection.clamp(0, 3);
+  }
+
+  @override
+  void didUpdateWidget(SharedFinanceDashboardView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.initialSection != widget.initialSection) {
+      _selectedSection = widget.initialSection.clamp(0, 3);
+    }
+  }
 
   String _formatDate(DateTime d) {
     const months = [
@@ -413,7 +430,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
               widget.wide ? 28 : 16,
               0,
               widget.wide ? 32 : 16,
-              widget.wide ? 24 : MediaQuery.paddingOf(context).bottom + 24,
+              widget.wide ? 24 : FloatingNavigationBar.bottomClearance(context),
             ),
             children: [
               // 1. Group Health Summary Cards
