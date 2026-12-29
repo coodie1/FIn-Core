@@ -3,25 +3,68 @@ import '../../core/domain/entities.dart';
 import '../../core/sync/sync_engine.dart';
 import '../../core/sync/sync_models.dart';
 import '../../core/sync/sync_queue.dart';
+import '../../core/workspaces/active_workspace_controller.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../features/budgeting/budget_models.dart';
 import '../../features/reminders/reminder_model.dart';
 import '../../features/shared_expenses/shared_expense_models.dart';
 
+/// Resolves the workspace ID for cloud sync enqueuing.
+///
+/// Guarantees:
+/// - Rejects placeholder IDs (`'default-workspace'`, `'all'`, empty strings) so
+///   synthetic IDs are never enqueued or dispatched to PostgreSQL.
+/// - When [requireCloudUuid] is true (live cloud mode wired by `main.dart`),
+///   requires a valid RFC-4122 server-issued UUID; otherwise returns `null` so
+///   the mutation stays safely saved locally without corrupting the sync queue.
+String? _resolveSyncWorkspaceId({
+  String? entityWorkspaceId,
+  String? Function()? getActiveWorkspaceId,
+  String? explicitFallback,
+  bool requireCloudUuid = false,
+}) {
+  final candidates = <String?>[
+    entityWorkspaceId,
+    getActiveWorkspaceId?.call(),
+    explicitFallback,
+  ];
+  for (final raw in candidates) {
+    final trimmed = raw?.trim();
+    if (trimmed == null || WorkspaceIdValidator.isPlaceholder(trimmed)) {
+      continue;
+    }
+    if (requireCloudUuid && !WorkspaceIdValidator.isValidUuid(trimmed)) {
+      continue;
+    }
+    return trimmed;
+  }
+  return null;
+}
+
 class HybridPersonRepository implements IPersonRepository {
   final IPersonRepository localRepo;
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
-  final String activeWorkspaceId;
+  final String? activeWorkspaceId;
+  final String? Function()? getActiveWorkspaceId;
   final String? Function()? getUserId;
+  final bool requireCloudUuid;
 
   HybridPersonRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
-    this.activeWorkspaceId = 'default-workspace',
+    this.activeWorkspaceId,
+    this.getActiveWorkspaceId,
     this.getUserId,
+    this.requireCloudUuid = false,
   });
+
+  String? _effectiveWorkspaceId() => _resolveSyncWorkspaceId(
+        getActiveWorkspaceId: getActiveWorkspaceId,
+        explicitFallback: activeWorkspaceId,
+        requireCloudUuid: requireCloudUuid,
+      );
 
   @override
   Future<List<Person>> getAll() => localRepo.getAll();
@@ -36,6 +79,10 @@ class HybridPersonRepository implements IPersonRepository {
     if (userId == null || userId.trim().isEmpty) {
       return;
     }
+    final wsId = _effectiveWorkspaceId();
+    if (wsId == null) {
+      return;
+    }
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -45,12 +92,12 @@ class HybridPersonRepository implements IPersonRepository {
       snapshot: person.toJson(),
       clientVersion: 1,
       createdAt: DateTime.now(),
-      workspaceId: activeWorkspaceId,
+      workspaceId: wsId,
       userId: userId,
     );
 
     await syncQueue.enqueue(op);
-    _safeSync(activeWorkspaceId);
+    _safeSync(wsId);
   }
 
   @override
@@ -58,6 +105,10 @@ class HybridPersonRepository implements IPersonRepository {
     await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
+      return;
+    }
+    final wsId = _effectiveWorkspaceId();
+    if (wsId == null) {
       return;
     }
 
@@ -69,12 +120,12 @@ class HybridPersonRepository implements IPersonRepository {
       snapshot: {'id': id, 'is_deleted': true},
       clientVersion: 1,
       createdAt: DateTime.now(),
-      workspaceId: activeWorkspaceId,
+      workspaceId: wsId,
       userId: userId,
     );
 
     await syncQueue.enqueue(op);
-    _safeSync(activeWorkspaceId);
+    _safeSync(wsId);
   }
 
   void _safeSync(String workspaceId) {
@@ -89,12 +140,16 @@ class HybridTransactionRepository implements ITransactionRepository {
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
   final String? Function()? getUserId;
+  final String? Function()? getActiveWorkspaceId;
+  final bool requireCloudUuid;
 
   HybridTransactionRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
     this.getUserId,
+    this.getActiveWorkspaceId,
+    this.requireCloudUuid = false,
   });
 
   @override
@@ -111,7 +166,14 @@ class HybridTransactionRepository implements ITransactionRepository {
     if (userId == null || userId.trim().isEmpty) {
       return;
     }
-    final wsId = transaction.workspaceId ?? 'default-workspace';
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: transaction.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
+      return;
+    }
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -137,7 +199,14 @@ class HybridTransactionRepository implements ITransactionRepository {
     if (userId == null || userId.trim().isEmpty) {
       return;
     }
-    final wsId = existing?.workspaceId ?? 'default-workspace';
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: existing?.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
+      return;
+    }
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -167,12 +236,16 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
   final String? Function()? getUserId;
+  final String? Function()? getActiveWorkspaceId;
+  final bool requireCloudUuid;
 
   HybridSharedExpenseRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
     this.getUserId,
+    this.getActiveWorkspaceId,
+    this.requireCloudUuid = false,
   });
 
   @override
@@ -186,7 +259,14 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
     if (userId == null || userId.trim().isEmpty) {
       return;
     }
-    final wsId = expense.workspaceId ?? 'default-workspace';
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: expense.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
+      return;
+    }
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -214,7 +294,14 @@ class HybridSharedExpenseRepository implements ISharedExpenseRepository {
     if (userId == null || userId.trim().isEmpty) {
       return;
     }
-    final wsId = existing?.workspaceId ?? 'default-workspace';
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: existing?.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
+      return;
+    }
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -317,15 +404,19 @@ class HybridSettlementRepository implements ISettlementRepository {
   final ISettlementRepository localRepo;
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
-  final String activeWorkspaceId;
+  final String? activeWorkspaceId;
+  final String? Function()? getActiveWorkspaceId;
   final String? Function()? getUserId;
+  final bool requireCloudUuid;
 
   HybridSettlementRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
-    this.activeWorkspaceId = 'default-workspace',
+    this.activeWorkspaceId,
+    this.getActiveWorkspaceId,
     this.getUserId,
+    this.requireCloudUuid = false,
   });
 
   @override
@@ -338,6 +429,15 @@ class HybridSettlementRepository implements ISettlementRepository {
     if (userId == null || userId.trim().isEmpty) {
       return;
     }
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: settlement.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      explicitFallback: activeWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
+      return;
+    }
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -347,19 +447,31 @@ class HybridSettlementRepository implements ISettlementRepository {
       snapshot: settlement.toJson(),
       clientVersion: 1,
       createdAt: DateTime.now(),
-      workspaceId: activeWorkspaceId,
+      workspaceId: wsId,
       userId: userId,
     );
 
     await syncQueue.enqueue(op);
-    _safeSync(activeWorkspaceId);
+    _safeSync(wsId);
   }
 
   @override
   Future<void> delete(String id) async {
+    final existing = (await localRepo.getAll())
+        .where((s) => s.id == id)
+        .firstOrNull;
     await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
+      return;
+    }
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: existing?.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      explicitFallback: activeWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
       return;
     }
 
@@ -371,12 +483,12 @@ class HybridSettlementRepository implements ISettlementRepository {
       snapshot: {'id': id, 'is_deleted': true},
       clientVersion: 1,
       createdAt: DateTime.now(),
-      workspaceId: activeWorkspaceId,
+      workspaceId: wsId,
       userId: userId,
     );
 
     await syncQueue.enqueue(op);
-    _safeSync(activeWorkspaceId);
+    _safeSync(wsId);
   }
 
   void _safeSync(String workspaceId) {
@@ -390,15 +502,19 @@ class HybridReminderRepository implements IReminderRepository {
   final IReminderRepository localRepo;
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
-  final String activeWorkspaceId;
+  final String? activeWorkspaceId;
+  final String? Function()? getActiveWorkspaceId;
   final String? Function()? getUserId;
+  final bool requireCloudUuid;
 
   HybridReminderRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
-    this.activeWorkspaceId = 'default-workspace',
+    this.activeWorkspaceId,
+    this.getActiveWorkspaceId,
     this.getUserId,
+    this.requireCloudUuid = false,
   });
 
   @override
@@ -415,6 +531,15 @@ class HybridReminderRepository implements IReminderRepository {
     if (userId == null || userId.trim().isEmpty) {
       return;
     }
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: reminder.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      explicitFallback: activeWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
+      return;
+    }
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -424,19 +549,31 @@ class HybridReminderRepository implements IReminderRepository {
       snapshot: reminder.toJson(),
       clientVersion: 1,
       createdAt: DateTime.now(),
-      workspaceId: activeWorkspaceId,
+      workspaceId: wsId,
       userId: userId,
     );
 
     await syncQueue.enqueue(op);
-    _safeSync(activeWorkspaceId);
+    _safeSync(wsId);
   }
 
   @override
   Future<void> delete(String id) async {
+    final existing = (await localRepo.getAll())
+        .where((r) => r.id == id)
+        .firstOrNull;
     await localRepo.delete(id);
     final userId = getUserId?.call();
     if (userId == null || userId.trim().isEmpty) {
+      return;
+    }
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: existing?.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      explicitFallback: activeWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
       return;
     }
 
@@ -448,12 +585,12 @@ class HybridReminderRepository implements IReminderRepository {
       snapshot: {'id': id, 'is_deleted': true},
       clientVersion: 1,
       createdAt: DateTime.now(),
-      workspaceId: activeWorkspaceId,
+      workspaceId: wsId,
       userId: userId,
     );
 
     await syncQueue.enqueue(op);
-    _safeSync(activeWorkspaceId);
+    _safeSync(wsId);
   }
 
   void _safeSync(String workspaceId) {
@@ -468,6 +605,8 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
   final String? Function()? getUserId;
+  final String? Function()? getActiveWorkspaceId;
+  final bool requireCloudUuid;
   Future<void> _writeChain = Future.value();
 
   HybridRecurringBillRepository({
@@ -475,6 +614,8 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
     required this.syncQueue,
     this.syncEngine,
     this.getUserId,
+    this.getActiveWorkspaceId,
+    this.requireCloudUuid = false,
   });
 
   Future<T> _serializeLocalWrite<T>(Future<T> Function() action) {
@@ -498,7 +639,15 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
       return;
     }
     final existing = await localRepo.getById(bill.id);
-    final wsId = bill.workspaceId ?? existing?.workspaceId ?? 'default-workspace';
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: bill.workspaceId ?? existing?.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
+      await localRepo.save(bill);
+      return;
+    }
 
     final queueInspection = await _inspectAndSupersedeFailedQueueOps(
       entityId: bill.id,
@@ -557,7 +706,15 @@ class HybridRecurringBillRepository implements IRecurringBillRepository {
       return;
     }
     final existing = await localRepo.getById(id);
-    final wsId = existing?.workspaceId ?? 'default-workspace';
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: existing?.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
+      await localRepo.delete(id);
+      return;
+    }
 
     final queueInspection = await _inspectAndSupersedeFailedQueueOps(
       entityId: id,
@@ -690,12 +847,16 @@ class HybridBudgetRepository implements IBudgetRepository {
   final ISyncQueue syncQueue;
   final SyncEngine? syncEngine;
   final String? Function()? getUserId;
+  final String? Function()? getActiveWorkspaceId;
+  final bool requireCloudUuid;
 
   HybridBudgetRepository({
     required this.localRepo,
     required this.syncQueue,
     this.syncEngine,
     this.getUserId,
+    this.getActiveWorkspaceId,
+    this.requireCloudUuid = false,
   });
 
   @override
@@ -713,7 +874,14 @@ class HybridBudgetRepository implements IBudgetRepository {
     if (userId == null || userId.trim().isEmpty) {
       return;
     }
-    final wsId = budget.workspaceId ?? 'default-workspace';
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: budget.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
+      return;
+    }
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -739,7 +907,14 @@ class HybridBudgetRepository implements IBudgetRepository {
     if (userId == null || userId.trim().isEmpty) {
       return;
     }
-    final wsId = existing?.workspaceId ?? 'default-workspace';
+    final wsId = _resolveSyncWorkspaceId(
+      entityWorkspaceId: existing?.workspaceId,
+      getActiveWorkspaceId: getActiveWorkspaceId,
+      requireCloudUuid: requireCloudUuid,
+    );
+    if (wsId == null) {
+      return;
+    }
 
     final op = PendingSyncOperation(
       id: const Uuid().v4(),
@@ -860,8 +1035,12 @@ Future<void> saveSharedExpenseWithTransaction({
     return;
   }
 
-  final wsId =
-      transaction.workspaceId ?? expense.workspaceId ?? 'default-workspace';
+  final wsId = _resolveSyncWorkspaceId(
+    entityWorkspaceId: transaction.workspaceId ?? expense.workspaceId,
+    getActiveWorkspaceId:
+        expRepo.getActiveWorkspaceId ?? txRepo.getActiveWorkspaceId,
+    requireCloudUuid: expRepo.requireCloudUuid || txRepo.requireCloudUuid,
+  );
   final txLocal = txRepo.localRepo;
   final expLocal = expRepo.localRepo;
   final queue = txRepo.syncQueue;
@@ -901,8 +1080,9 @@ Future<void> saveSharedExpenseWithTransaction({
     await expLocal.save(expense);
     expSavedLocally = true;
 
-    // 2. Signed-out local-only mode: never enqueue cloud sync operations.
-    if (!isAuthenticated) {
+    // 2. Signed-out local-only mode OR no authorized cloud workspace ID yet:
+    //    persist locally and never enqueue placeholder IDs.
+    if (!isAuthenticated || wsId == null) {
       return;
     }
 
@@ -1076,7 +1256,7 @@ Future<void> saveSharedExpenseWithTransaction({
                 snapshot: {'id': transaction.id, 'is_deleted': true},
                 clientVersion: 2,
                 createdAt: DateTime.now().add(const Duration(microseconds: 2)),
-                workspaceId: wsId,
+                workspaceId: txOp.workspaceId,
                 userId: userId,
               ),
             );
@@ -1091,7 +1271,7 @@ Future<void> saveSharedExpenseWithTransaction({
                 snapshot: {'id': transaction.id, 'is_deleted': true},
                 clientVersion: 2,
                 createdAt: DateTime.now().add(const Duration(microseconds: 2)),
-                workspaceId: wsId,
+                workspaceId: txOp.workspaceId,
                 userId: userId,
               ),
             );

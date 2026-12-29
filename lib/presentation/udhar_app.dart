@@ -33,6 +33,9 @@ import '../features/budgeting/budget_models.dart';
 import '../core/security/session_security_manager.dart';
 import '../core/security/workspace_access_controller.dart';
 import '../core/sync/sync_engine.dart';
+import '../core/sync/sync_websocket_client.dart';
+import '../core/workspaces/active_workspace_controller.dart';
+import '../core/workspaces/local_data_migration_service.dart';
 import '../features/auth/auth_session_service.dart';
 import '../features/auth/auth_dialogs.dart';
 import '../features/workspaces/invitation_dialogs.dart';
@@ -502,6 +505,7 @@ class _UdharAppState extends State<UdharApp> {
                     return Column(
                       children: [
                         _buildTopBar(context, wide, workspaces),
+                        _buildCloudWorkspaceBanner(context, authService),
                         Expanded(
                           child: _buildMainContent(
                             context,
@@ -823,6 +827,271 @@ class _UdharAppState extends State<UdharApp> {
     );
   }
 
+  Widget _buildCloudWorkspaceBanner(
+    BuildContext context,
+    AuthSessionService authService,
+  ) {
+    if (!authService.isAuthenticated || authService.isMockSession) {
+      return const SizedBox.shrink();
+    }
+
+    ActiveWorkspaceController? wsController;
+    LocalDataMigrationService? migrationService;
+    try {
+      wsController = Provider.of<ActiveWorkspaceController>(context);
+    } on ProviderNotFoundException {
+      wsController = null;
+    }
+    try {
+      migrationService = Provider.of<LocalDataMigrationService>(context, listen: false);
+    } on ProviderNotFoundException {
+      migrationService = null;
+    }
+
+    if (wsController == null) return const SizedBox.shrink();
+    final ctrl = wsController;
+
+    if (ctrl.status == WorkspaceInitStatus.failed ||
+        ctrl.status == WorkspaceInitStatus.accessRevoked ||
+        ctrl.status == WorkspaceInitStatus.sessionExpired) {
+      final isSessionExpired =
+          ctrl.status == WorkspaceInitStatus.sessionExpired;
+      return Container(
+        width: double.infinity,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: Colors.redAccent.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: Colors.redAccent.withValues(alpha: 0.35)),
+        ),
+        child: Row(
+          children: [
+            const Icon(Icons.cloud_off_rounded,
+                size: 18, color: Colors.redAccent),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                ctrl.lastError ??
+                    (isSessionExpired
+                        ? 'Your session expired. Sign in again to resume cloud sync.'
+                        : 'Cloud workspace setup could not complete. Your local data is safe.'),
+                style: const TextStyle(color: Colors.white, fontSize: 12),
+              ),
+            ),
+            const SizedBox(width: 8),
+            TextButton(
+              onPressed: () {
+                if (isSessionExpired) {
+                  AuthDialogs.showLoginModal(context, authService);
+                } else {
+                  ctrl.initializeForCurrentSession(forceRefresh: true);
+                }
+              },
+              child: Text(
+                isSessionExpired ? 'Sign In' : 'Retry',
+                style: const TextStyle(
+                    color: AppTheme.softEmerald, fontWeight: FontWeight.bold),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (ctrl.status == WorkspaceInitStatus.needsSelection &&
+        ctrl.workspaces.isNotEmpty) {
+      return Container(
+        width: double.infinity,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppTheme.amber.withValues(alpha: 0.14),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: AppTheme.amber.withValues(alpha: 0.4)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Select an active cloud workspace for sync:',
+              style: TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: ctrl.workspaces
+                  .map(
+                    (ws) => ActionChip(
+                      backgroundColor: AppTheme.emerald.withValues(alpha: 0.25),
+                      side: const BorderSide(color: AppTheme.emerald),
+                      label: Text(
+                        ws.name,
+                        style: const TextStyle(color: Colors.white, fontSize: 12),
+                      ),
+                      onPressed: () async {
+                        final ok = await ctrl.selectWorkspace(ws.id);
+                        if (ok && mounted) {
+                          setState(() => _activeWorkspaceName = ws.name);
+                        }
+                      },
+                    ),
+                  )
+                  .toList(),
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (ctrl.isReadyForCloudSync && migrationService != null) {
+      final acctId = authService.currentUser?.id;
+      final ws = ctrl.activeWorkspace;
+      if (acctId != null && ws != null) {
+        return FutureBuilder<bool>(
+          future: migrationService.isPromptDismissed(
+            accountId: acctId,
+            targetWorkspaceId: ws.id,
+          ),
+          builder: (ctx, dismissedSnap) {
+            if (dismissedSnap.data != false) return const SizedBox.shrink();
+            return FutureBuilder<LocalDataImportSummary>(
+              future: migrationService!.inspectEligibleLocalData(
+                accountId: acctId,
+                targetWorkspaceId: ws.id,
+              ),
+              builder: (ctx2, sumSnap) {
+                final summary = sumSnap.data;
+                if (summary == null || !summary.hasEligibleRecords) {
+                  return const SizedBox.shrink();
+                }
+                return Container(
+                  width: double.infinity,
+                  margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: AppTheme.surfaceCard,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                        color: AppTheme.emerald.withValues(alpha: 0.45)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        '${summary.totalRecords} local-only record(s) found on this device. Nothing was uploaded automatically.',
+                        style:
+                            const TextStyle(color: Colors.white, fontSize: 12),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          OutlinedButton(
+                            onPressed: () async {
+                              await migrationService!.keepLocal(
+                                accountId: acctId,
+                                targetWorkspaceId: ws.id,
+                              );
+                              if (mounted) setState(() {});
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white70,
+                              side: const BorderSide(color: Colors.white24),
+                            ),
+                            child: const Text('Keep Local'),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton(
+                            onPressed: () => _confirmImportLocalRecords(
+                              migrationService: migrationService!,
+                              accountId: acctId,
+                              workspace: ws,
+                              summary: summary,
+                            ),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: AppTheme.emerald,
+                            ),
+                            child: Text('Import to ${ws.name}'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                );
+              },
+            );
+          },
+        );
+      }
+    }
+
+    return const SizedBox.shrink();
+  }
+
+  Future<void> _confirmImportLocalRecords({
+    required LocalDataMigrationService migrationService,
+    required String accountId,
+    required CloudWorkspaceInfo workspace,
+    required LocalDataImportSummary summary,
+  }) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Import into ${workspace.name}?'),
+        content: Text(
+          'This will queue ${summary.totalRecords} non-demo local record(s) '
+          'for upload to "${workspace.name}". Demo/sample records are never '
+          'uploaded and local originals remain on this device.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            style: FilledButton.styleFrom(backgroundColor: AppTheme.emerald),
+            child: const Text('Import'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    final syncEngine = context.read<SyncEngine>();
+    final result = await migrationService.importToCloudWorkspace(
+      accountId: accountId,
+      targetWorkspaceId: workspace.id,
+    );
+    if (!mounted) return;
+    if (result.success) {
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: AppTheme.emerald,
+          content: Text(
+            'Queued ${result.enqueuedCount} record(s) for sync to ${workspace.name}.',
+          ),
+        ),
+      );
+      syncEngine
+          .synchronize(workspace.id)
+          .catchError((_) => SyncResult(success: false));
+    } else {
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: Colors.redAccent,
+          content: Text(result.errorMessage ?? 'Could not import local records.'),
+        ),
+      );
+    }
+    setState(() {});
+  }
+
   Widget _buildTopBar(
       BuildContext context, bool wide, List<Workspace> workspaces) {
     final names = ['All workspaces', ...workspaces.map((w) => w.name)];
@@ -872,14 +1141,34 @@ class _UdharAppState extends State<UdharApp> {
       ),
     );
 
+    final authForIndicator = context.watch<AuthSessionService>();
+    ActiveWorkspaceController? wsController;
+    SyncWebSocketClient? wsClient;
+    try {
+      wsController = Provider.of<ActiveWorkspaceController>(context);
+    } on ProviderNotFoundException {
+      wsController = null;
+    }
+    try {
+      wsClient = Provider.of<SyncWebSocketClient>(context);
+    } on ProviderNotFoundException {
+      wsClient = null;
+    }
+
+    final resolvedActiveWsId = workspaces
+            .where((w) => w.name == _activeWorkspaceName)
+            .firstOrNull
+            ?.id ??
+        wsController?.activeWorkspaceId ??
+        '';
+
     final syncIndicator = SyncStatusIndicator(
       syncEngine: context.watch<SyncEngine>(),
-      isAuthenticated: context.watch<AuthSessionService>().isAuthenticated,
-      activeWorkspaceId: workspaces
-              .where((w) => w.name == _activeWorkspaceName)
-              .firstOrNull
-              ?.id ??
-          'default-workspace',
+      isAuthenticated: authForIndicator.isAuthenticated,
+      isSigningIn: authForIndicator.isLoading && !authForIndicator.isAuthenticated,
+      workspaceController: wsController,
+      wsClient: wsClient,
+      activeWorkspaceId: resolvedActiveWsId,
     );
 
     final workspaceActions = <Widget>[

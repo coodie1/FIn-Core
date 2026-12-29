@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
+import '../../core/workspaces/active_workspace_controller.dart';
 import '../../domain/repositories/repositories.dart';
 
 /// Cloud-direct repository implementation that communicates with the UdharBook Cloud API.
@@ -24,7 +25,15 @@ class CloudTransactionRepository implements ITransactionRepository {
 
   @override
   Future<List<LedgerTransaction>> getAll({String? workspaceId}) async {
-    final uri = Uri.parse('$baseUrl/api/v1/workspaces/${workspaceId ?? "default-workspace"}/transactions');
+    final wsId = workspaceId?.trim();
+    if (wsId == null || WorkspaceIdValidator.isPlaceholder(wsId)) {
+      throw ArgumentError.value(
+        workspaceId,
+        'workspaceId',
+        'A valid server workspace ID is required to fetch cloud transactions.',
+      );
+    }
+    final uri = Uri.parse('$baseUrl/api/v1/workspaces/$wsId/transactions');
     final res = await _client.get(uri, headers: _headers);
     if (res.statusCode != 200) return [];
 
@@ -65,13 +74,21 @@ class CloudTransactionRepository implements ITransactionRepository {
 
   @override
   Future<void> save(LedgerTransaction transaction) async {
+    final wsId = transaction.workspaceId?.trim();
+    if (wsId == null || WorkspaceIdValidator.isPlaceholder(wsId)) {
+      throw ArgumentError.value(
+        transaction.workspaceId,
+        'transaction.workspaceId',
+        'A valid server workspace ID is required to save a cloud transaction.',
+      );
+    }
     final uri = Uri.parse('$baseUrl/api/v1/transactions');
     await _client.post(
       uri,
       headers: _headers,
       body: jsonEncode({
         'id': transaction.id,
-        'workspace_id': transaction.workspaceId ?? 'default-workspace',
+        'workspace_id': wsId,
         'type': transaction.type.name,
         'description': transaction.description,
         'amount_paisa': transaction.amount.paisa,
