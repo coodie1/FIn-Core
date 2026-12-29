@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 
 import '../../../core/domain/money.dart';
+import '../../../theme/app_animations.dart';
 import '../../../theme/app_theme.dart';
 import '../budget_models.dart';
 
@@ -137,16 +138,20 @@ class DailyBurnTrendChart extends StatelessWidget {
           ),
           const SizedBox(height: 24),
           // Chart Canvas
-          SizedBox(
-            height: 180,
-            width: double.infinity,
-            child: CustomPaint(
-              painter: _BurnChartPainter(
-                points: dailyTrends,
-                totalBudgetPaisa: totalBudget.paisa,
-                maxPaisa: maxCumulativePaisa > 0 ? maxCumulativePaisa : 1,
-                currentDay: currentDay,
-                paceColor: paceColor,
+          AnimatedChartReveal(
+            replayKey: '$year-$month-$currentSpendPaisa-${totalBudget.paisa}',
+            builder: (context, progress) => SizedBox(
+              height: 180,
+              width: double.infinity,
+              child: CustomPaint(
+                painter: _BurnChartPainter(
+                  points: dailyTrends,
+                  totalBudgetPaisa: totalBudget.paisa,
+                  maxPaisa: maxCumulativePaisa > 0 ? maxCumulativePaisa : 1,
+                  currentDay: currentDay,
+                  paceColor: paceColor,
+                  revealProgress: progress,
+                ),
               ),
             ),
           ),
@@ -201,6 +206,7 @@ class _BurnChartPainter extends CustomPainter {
     required this.maxPaisa,
     required this.currentDay,
     required this.paceColor,
+    this.revealProgress = 1.0,
   });
 
   final List<DailySpendPoint> points;
@@ -208,6 +214,7 @@ class _BurnChartPainter extends CustomPainter {
   final int maxPaisa;
   final int currentDay;
   final Color paceColor;
+  final double revealProgress;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -292,42 +299,53 @@ class _BurnChartPainter extends CustomPainter {
       fillPath.lineTo(getX(activePoints.last.day), paddingTop + chartHeight);
       fillPath.close();
 
-      // Fill Gradient under curve
-      final fillPaint = Paint()
-        ..shader = LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            paceColor.withValues(alpha: 0.28),
-            paceColor.withValues(alpha: 0.0),
-          ],
-        ).createShader(Rect.fromLTWH(paddingLeft, paddingTop, chartWidth, chartHeight));
+      // Progressive left-to-right sweep reveal for fill & curve
+      final clamped = revealProgress.clamp(0.0, 1.0);
+      final revealRight = paddingLeft + (chartWidth * clamped);
+      final fillAlpha = ((clamped - 0.15) / 0.85).clamp(0.0, 1.0);
 
-      canvas.drawPath(fillPath, fillPaint);
+      canvas.save();
+      canvas.clipRect(Rect.fromLTRB(0, 0, revealRight + 12, size.height));
 
-      // Line Stroke
+      if (fillAlpha > 0) {
+        final fillPaint = Paint()
+          ..shader = LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              paceColor.withValues(alpha: 0.28 * fillAlpha),
+              paceColor.withValues(alpha: 0.0),
+            ],
+          ).createShader(
+            Rect.fromLTWH(paddingLeft, paddingTop, chartWidth, chartHeight),
+          );
+        canvas.drawPath(fillPath, fillPaint);
+      }
+
       final strokePaint = Paint()
         ..color = paceColor
         ..style = PaintingStyle.stroke
         ..strokeWidth = 2.5
         ..strokeCap = StrokeCap.round;
-
       canvas.drawPath(path, strokePaint);
+      canvas.restore();
 
-      // Current Day Pulse Point
+      // Current Day Pulse Point reveals smoothly as line arrives
       final lastPoint = activePoints.last;
       final curX = getX(lastPoint.day);
       final curY = getY(lastPoint.cumulativeAmount.paisa);
+      final dotScale = ((clamped - 0.72) / 0.28).clamp(0.0, 1.0);
+      if (dotScale > 0) {
+        final haloPaint = Paint()
+          ..color = paceColor.withValues(alpha: 0.3 * dotScale)
+          ..style = PaintingStyle.fill;
+        canvas.drawCircle(Offset(curX, curY), 7 * dotScale, haloPaint);
 
-      final haloPaint = Paint()
-        ..color = paceColor.withValues(alpha: 0.3)
-        ..style = PaintingStyle.fill;
-      canvas.drawCircle(Offset(curX, curY), 7, haloPaint);
-
-      final dotPaint = Paint()
-        ..color = Colors.white
-        ..style = PaintingStyle.fill;
-      canvas.drawCircle(Offset(curX, curY), 3.5, dotPaint);
+        final dotPaint = Paint()
+          ..color = Colors.white.withValues(alpha: dotScale)
+          ..style = PaintingStyle.fill;
+        canvas.drawCircle(Offset(curX, curY), 3.5 * dotScale, dotPaint);
+      }
     }
 
     // Draw Day X-Axis labels
@@ -336,7 +354,11 @@ class _BurnChartPainter extends CustomPainter {
     for (final day in daysToLabel) {
       textPainter.text = TextSpan(
         text: 'Day $day',
-        style: const TextStyle(fontSize: 10, color: AppTheme.mutedLight),
+        style: const TextStyle(
+          fontFamily: AppTheme.fontFamily,
+          fontSize: 10,
+          color: AppTheme.mutedLight,
+        ),
       );
       textPainter.layout();
       textPainter.paint(
@@ -350,6 +372,7 @@ class _BurnChartPainter extends CustomPainter {
   bool shouldRepaint(covariant _BurnChartPainter oldDelegate) {
     return oldDelegate.currentDay != currentDay ||
         oldDelegate.totalBudgetPaisa != totalBudgetPaisa ||
-        oldDelegate.maxPaisa != maxPaisa;
+        oldDelegate.maxPaisa != maxPaisa ||
+        oldDelegate.revealProgress != revealProgress;
   }
 }

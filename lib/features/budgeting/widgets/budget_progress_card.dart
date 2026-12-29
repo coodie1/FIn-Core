@@ -197,23 +197,35 @@ class BudgetProgressCard extends StatelessWidget {
                     width: double.infinity,
                     color: Colors.white.withValues(alpha: 0.08),
                   ),
-                  FractionallySizedBox(
-                    widthFactor: clampedRatio,
-                    child: Container(
-                      height: 8,
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: [
-                            barColor.withValues(alpha: 0.7),
-                            barColor,
+                  TweenAnimationBuilder<double>(
+                    tween: Tween<double>(
+                      begin: 0.0,
+                      end: clampedRatio,
+                    ),
+                    duration: AppMotion.isReducedMotion(context)
+                        ? Duration.zero
+                        : AppDurations.chart,
+                    curve: AppCurves.decelerate,
+                    builder: (context, animatedRatio, _) =>
+                        FractionallySizedBox(
+                      widthFactor: animatedRatio.clamp(0.0, 1.0),
+                      child: Container(
+                        height: 8,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(6),
+                          gradient: LinearGradient(
+                            colors: [
+                              barColor.withValues(alpha: 0.7),
+                              barColor,
+                            ],
+                          ),
+                          boxShadow: [
+                            BoxShadow(
+                              color: barColor.withValues(alpha: 0.35),
+                              blurRadius: 4,
+                            ),
                           ],
                         ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: barColor.withValues(alpha: 0.4),
-                            blurRadius: 4,
-                          ),
-                        ],
                       ),
                     ),
                   ),

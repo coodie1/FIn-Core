@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../../core/sync/sync_engine.dart';
 import '../../core/sync/sync_models.dart';
+import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import 'conflict_resolution_dialog.dart';
 
@@ -167,30 +168,33 @@ class SyncStatusIndicator extends StatelessWidget {
             width: 1,
           ),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (display.showSpinner)
-              SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(display.fgColor),
+        child: AnimatedStateSwitcher(
+          child: Row(
+            key: ValueKey<String>('${display.stateText}-${display.label}'),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (display.showSpinner)
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(display.fgColor),
+                  ),
+                )
+              else
+                Icon(display.icon, size: 15, color: display.fgColor),
+              const SizedBox(width: 6),
+              Text(
+                display.label,
+                style: TextStyle(
+                  color: display.fgColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
                 ),
-              )
-            else
-              Icon(display.icon, size: 15, color: display.fgColor),
-            const SizedBox(width: 6),
-            Text(
-              display.label,
-              style: TextStyle(
-                color: display.fgColor,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

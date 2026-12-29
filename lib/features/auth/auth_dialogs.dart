@@ -2,6 +2,7 @@ import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../core/security/session_security_manager.dart';
+import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import 'auth_session_service.dart';
 
@@ -356,15 +357,17 @@ class _AuthSheetState extends State<_AuthSheet> {
               ),
               const SizedBox(height: 16),
 
-              if (_view == _AuthSheetView.verifyEmail) ...[
-                _buildVerifyEmailView(),
-              ] else if (_view == _AuthSheetView.forgotPassword) ...[
-                _buildForgotPasswordView(),
-              ] else if (_view == _AuthSheetView.accountConflict) ...[
-                _buildAccountConflictView(),
-              ] else ...[
-                _buildCredentialsView(),
-              ],
+              AnimatedStateSwitcher(
+                child: KeyedSubtree(
+                  key: ValueKey<_AuthSheetView>(_view),
+                  child: switch (_view) {
+                    _AuthSheetView.verifyEmail => _buildVerifyEmailView(),
+                    _AuthSheetView.forgotPassword => _buildForgotPasswordView(),
+                    _AuthSheetView.accountConflict => _buildAccountConflictView(),
+                    _ => _buildCredentialsView(),
+                  },
+                ),
+              ),
             ],
           ),
         ),

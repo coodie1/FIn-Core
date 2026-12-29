@@ -790,13 +790,18 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
 
   Widget _buildSectionTabs() {
     return Container(
-      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: AppTheme.surfaceCard,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppTheme.borderColor),
       ),
-      child: Row(
+      child: AnimatedSelectionIndicator(
+        selectedIndex: _selectedSection,
+        itemCount: 4,
+        pillColor: AppTheme.emerald.withValues(alpha: 0.24),
+        borderColor: AppTheme.emerald.withValues(alpha: 0.45),
+        borderRadius: 12,
+        padding: const EdgeInsets.all(4),
         children: [
           _buildNavTab(
             index: 0,
@@ -916,41 +921,37 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
     required String label,
   }) {
     final isSelected = _selectedSection == index;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => setState(() => _selectedSection = index),
-        child: AnimatedContainer(
-          duration: AppMotion.shortDuration,
-          curve: AppMotion.curveEnter,
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? AppTheme.emerald.withValues(alpha: 0.3)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
-            border: isSelected
-                ? Border.all(color: AppTheme.emerald.withValues(alpha: 0.5))
-                : null,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
+    return PressableScale(
+      onTap: () => setState(() => _selectedSection = index),
+      enableHaptics: false,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            AnimatedScale(
+              scale: isSelected ? 1.08 : 1.0,
+              duration: AppDurations.small,
+              curve: AppCurves.enter,
+              child: Icon(
                 icon,
                 size: 16,
                 color: isSelected ? AppTheme.brightEmerald : AppTheme.mutedLight,
               ),
-              const SizedBox(width: 8),
-              Text(
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
                 label,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12,
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                  color: isSelected ? Colors.white : AppTheme.mutedLight,
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                  color: isSelected ? AppTheme.textPrimary : AppTheme.mutedLight,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );

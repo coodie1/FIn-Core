@@ -134,67 +134,68 @@ class _SpendingDonutChartState extends State<SpendingDonutChart> {
           Row(
             children: [
               // Donut Ring Canvas
-              SizedBox(
-                width: 170,
-                height: 170,
-                child: Stack(
-                  alignment: Alignment.center,
-                  children: [
-                    CustomPaint(
-                      size: const Size(170, 170),
-                      painter: _DonutChartPainter(
-                        entries: entries,
-                        totalPaisa: totalPaisa,
-                        palette: SpendingDonutChart.palette,
-                        selectedIndex: _hoveredIndex,
+              AnimatedChartReveal(
+                replayKey: totalPaisa,
+                builder: (context, progress) => SizedBox(
+                  width: 170,
+                  height: 170,
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      CustomPaint(
+                        size: const Size(170, 170),
+                        painter: _DonutChartPainter(
+                          entries: entries,
+                          totalPaisa: totalPaisa,
+                          palette: SpendingDonutChart.palette,
+                          selectedIndex: _hoveredIndex,
+                          revealProgress: progress,
+                        ),
                       ),
-                    ),
-                    // Center Info
-                    Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          selectedEntry != null
-                              ? selectedEntry.key
-                              : 'Total Spent',
-                          textAlign: TextAlign.center,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w600,
-                            color: AppTheme.mutedLight,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          selectedEntry != null
-                              ? selectedEntry.value.formatted
-                              : widget.totalSpent.formatted,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                            color: selectedEntry != null
-                                ? SpendingDonutChart
-                                    .palette[_hoveredIndex! %
-                                        SpendingDonutChart.palette.length]
-                                : Colors.white,
-                          ),
-                        ),
-                        if (selectedEntry != null) ...[
-                          const SizedBox(height: 2),
+                      // Center Info
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
                           Text(
-                            '${((selectedEntry.value.paisa / totalPaisa) * 100).toStringAsFixed(1)}%',
+                            selectedEntry != null
+                                ? selectedEntry.key
+                                : 'Total Spent',
+                            textAlign: TextAlign.center,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                              color: AppTheme.brightEmerald,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                              color: AppTheme.mutedLight,
                             ),
                           ),
+                          const SizedBox(height: 2),
+                          AnimatedMoneyText(
+                            money: selectedEntry?.value ?? widget.totalSpent,
+                            style: TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w500,
+                              color: selectedEntry != null
+                                  ? SpendingDonutChart.palette[_hoveredIndex! %
+                                      SpendingDonutChart.palette.length]
+                                  : AppTheme.textPrimary,
+                            ),
+                          ),
+                          if (selectedEntry != null) ...[
+                            const SizedBox(height: 2),
+                            Text(
+                              '${((selectedEntry.value.paisa / totalPaisa) * 100).toStringAsFixed(1)}%',
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: AppTheme.brightEmerald,
+                              ),
+                            ),
+                          ],
                         ],
-                      ],
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(width: 20),
@@ -297,28 +298,41 @@ class _DonutChartPainter extends CustomPainter {
     required this.totalPaisa,
     required this.palette,
     this.selectedIndex,
+    this.revealProgress = 1.0,
   });
 
   final List<MapEntry<String, Money>> entries;
   final int totalPaisa;
   final List<Color> palette;
   final int? selectedIndex;
+  final double revealProgress;
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (totalPaisa <= 0 || entries.isEmpty) return;
+    if (totalPaisa <= 0 || entries.isEmpty || revealProgress <= 0) return;
 
     final center = Offset(size.width / 2, size.height / 2);
     const strokeWidth = 18.0;
     final radius = (size.width - strokeWidth) / 2;
 
     double startAngle = -math.pi / 2;
+    final maxTotalSweep = 2 * math.pi * revealProgress.clamp(0.0, 1.0);
+    double sweptSoFar = 0;
 
     for (int i = 0; i < entries.length; i++) {
       final item = entries[i];
-      final sweepAngle = (item.value.paisa / totalPaisa) * 2 * math.pi;
+      final fullSweep = (item.value.paisa / totalPaisa) * 2 * math.pi;
+      final remaining = maxTotalSweep - sweptSoFar;
+      if (remaining <= 0) break;
+      final sweepAngle = math.min(fullSweep, remaining);
       final isSelected = selectedIndex == i;
       final color = palette[i % palette.length];
+      final drawSweep = sweepAngle - 0.04;
+      if (drawSweep <= 0) {
+        startAngle += fullSweep;
+        sweptSoFar += sweepAngle;
+        continue;
+      }
 
       final paint = Paint()
         ..color = isSelected ? color : color.withValues(alpha: 0.85)
@@ -326,17 +340,16 @@ class _DonutChartPainter extends CustomPainter {
         ..strokeWidth = isSelected ? strokeWidth + 4 : strokeWidth
         ..strokeCap = StrokeCap.butt;
 
-      // Glow effect for selected slice
       if (isSelected) {
         final glowPaint = Paint()
-          ..color = color.withValues(alpha: 0.4)
+          ..color = color.withValues(alpha: 0.35)
           ..style = PaintingStyle.stroke
           ..strokeWidth = strokeWidth + 8
           ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 6);
         canvas.drawArc(
           Rect.fromCircle(center: center, radius: radius),
           startAngle + 0.02,
-          sweepAngle - 0.04,
+          drawSweep,
           false,
           glowPaint,
         );
@@ -345,18 +358,20 @@ class _DonutChartPainter extends CustomPainter {
       canvas.drawArc(
         Rect.fromCircle(center: center, radius: radius),
         startAngle + 0.02,
-        sweepAngle - 0.04,
+        drawSweep,
         false,
         paint,
       );
 
-      startAngle += sweepAngle;
+      startAngle += fullSweep;
+      sweptSoFar += sweepAngle;
     }
   }
 
   @override
   bool shouldRepaint(covariant _DonutChartPainter oldDelegate) {
     return oldDelegate.selectedIndex != selectedIndex ||
-        oldDelegate.totalPaisa != totalPaisa;
+        oldDelegate.totalPaisa != totalPaisa ||
+        oldDelegate.revealProgress != revealProgress;
   }
 }
