@@ -418,6 +418,7 @@ class AnimatedMoneyText extends StatefulWidget {
   final String? prefix;
   final Duration duration;
   final bool animateFromZeroOnMount;
+  final int? initialPaisa;
   final bool concealed;
   final String concealedText;
   final TextAlign? textAlign;
@@ -433,6 +434,7 @@ class AnimatedMoneyText extends StatefulWidget {
     this.prefix,
     this.duration = AppDurations.counter,
     this.animateFromZeroOnMount = true,
+    this.initialPaisa,
     this.concealed = false,
     this.concealedText = '••••',
     this.textAlign,
@@ -456,8 +458,8 @@ class _AnimatedMoneyTextState extends State<AnimatedMoneyText>
   void initState() {
     super.initState();
     _controller = AnimationController(vsync: this, duration: widget.duration);
-    _displayedPaisa =
-        widget.animateFromZeroOnMount ? 0 : widget.money.paisa.toDouble();
+    _displayedPaisa = widget.initialPaisa?.toDouble() ??
+        (widget.animateFromZeroOnMount ? 0 : widget.money.paisa.toDouble());
     _animation = AlwaysStoppedAnimation<double>(_displayedPaisa);
     _controller.addListener(() {
       _displayedPaisa = _animation.value;
@@ -503,8 +505,11 @@ class _AnimatedMoneyTextState extends State<AnimatedMoneyText>
       return;
     }
 
-    final start =
-        (isInitial && widget.animateFromZeroOnMount) ? 0.0 : _displayedPaisa;
+    final start = widget.initialPaisa != null && isInitial
+        ? widget.initialPaisa!.toDouble()
+        : (isInitial && widget.animateFromZeroOnMount)
+            ? 0.0
+            : _displayedPaisa;
     if (start == targetPaisa) {
       _displayedPaisa = targetPaisa;
       _animation = AlwaysStoppedAnimation<double>(targetPaisa);

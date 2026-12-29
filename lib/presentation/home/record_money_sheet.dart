@@ -1,24 +1,28 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../features/nlp/draft_transaction.dart';
 import '../../features/nlp/llm_gateway.dart';
+import '../../features/nlp/multi_payer_split.dart';
 import '../../features/nlp/rule_based_parser.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
+import 'shared_ui.dart';
 
 enum RecordMoneyMode { manual, quick }
 
 /// Unified "Record money" modal bottom sheet combining:
-/// - **Manual entry**: full transaction fields, direction/type, contact
-///   creation inline (no dead end when contacts are empty), date, category,
-///   notes, workspace, validation, and integer-paisa precision.
-/// - **Quick entry**: natural-language parsing using the existing
-///   [RuleBasedParser] and optional [ILlmGateway] proxy, with plain-language
-///   wording (no AI/sparkle/chatbot branding) and mandatory draft review &
-///   confirmation before saving.
+/// - **Manual entry**: streamlined fast-entry form (`Gave`/`Received` + other
+///   types, large visual-focus amount input, searchable contact selector with
+///   inline New contact, description, visible date & workspace context,
+///   collapsible `More details`, and pinned Save button above keyboard).
+/// - **Quick entry**: natural-language parsing using [RuleBasedParser] +
+///   optional [ILlmGateway], explicit partial-name contact suggestions (never
+///   silently binding ambiguous matches), single-transaction draft review, and
+///   **full restored multi-payer split breakdown & persistence**.
 Future<bool> showRecordMoneySheet(
   BuildContext context, {
   required List<Person> people,
@@ -29,12 +33,6 @@ Future<bool> showRecordMoneySheet(
   String? initialDescription,
   String? initialQuickText,
   String? initialCategory,
-  Future<void> Function(
-    DraftTransaction draft,
-    Money amount,
-    NlpIntent intent,
-    Person? person,
-  )? onConfirmQuickDraft,
   VoidCallback? onSaved,
 }) async {
   final result = await showModalBottomSheet<bool>(
@@ -89,13 +87,10 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
   final _scrollController = ScrollController();
   final _draftKey = GlobalKey();
 
-  // Mode
   late RecordMoneyMode _mode;
-
-  // Contacts list (supports adding a person inline without closing the sheet)
   late List<Person> _people;
 
-  // Manual entry controllers & state (preserved when switching tabs)
+  // Manual entry state
   late final TextEditingController _amountCtrl;
   late final TextEditingController _descCtrl;
   late final TextEditingController _notesCtrl;
@@ -104,11 +99,13 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
   String? _selectedPersonId;
   String? _selectedWorkspaceId;
   DateTime _selectedDate = DateTime.now();
+  bool _moreDetailsExpanded = false;
 
-  // Quick entry controllers & state (preserved when switching tabs)
+  // Quick entry state
   late final TextEditingController _quickCtrl;
   DraftTransaction? _draft;
   String? _draftPersonName;
+  String? _explicitPersonId; // Set only when user confirms an existing contact
   Money? _draftAmount;
   NlpIntent? _draftIntent;
   String? _quickError;
@@ -133,6 +130,11 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
     _notesCtrl = TextEditingController();
     _categoryCtrl = TextEditingController(text: widget.initialCategory ?? '');
     _quickCtrl = TextEditingController(text: widget.initialQuickText ?? '');
+
+    if (widget.initialCategory != null &&
+        widget.initialCategory!.trim().isNotEmpty) {
+      _moreDetailsExpanded = true;
+    }
 
     if (widget.initialQuickText != null &&
         widget.initialQuickText!.trim().isNotEmpty) {
@@ -173,16 +175,23 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
     if (text.isEmpty) {
       setState(() {
         _draft = null;
-        _quickError = 'Enter a short description, e.g. "Gave Ali Rs 5,000 for dinner".';
+        _explicitPersonId = null;
+        _quickError =
+            'Enter a short description, e.g. "Gave Ali Rs 5,000 for dinner".';
       });
       return;
     }
 
     final parsed = _parser.parse(text);
+    final match = parsed.personName != null
+        ? findContactSuggestions(parsed.personName!, _people)
+        : (exactMatch: null, suggestions: const <Person>[]);
+
     setState(() {
       _quickError = null;
       _draft = parsed;
       _draftPersonName = parsed.personName;
+      _explicitPersonId = match.exactMatch?.id;
       _draftAmount = parsed.amount;
       _draftIntent = parsed.intent;
     });
@@ -198,9 +207,13 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
       );
       if (!mounted || _quickCtrl.text.trim() != text) return;
       if (suggestion != null) {
+        final sMatch = suggestion.personName != null
+            ? findContactSuggestions(suggestion.personName!, _people)
+            : (exactMatch: null, suggestions: const <Person>[]);
         setState(() {
           _draft = suggestion;
           _draftPersonName = suggestion.personName;
+          _explicitPersonId = sMatch.exactMatch?.id;
           _draftAmount = suggestion.amount;
           _draftIntent = suggestion.intent;
         });
@@ -211,6 +224,25 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
     } finally {
       if (mounted) setState(() => _parsing = false);
     }
+  }
+
+  void _updateMultiSplit(MultiPayerSplit updated) {
+    final current = _draft;
+    if (current == null) return;
+    setState(() {
+      _draft = DraftTransaction(
+        rawText: current.rawText,
+        intent: current.intent,
+        amount: updated.totalAmount,
+        personName: current.personName,
+        description: current.description,
+        workspaceHint: current.workspaceHint,
+        date: current.date,
+        missingFields: current.missingFields,
+        confidence: 0.95,
+        multiPayerSplit: updated,
+      );
+    });
   }
 
   Future<void> _addPersonInline({String? suggestedName}) async {
@@ -238,15 +270,13 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
               final clean = nameCtrl.text.trim();
               if (clean.isEmpty) return;
               final person = Person(name: clean);
+              final messenger = ScaffoldMessenger.of(context);
               try {
-                final messenger = ScaffoldMessenger.of(context);
                 await context.read<IPersonRepository>().save(person);
                 if (dialogCtx.mounted) Navigator.pop(dialogCtx, person);
-                if (!dialogCtx.mounted) return;
-                messenger.clearSnackBars();
               } catch (e) {
-                if (dialogCtx.mounted) {
-                  ScaffoldMessenger.of(dialogCtx).showSnackBar(
+                if (mounted) {
+                  messenger.showSnackBar(
                     SnackBar(content: Text('Could not add contact: $e')),
                   );
                 }
@@ -263,7 +293,168 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
         _people = [..._people, created];
         _selectedPersonId = created.id;
         _draftPersonName = created.name;
+        _explicitPersonId = created.id;
+        _quickError = null;
       });
+    }
+  }
+
+  Future<void> _pickContactSearchable() async {
+    final t = AppTheme.tokensOf(context);
+    final searchCtrl = TextEditingController();
+    final picked = await showModalBottomSheet<({String? personId, bool addNew})>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      builder: (pickerCtx) => StatefulBuilder(
+        builder: (ctx, setPicker) {
+          final q = searchCtrl.text.trim().toLowerCase();
+          final matches = _people
+              .where((p) =>
+                  q.isEmpty ||
+                  p.name.toLowerCase().contains(q) ||
+                  (p.phone ?? '').toLowerCase().contains(q))
+              .toList();
+          return Padding(
+            padding: EdgeInsets.only(
+              bottom: MediaQuery.viewInsetsOf(ctx).bottom,
+            ),
+            child: Container(
+              constraints: BoxConstraints(
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.72,
+              ),
+              decoration: BoxDecoration(
+                color: t.elevatedSurface,
+                borderRadius:
+                    const BorderRadius.vertical(top: Radius.circular(24)),
+                border: Border.all(color: t.borderStandard),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'Select contact',
+                            style: TextStyle(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w600,
+                              color: t.textPrimary,
+                            ),
+                          ),
+                        ),
+                        TextButton.icon(
+                          onPressed: () => Navigator.pop(
+                            pickerCtx,
+                            (personId: null, addNew: true),
+                          ),
+                          icon: const Icon(Icons.add_rounded, size: 17),
+                          label: const Text('New'),
+                        ),
+                      ],
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    child: TextField(
+                      controller: searchCtrl,
+                      onChanged: (_) => setPicker(() {}),
+                      decoration: const InputDecoration(
+                        hintText: 'Search contacts',
+                        isDense: true,
+                        prefixIcon: Icon(Icons.search_rounded, size: 19),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Flexible(
+                    child: ListView(
+                      shrinkWrap: true,
+                      padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                      children: [
+                        ListTile(
+                          leading: Icon(
+                            Icons.person_off_outlined,
+                            color: t.textMuted,
+                            size: 20,
+                          ),
+                          title: Text(
+                            'None / General',
+                            style: TextStyle(color: t.textSecondary),
+                          ),
+                          trailing: _selectedPersonId == null
+                              ? Icon(Icons.check_rounded, color: t.primaryBlue)
+                              : null,
+                          onTap: () => Navigator.pop(
+                            pickerCtx,
+                            (personId: null, addNew: false),
+                          ),
+                        ),
+                        ...matches.map((p) {
+                          final active = _selectedPersonId == p.id;
+                          return ListTile(
+                            leading: CircleAvatar(
+                              radius: 17,
+                              backgroundColor: t.inputBackground,
+                              child: Text(
+                                avatarInitials(p.name),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: t.lightBlue,
+                                ),
+                              ),
+                            ),
+                            title: Text(
+                              p.name,
+                              style: TextStyle(
+                                color: t.textPrimary,
+                                fontWeight: active
+                                    ? FontWeight.w600
+                                    : FontWeight.w400,
+                              ),
+                            ),
+                            subtitle: p.phone != null && p.phone!.isNotEmpty
+                                ? Text(
+                                    p.phone!,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: t.textMuted,
+                                    ),
+                                  )
+                                : null,
+                            trailing: active
+                                ? Icon(
+                                    Icons.check_rounded,
+                                    color: t.primaryBlue,
+                                  )
+                                : null,
+                            onTap: () => Navigator.pop(
+                              pickerCtx,
+                              (personId: p.id, addNew: false),
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+    searchCtrl.dispose();
+    if (picked == null || !mounted) return;
+    if (picked.addNew) {
+      await _addPersonInline();
+    } else {
+      setState(() => _selectedPersonId = picked.personId);
     }
   }
 
@@ -342,28 +533,35 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
 
   Future<void> _saveQuickDraft() async {
     final d = _draft;
-    final amount = _draftAmount ?? d?.amount;
-    final intent = _draftIntent ?? d?.intent ?? NlpIntent.ambiguous;
-    final personName = (_draftPersonName ?? d?.personName ?? '').trim();
-    if (d == null || amount == null || amount.paisa <= 0) {
+    if (d == null) return;
+    if (d.multiPayerSplit != null) {
+      final result = d.multiPayerSplit!.calculateSettlement();
+      if (result != null) {
+        await _saveMultiPayerSplit(result, d.multiPayerSplit!);
+      }
+      return;
+    }
+
+    final amount = _draftAmount ?? d.amount;
+    final intent = _draftIntent ?? d.intent;
+    if (amount == null || amount.paisa <= 0) {
       setState(() => _quickError = 'Enter or select an amount before saving.');
       return;
     }
 
-    final matchedPerson = personName.isEmpty
-        ? null
-        : _people
-            .where((p) => p.name.toLowerCase() == personName.toLowerCase())
-            .firstOrNull;
-
+    final matchedPerson = _explicitPersonId != null
+        ? _people.where((p) => p.id == _explicitPersonId).firstOrNull
+        : null;
     final needsPerson = intent == NlpIntent.gaveMoney ||
         intent == NlpIntent.gotMoney ||
+        intent == NlpIntent.debtOwed ||
         intent == NlpIntent.rentCollection;
 
     if (needsPerson && matchedPerson == null) {
-      setState(() => _quickError = personName.isEmpty
+      final pName = (_draftPersonName ?? d.personName ?? '').trim();
+      setState(() => _quickError = pName.isEmpty
           ? 'Choose a contact before saving.'
-          : 'Add "$personName" to contacts or pick an existing contact.');
+          : 'Confirm an existing contact or add "$pName" first.');
       return;
     }
 
@@ -384,6 +582,7 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
     final partyRole = switch (txType) {
       TransactionType.debtGiven => PartyRole.recipient,
       TransactionType.repaymentReceived => PartyRole.payer,
+      TransactionType.debtReceived => PartyRole.payer,
       TransactionType.rentPayment => PartyRole.payer,
       _ => PartyRole.participant,
     };
@@ -425,35 +624,141 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
     }
   }
 
+  /// Restores full pre-8D.3 multi-payer split persistence:
+  /// 1. Resolves or creates participant contacts.
+  /// 2. Saves the authoritative [SharedExpense] with exact Largest Remainder shares.
+  /// 3. Saves `debtGiven` [LedgerTransaction] records for every debtor owing You.
+  Future<void> _saveMultiPayerSplit(
+    MultiPayerSplitResult result,
+    MultiPayerSplit split,
+  ) async {
+    final pRepo = context.read<IPersonRepository>();
+    final tRepo = context.read<ITransactionRepository>();
+    final expRepo = context.read<ISharedExpenseRepository>();
+
+    final ws = widget.workspaces
+            .where((w) => w.id == _selectedWorkspaceId)
+            .firstOrNull ??
+        widget.workspaces
+            .where((w) => w.type == WorkspaceType.household)
+            .firstOrNull ??
+        widget.workspaces
+            .where((w) => w.name == widget.activeWorkspaceName)
+            .firstOrNull ??
+        widget.workspaces.firstOrNull;
+
+    setState(() {
+      _saving = true;
+      _quickError = null;
+    });
+
+    try {
+      final participantMap = <String, Person>{};
+      for (final p in result.participants.where((x) => !x.isSelf)) {
+        var existing = _people
+            .where((e) => e.name.toLowerCase() == p.name.toLowerCase())
+            .firstOrNull;
+        if (existing == null) {
+          existing = Person(name: p.name);
+          await pRepo.save(existing);
+          _people = [..._people, existing];
+        }
+        participantMap[p.name] = existing;
+      }
+
+      final participants = result.participants.map((p) {
+        final personId = p.isSelf
+            ? 'self-user'
+            : (participantMap[p.name]?.id ?? 'unknown');
+        return ExpenseParticipant(
+          personId: personId,
+          assignedShare: p.fairShare,
+          actualContribution: p.amountPaid,
+        );
+      }).toList();
+
+      final sharedExp = SharedExpense(
+        workspaceId: ws?.id,
+        description: split.title,
+        totalAmount: split.totalAmount,
+        splitMethod: SplitMethod.equal,
+        participants: participants,
+      );
+      await expRepo.save(sharedExp);
+
+      final debtors = <String>[];
+      for (final p in result.participants.where((x) => !x.isSelf && x.owes)) {
+        final person = participantMap[p.name]!;
+        debtors.add(p.name);
+        final tx = LedgerTransaction(
+          workspaceId: ws?.id,
+          type: TransactionType.debtGiven,
+          description: '${split.title} share (paid ${p.amountPaid.formatted})',
+          amount: p.absoluteDifference,
+          parties: [
+            TransactionParty(
+              personId: person.id,
+              role: PartyRole.recipient,
+              amount: p.absoluteDifference,
+            ),
+          ],
+        );
+        await tRepo.save(tx);
+      }
+
+      if (!mounted) return;
+      widget.onSaved?.call();
+      final msg = debtors.isEmpty
+          ? 'Shared ${split.title} saved.'
+          : 'Shared ${split.title} saved. Balances recorded for ${debtors.join(', ')}.';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      Navigator.pop(context, true);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        _quickError = 'Could not save split: $e';
+      });
+    }
+  }
+
   void _transferDraftToManual() {
     final d = _draft;
     if (d == null) return;
-    final amount = _draftAmount ?? d.amount;
+    final amount = d.multiPayerSplit?.totalAmount ?? _draftAmount ?? d.amount;
     if (amount != null && amount.paisa > 0) {
       _amountCtrl.text = (amount.paisa / 100).toStringAsFixed(
         amount.paisa % 100 == 0 ? 0 : 2,
       );
     }
-    if ((d.description ?? d.rawText).trim().isNotEmpty) {
-      _descCtrl.text = (d.description ?? d.rawText).trim();
+    final descText = d.multiPayerSplit != null
+        ? d.multiPayerSplit!.title
+        : (d.description ?? d.rawText).trim();
+    if (descText.isNotEmpty) {
+      _descCtrl.text = descText;
     }
-    final personName = (_draftPersonName ?? d.personName ?? '').trim();
-    final matched = personName.isEmpty
-        ? null
-        : _people
-            .where((p) => p.name.toLowerCase() == personName.toLowerCase())
-            .firstOrNull;
-    if (matched != null) {
-      _selectedPersonId = matched.id;
+    if (d.multiPayerSplit != null) {
+      _selectedType = TransactionType.sharedExpense;
+      final summary = d.multiPayerSplit!.contributions.entries
+          .map((e) => '${e.key}: ${e.value.formatted}')
+          .join(', ');
+      if (summary.isNotEmpty) {
+        _notesCtrl.text = 'Split contributions — $summary';
+        _moreDetailsExpanded = true;
+      }
+    } else {
+      if (_explicitPersonId != null) {
+        _selectedPersonId = _explicitPersonId;
+      }
+      _selectedType = switch (_draftIntent ?? d.intent) {
+        NlpIntent.gotMoney => TransactionType.repaymentReceived,
+        NlpIntent.debtOwed => TransactionType.debtReceived,
+        NlpIntent.sharedExpense => TransactionType.sharedExpense,
+        NlpIntent.rentCollection => TransactionType.rentPayment,
+        NlpIntent.expense => TransactionType.expense,
+        NlpIntent.gaveMoney || NlpIntent.ambiguous => TransactionType.debtGiven,
+      };
     }
-    _selectedType = switch (_draftIntent ?? d.intent) {
-      NlpIntent.gotMoney => TransactionType.repaymentReceived,
-      NlpIntent.debtOwed => TransactionType.debtReceived,
-      NlpIntent.sharedExpense => TransactionType.sharedExpense,
-      NlpIntent.rentCollection => TransactionType.rentPayment,
-      NlpIntent.expense => TransactionType.expense,
-      NlpIntent.gaveMoney || NlpIntent.ambiguous => TransactionType.debtGiven,
-    };
     setState(() => _mode = RecordMoneyMode.manual);
   }
 
@@ -469,10 +774,19 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
     }
   }
 
+  String _formatDateLabel(DateTime d) {
+    final now = DateTime.now();
+    if (d.year == now.year && d.month == now.month && d.day == now.day) {
+      return 'Today';
+    }
+    return '${d.day}/${d.month}/${d.year}';
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = AppTheme.tokensOf(context);
     final viewInsetsBottom = MediaQuery.viewInsetsOf(context).bottom;
+    final safeBottom = MediaQuery.paddingOf(context).bottom;
     final maxHeight = MediaQuery.sizeOf(context).height * 0.92;
 
     return Padding(
@@ -500,7 +814,7 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
               ),
               // Header
               Padding(
-                padding: const EdgeInsets.fromLTRB(20, 4, 12, 10),
+                padding: const EdgeInsets.fromLTRB(20, 2, 12, 8),
                 child: Row(
                   children: [
                     Expanded(
@@ -522,7 +836,7 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
                   ],
                 ),
               ),
-              // Segmented toggle: Manual entry | Quick entry
+              // Mode toggle
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Container(
@@ -555,19 +869,62 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
                   ),
                 ),
               ),
-              const SizedBox(height: 14),
-              // Scrollable body
+              const SizedBox(height: 12),
+              // Scrollable form body (avoid AnimatedSize with Duration.zero to prevent layout assertion)
               Flexible(
-                child: SingleChildScrollView(
-                  controller: _scrollController,
-                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 24),
-                  child: AnimatedStateSwitcher(
-                    child: _mode == RecordMoneyMode.manual
-                        ? _buildManualForm(t)
-                        : _buildQuickForm(t),
-                  ),
+                child: Builder(
+                  builder: (context) {
+                    final body = SingleChildScrollView(
+                      controller: _scrollController,
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 14),
+                      child: AnimatedStateSwitcher(
+                        child: _mode == RecordMoneyMode.manual
+                            ? _buildManualForm(t)
+                            : _buildQuickForm(t),
+                      ),
+                    );
+                    if (AppMotion.isReducedMotion(context)) {
+                      return body;
+                    }
+                    return AnimatedSize(
+                      duration: AppDurations.small,
+                      curve: AppCurves.enter,
+                      alignment: Alignment.topCenter,
+                      child: body,
+                    );
+                  },
                 ),
               ),
+              // Persistent bottom action bar for Manual entry (pinned above keyboard)
+              if (_mode == RecordMoneyMode.manual)
+                Container(
+                  padding: EdgeInsets.fromLTRB(
+                    20,
+                    10,
+                    20,
+                    safeBottom > 0 ? safeBottom + 8 : 14,
+                  ),
+                  decoration: BoxDecoration(
+                    color: t.elevatedSurface,
+                    border: Border(
+                      top: BorderSide(color: t.borderSubtle, width: 0.8),
+                    ),
+                  ),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: FilledButton(
+                      onPressed: _saving ? null : _saveManual,
+                      child: Text(
+                        _saving ? 'Saving…' : 'Save entry',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
@@ -576,7 +933,20 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
   }
 
   Widget _buildManualForm(UdharThemeTokens t) {
-    final typeOptions = [
+    final isGave = _selectedType == TransactionType.debtGiven;
+    final isReceived = _selectedType == TransactionType.repaymentReceived;
+    final selectedPerson = _selectedPersonId != null
+        ? _people.where((p) => p.id == _selectedPersonId).firstOrNull
+        : null;
+    final selectedWsName = _selectedWorkspaceId != null
+        ? widget.workspaces
+                .where((w) => w.id == _selectedWorkspaceId)
+                .firstOrNull
+                ?.name ??
+            'Default'
+        : 'Default';
+
+    final allTypes = [
       (TransactionType.debtGiven, 'Gave money'),
       (TransactionType.repaymentReceived, 'Received payment'),
       (TransactionType.debtReceived, 'Borrowed'),
@@ -586,326 +956,336 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
       (TransactionType.expense, 'Expense'),
       (TransactionType.income, 'Income'),
     ];
-    final dateLabel =
-        '${_selectedDate.day}/${_selectedDate.month}/${_selectedDate.year}';
 
     return Column(
       key: const ValueKey('manual_entry_form'),
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          'Type',
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: t.textSecondary,
-          ),
-        ),
-        const SizedBox(height: 6),
-        DropdownButtonFormField<TransactionType>(
-          initialValue: _selectedType,
-          dropdownColor: t.elevatedSurface,
-          isExpanded: true,
-          items: typeOptions
-              .map(
-                (entry) => DropdownMenuItem(
-                  value: entry.$1,
-                  child: Text(
-                    entry.$2,
-                    style: TextStyle(fontSize: 14, color: t.textPrimary),
-                  ),
-                ),
-              )
-              .toList(),
-          onChanged: (v) {
-            if (v != null) setState(() => _selectedType = v);
-          },
-        ),
-        const SizedBox(height: 14),
+        // Compact Gave / Received quick toggle + Other type link
         Row(
           children: [
             Expanded(
-              child: Text(
-                'Contact',
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: t.textSecondary,
+              child: _DirectionPill(
+                label: 'Gave',
+                icon: Icons.north_east_rounded,
+                selected: isGave,
+                accent: t.payable,
+                onTap: () => setState(
+                  () => _selectedType = TransactionType.debtGiven,
                 ),
               ),
             ),
-            TextButton.icon(
-              onPressed: () => _addPersonInline(),
-              icon: const Icon(Icons.add_rounded, size: 16),
-              label: const Text('New contact', style: TextStyle(fontSize: 12)),
-              style: TextButton.styleFrom(
-                visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 4),
-        DropdownButtonFormField<String?>(
-          initialValue: _people.any((p) => p.id == _selectedPersonId)
-              ? _selectedPersonId
-              : null,
-          dropdownColor: t.elevatedSurface,
-          isExpanded: true,
-          hint: Text(
-            _people.isEmpty
-                ? 'Add a contact first or select none'
-                : 'Select contact',
-            style: TextStyle(fontSize: 13, color: t.textMuted),
-          ),
-          items: [
-            DropdownMenuItem<String?>(
-              value: null,
-              child: Text(
-                'None / General',
-                style: TextStyle(fontSize: 14, color: t.textSecondary),
-              ),
-            ),
-            ..._people.map(
-              (p) => DropdownMenuItem<String?>(
-                value: p.id,
-                child: Text(
-                  p.name,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(fontSize: 14, color: t.textPrimary),
-                ),
-              ),
-            ),
-          ],
-          onChanged: (v) => setState(() => _selectedPersonId = v),
-        ),
-        const SizedBox(height: 14),
-        Text(
-          'Amount (PKR)',
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: t.textSecondary,
-          ),
-        ),
-        const SizedBox(height: 6),
-        TextField(
-          controller: _amountCtrl,
-          keyboardType: const TextInputType.numberWithOptions(decimal: true),
-          style: TextStyle(
-            fontSize: 16,
-            fontWeight: FontWeight.w500,
-            color: t.textPrimary,
-            fontFeatures: const [FontFeature.tabularFigures()],
-          ),
-          decoration: const InputDecoration(
-            prefixText: 'Rs ',
-            hintText: '5,000',
-          ),
-        ),
-        const SizedBox(height: 14),
-        Text(
-          'Description',
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: t.textSecondary,
-          ),
-        ),
-        const SizedBox(height: 6),
-        TextField(
-          controller: _descCtrl,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(
-            hintText: 'e.g. Dinner, Rent advance, Grocery split',
-          ),
-        ),
-        const SizedBox(height: 14),
-        Row(
-          children: [
+            const SizedBox(width: 8),
             Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Date',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: t.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  InkWell(
-                    onTap: _pickDate,
-                    borderRadius: BorderRadius.circular(14),
-                    child: Container(
-                      width: double.infinity,
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 14,
-                      ),
-                      decoration: BoxDecoration(
-                        color: t.inputBackground,
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(color: t.borderSubtle),
-                      ),
+              child: _DirectionPill(
+                label: 'Received',
+                icon: Icons.south_west_rounded,
+                selected: isReceived,
+                accent: t.receivable,
+                onTap: () => setState(
+                  () => _selectedType = TransactionType.repaymentReceived,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            PopupMenuButton<TransactionType>(
+              tooltip: 'Other transaction types',
+              color: t.elevatedSurface,
+              onSelected: (type) => setState(() => _selectedType = type),
+              itemBuilder: (_) => allTypes
+                  .map(
+                    (e) => PopupMenuItem(
+                      value: e.$1,
                       child: Row(
                         children: [
                           Icon(
-                            Icons.calendar_today_outlined,
-                            size: 16,
-                            color: t.textMuted,
+                            _selectedType == e.$1
+                                ? Icons.check_rounded
+                                : Icons.circle_outlined,
+                            size: 15,
+                            color: _selectedType == e.$1
+                                ? t.primaryBlue
+                                : t.textMuted,
                           ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              dateLabel,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 13,
-                                color: t.textPrimary,
-                              ),
-                            ),
-                          ),
+                          const SizedBox(width: 10),
+                          Text(e.$2),
                         ],
                       ),
                     ),
+                  )
+                  .toList(),
+              child: Container(
+                height: 40,
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                decoration: BoxDecoration(
+                  color: (!isGave && !isReceived)
+                      ? t.interactiveBlue.withValues(alpha: 0.16)
+                      : t.inputBackground,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: (!isGave && !isReceived)
+                        ? t.primaryBlue.withValues(alpha: 0.45)
+                        : t.borderSubtle,
                   ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Category',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: t.textSecondary,
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      (!isGave && !isReceived)
+                          ? TransactionActivityRow.friendlyType(_selectedType)
+                          : 'More',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                        color: (!isGave && !isReceived)
+                            ? t.lightBlue
+                            : t.textSecondary,
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _categoryCtrl,
-                    decoration: const InputDecoration(
-                      hintText: 'Optional',
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 16,
+                      color: t.textMuted,
                     ),
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ],
         ),
-        const SizedBox(height: 14),
-        Text(
-          'Notes',
-          style: TextStyle(
-            fontSize: 12,
-            fontWeight: FontWeight.w500,
-            color: t.textSecondary,
+        const SizedBox(height: 16),
+
+        // Large visual-focus Amount input
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+          decoration: BoxDecoration(
+            color: t.inputBackground,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: t.borderStandard),
           ),
-        ),
-        const SizedBox(height: 6),
-        TextField(
-          controller: _notesCtrl,
-          maxLines: 2,
-          decoration: const InputDecoration(
-            hintText: 'Optional reference or details',
-          ),
-        ),
-        if (widget.workspaces.isNotEmpty) ...[
-          const SizedBox(height: 14),
-          Text(
-            'Workspace',
-            style: TextStyle(
-              fontSize: 12,
-              fontWeight: FontWeight.w500,
-              color: t.textSecondary,
-            ),
-          ),
-          const SizedBox(height: 6),
-          DropdownButtonFormField<String?>(
-            initialValue: _selectedWorkspaceId,
-            dropdownColor: t.elevatedSurface,
-            isExpanded: true,
-            items: [
-              DropdownMenuItem<String?>(
-                value: null,
-                child: Text(
-                  'Default / General',
-                  style: TextStyle(fontSize: 14, color: t.textSecondary),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.center,
+            children: [
+              Text(
+                'Rs',
+                style: TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w500,
+                  color: t.textMuted,
                 ),
               ),
-              ...widget.workspaces.map(
-                (w) => DropdownMenuItem<String?>(
-                  value: w.id,
-                  child: Text(
-                    w.name,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 14, color: t.textPrimary),
+              const SizedBox(width: 10),
+              Expanded(
+                child: TextField(
+                  controller: _amountCtrl,
+                  keyboardType:
+                      const TextInputType.numberWithOptions(decimal: true),
+                  inputFormatters: [
+                    FilteringTextInputFormatter.allow(RegExp(r'[0-9.,]')),
+                  ],
+                  style: TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w400,
+                    letterSpacing: -0.8,
+                    color: t.textPrimary,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                  decoration: InputDecoration(
+                    hintText: '0',
+                    hintStyle: TextStyle(
+                      fontSize: 32,
+                      fontWeight: FontWeight.w300,
+                      color: t.textDisabled,
+                    ),
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    isDense: true,
+                    contentPadding: EdgeInsets.zero,
+                    filled: false,
                   ),
                 ),
               ),
             ],
-            onChanged: (v) => setState(() => _selectedWorkspaceId = v),
           ),
+        ),
+        const SizedBox(height: 14),
+
+        // Searchable Contact picker
+        InkWell(
+          onTap: _pickContactSearchable,
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+            decoration: BoxDecoration(
+              color: t.inputBackground,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(color: t.borderSubtle),
+            ),
+            child: Row(
+              children: [
+                if (selectedPerson != null)
+                  Container(
+                    width: 28,
+                    height: 28,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: t.interactiveBlue.withValues(alpha: 0.16),
+                    ),
+                    alignment: Alignment.center,
+                    child: Text(
+                      avatarInitials(selectedPerson.name),
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: t.lightBlue,
+                      ),
+                    ),
+                  )
+                else
+                  Icon(
+                    Icons.person_outline_rounded,
+                    size: 20,
+                    color: t.textMuted,
+                  ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    selectedPerson?.name ??
+                        (_people.isEmpty
+                            ? 'Add or select contact'
+                            : 'Select contact'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: selectedPerson != null
+                          ? FontWeight.w500
+                          : FontWeight.w400,
+                      color: selectedPerson != null
+                          ? t.textPrimary
+                          : t.textMuted,
+                    ),
+                  ),
+                ),
+                Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  size: 18,
+                  color: t.textMuted,
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Description
+        TextField(
+          controller: _descCtrl,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            hintText: 'What is this for? (e.g. Dinner, Rent)',
+            isDense: true,
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // Visible Date & Workspace context row + expandable More details
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: [
+            _ContextChip(
+              icon: Icons.calendar_today_outlined,
+              label: _formatDateLabel(_selectedDate),
+              onTap: _pickDate,
+            ),
+            _ContextChip(
+              icon: Icons.layers_outlined,
+              label: selectedWsName,
+              onTap: () => setState(
+                () => _moreDetailsExpanded = !_moreDetailsExpanded,
+              ),
+            ),
+            _ContextChip(
+              icon: _moreDetailsExpanded
+                  ? Icons.expand_less_rounded
+                  : Icons.tune_rounded,
+              label: _moreDetailsExpanded ? 'Fewer details' : 'More details',
+              onTap: () => setState(
+                () => _moreDetailsExpanded = !_moreDetailsExpanded,
+              ),
+            ),
+          ],
+        ),
+
+        // Collapsible optional details
+        if (_moreDetailsExpanded) ...[
+          const SizedBox(height: 14),
+          TextField(
+            controller: _categoryCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Category (optional)',
+              isDense: true,
+            ),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: _notesCtrl,
+            maxLines: 2,
+            decoration: const InputDecoration(
+              labelText: 'Notes (optional)',
+              isDense: true,
+            ),
+          ),
+          if (widget.workspaces.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String?>(
+              initialValue: _selectedWorkspaceId,
+              dropdownColor: t.elevatedSurface,
+              isExpanded: true,
+              decoration: const InputDecoration(
+                labelText: 'Workspace',
+                isDense: true,
+              ),
+              items: [
+                const DropdownMenuItem<String?>(
+                  value: null,
+                  child: Text('Default / General'),
+                ),
+                ...widget.workspaces.map(
+                  (w) => DropdownMenuItem<String?>(
+                    value: w.id,
+                    child: Text(w.name, overflow: TextOverflow.ellipsis),
+                  ),
+                ),
+              ],
+              onChanged: (v) => setState(() => _selectedWorkspaceId = v),
+            ),
+          ],
         ],
+
         if (_manualError != null) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           Text(
             _manualError!,
             style: TextStyle(fontSize: 12, color: t.error),
           ),
         ],
-        const SizedBox(height: 20),
-        SizedBox(
-          width: double.infinity,
-          height: 48,
-          child: FilledButton(
-            onPressed: _saving ? null : _saveManual,
-            child: Text(
-              _saving ? 'Saving…' : 'Save entry',
-              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-            ),
-          ),
-        ),
       ],
     );
   }
 
   Widget _buildQuickForm(UdharThemeTokens t) {
     final d = _draft;
-    final effectiveAmount = _draftAmount ?? d?.amount;
-    final effectivePersonName = (_draftPersonName ?? d?.personName ?? '').trim();
-    final effectiveIntent = _draftIntent ?? d?.intent ?? NlpIntent.ambiguous;
-    final matchedPerson = effectivePersonName.isEmpty
-        ? null
-        : _people
-            .where((p) =>
-                p.name.toLowerCase() == effectivePersonName.toLowerCase())
-            .firstOrNull;
-    final isReady = effectiveAmount != null &&
-        effectiveAmount.paisa > 0 &&
-        (effectiveIntent == NlpIntent.sharedExpense ||
-            effectiveIntent == NlpIntent.expense ||
-            matchedPerson != null);
 
     return Column(
       key: const ValueKey('quick_entry_form'),
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(
-          'Describe the transaction in plain words, then review before saving.',
-          style: TextStyle(fontSize: 13, color: t.textSecondary, height: 1.4),
-        ),
-        const SizedBox(height: 12),
         TextField(
           controller: _quickCtrl,
           textInputAction: TextInputAction.done,
@@ -914,6 +1294,8 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
           onSubmitted: (_) => _reviewQuickEntry(),
           decoration: const InputDecoration(
             hintText: 'Gave Ali Rs 5,000 for dinner',
+            helperText: 'e.g. Dinner 6000, I paid 4000, Ali paid 2000, 3 people',
+            helperMaxLines: 2,
           ),
         ),
         const SizedBox(height: 12),
@@ -935,181 +1317,520 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
             style: TextStyle(fontSize: 12, color: t.error),
           ),
         ],
-        if (d != null) ...[
-          const SizedBox(height: 18),
-          Container(
-            key: _draftKey,
-            width: double.infinity,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: t.cardBackground,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: t.borderStandard, width: 0.9),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'Review draft',
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: t.textPrimary,
-                        ),
-                      ),
-                    ),
-                    if (effectiveAmount != null)
-                      Text(
-                        effectiveAmount.formatted,
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600,
-                          color: t.primaryBlue,
-                          fontFeatures: const [FontFeature.tabularFigures()],
-                        ),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                _draftInfoRow(
-                  t,
-                  'Description',
-                  (d.description?.trim().isNotEmpty == true)
-                      ? d.description!.trim()
-                      : d.rawText,
-                ),
-                const SizedBox(height: 8),
-                _draftInfoRow(
-                  t,
-                  'Type',
-                  switch (effectiveIntent) {
-                    NlpIntent.gaveMoney => 'Gave money',
-                    NlpIntent.gotMoney => 'Received payment',
-                    NlpIntent.debtOwed => 'Borrowed',
-                    NlpIntent.sharedExpense => 'Split bill',
-                    NlpIntent.rentCollection => 'Rent payment',
-                    NlpIntent.expense => 'Expense',
-                    NlpIntent.ambiguous => 'Select type',
-                  },
-                ),
-                const SizedBox(height: 8),
-                _draftInfoRow(
-                  t,
-                  'Contact',
-                  matchedPerson?.name ??
-                      (effectivePersonName.isNotEmpty
-                          ? '$effectivePersonName (not in contacts)'
-                          : 'Not specified'),
-                ),
-                if (effectivePersonName.isNotEmpty && matchedPerson == null) ...[
-                  const SizedBox(height: 10),
-                  OutlinedButton.icon(
-                    onPressed: () =>
-                        _addPersonInline(suggestedName: effectivePersonName),
-                    icon: const Icon(Icons.person_add_alt_1_outlined, size: 16),
-                    label: Text('Add "$effectivePersonName" to contacts'),
-                  ),
-                ],
-                const SizedBox(height: 14),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    NlpIntent.gaveMoney,
-                    NlpIntent.gotMoney,
-                    NlpIntent.rentCollection,
-                    NlpIntent.sharedExpense,
-                    NlpIntent.expense,
-                  ].map((intent) {
-                    final selected = effectiveIntent == intent;
-                    final label = switch (intent) {
-                      NlpIntent.gaveMoney => 'Gave',
-                      NlpIntent.gotMoney => 'Received',
-                      NlpIntent.rentCollection => 'Rent',
-                      NlpIntent.sharedExpense => 'Split',
-                      _ => 'Expense',
-                    };
-                    return ChoiceChip(
-                      label: Text(
-                        label,
-                        style: const TextStyle(
-                          fontFamily: AppTheme.fontFamily,
-                          fontSize: 12,
-                        ),
-                      ),
-                      selected: selected,
-                      onSelected: (_) =>
-                          setState(() => _draftIntent = intent),
-                    );
-                  }).toList(),
-                ),
-                const SizedBox(height: 16),
-                LayoutBuilder(
-                  builder: (context, btnConstraints) {
-                    final stackButtons = btnConstraints.maxWidth < 310;
-                    final editBtn = OutlinedButton(
-                      onPressed: _transferDraftToManual,
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                      ),
-                      child: const FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text('Edit manually', maxLines: 1),
-                      ),
-                    );
-                    final saveBtn = FilledButton(
-                      onPressed: isReady && !_saving ? _saveQuickDraft : null,
-                      style: FilledButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 10),
-                      ),
-                      child: FittedBox(
-                        fit: BoxFit.scaleDown,
-                        child: Text(
-                          _saving ? 'Saving…' : 'Confirm & save',
-                          maxLines: 1,
-                        ),
-                      ),
-                    );
-                    if (stackButtons) {
-                      return Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          saveBtn,
-                          const SizedBox(height: 8),
-                          editBtn,
-                        ],
-                      );
-                    }
-                    return Row(
-                      children: [
-                        Expanded(child: editBtn),
-                        const SizedBox(width: 10),
-                        Expanded(child: saveBtn),
-                      ],
-                    );
-                  },
-                ),
-              ],
-            ),
-          ),
+        if (d != null && d.multiPayerSplit != null) ...[
+          const SizedBox(height: 16),
+          _buildMultiPayerReviewCard(t, d.multiPayerSplit!),
+        ] else if (d != null) ...[
+          const SizedBox(height: 16),
+          _buildSingleDraftReviewCard(t, d),
         ],
       ],
     );
   }
 
-  Widget _draftInfoRow(UdharThemeTokens t, String label, String value) {
+  Widget _buildSingleDraftReviewCard(
+    UdharThemeTokens t,
+    DraftTransaction d,
+  ) {
+    final effectiveAmount = _draftAmount ?? d.amount;
+    final effectivePersonName =
+        (_draftPersonName ?? d.personName ?? '').trim();
+    final effectiveIntent = _draftIntent ?? d.intent;
+
+    final matchInfo = effectivePersonName.isNotEmpty
+        ? findContactSuggestions(effectivePersonName, _people)
+        : (exactMatch: null, suggestions: const <Person>[]);
+
+    final confirmedPerson = _explicitPersonId != null
+        ? _people.where((p) => p.id == _explicitPersonId).firstOrNull
+        : null;
+
+    final needsPerson = effectiveIntent == NlpIntent.gaveMoney ||
+        effectiveIntent == NlpIntent.gotMoney ||
+        effectiveIntent == NlpIntent.debtOwed ||
+        effectiveIntent == NlpIntent.rentCollection;
+
+    final isReady = effectiveAmount != null &&
+        effectiveAmount.paisa > 0 &&
+        (!needsPerson || confirmedPerson != null);
+
+    final wsLabel = _selectedWorkspaceId != null
+        ? widget.workspaces
+                .where((w) => w.id == _selectedWorkspaceId)
+                .firstOrNull
+                ?.name ??
+            'Default'
+        : 'Default';
+
+    return Container(
+      key: _draftKey,
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: t.cardBackground,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: t.borderStandard, width: 0.9),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  'Review draft',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: t.textPrimary,
+                  ),
+                ),
+              ),
+              if (effectiveAmount != null)
+                Text(
+                  effectiveAmount.formatted,
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w600,
+                    color: t.primaryBlue,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          _draftRow(
+            t,
+            'Description',
+            (d.description?.trim().isNotEmpty == true)
+                ? d.description!.trim()
+                : d.rawText,
+          ),
+          const SizedBox(height: 8),
+          _draftRow(
+            t,
+            'Contact',
+            confirmedPerson?.name ??
+                (effectivePersonName.isNotEmpty
+                    ? (matchInfo.suggestions.isNotEmpty
+                        ? 'Select match for "$effectivePersonName"'
+                        : '$effectivePersonName (not in contacts)')
+                    : 'Not specified'),
+          ),
+          const SizedBox(height: 8),
+          _draftRow(t, 'Workspace', wsLabel),
+
+          // Explicit partial-name contact suggestions (never silently auto-bound!)
+          if (confirmedPerson == null &&
+              effectivePersonName.isNotEmpty &&
+              matchInfo.suggestions.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Did you mean:',
+              style: TextStyle(fontSize: 11.5, color: t.textSecondary),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              children: [
+                ...matchInfo.suggestions.map(
+                  (person) => ActionChip(
+                    avatar: CircleAvatar(
+                      radius: 10,
+                      backgroundColor: t.inputBackground,
+                      child: Text(
+                        avatarInitials(person.name),
+                        style: TextStyle(
+                          fontSize: 9,
+                          fontWeight: FontWeight.w600,
+                          color: t.lightBlue,
+                        ),
+                      ),
+                    ),
+                    label: Text(
+                      person.name,
+                      style: const TextStyle(
+                        fontFamily: AppTheme.fontFamily,
+                        fontSize: 12,
+                      ),
+                    ),
+                    onPressed: () => setState(() {
+                      _explicitPersonId = person.id;
+                      _draftPersonName = person.name;
+                      _quickError = null;
+                    }),
+                  ),
+                ),
+                ActionChip(
+                  avatar: const Icon(Icons.person_add_alt_1_outlined, size: 15),
+                  label: Text(
+                    'Add "$effectivePersonName"',
+                    style: const TextStyle(
+                      fontFamily: AppTheme.fontFamily,
+                      fontSize: 12,
+                    ),
+                  ),
+                  onPressed: () =>
+                      _addPersonInline(suggestedName: effectivePersonName),
+                ),
+              ],
+            ),
+          ] else if (confirmedPerson == null &&
+              effectivePersonName.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () =>
+                  _addPersonInline(suggestedName: effectivePersonName),
+              icon: const Icon(Icons.person_add_alt_1_outlined, size: 16),
+              label: Text('Add "$effectivePersonName" to contacts'),
+            ),
+          ],
+
+          const SizedBox(height: 12),
+          // Responsive clean dropdown selector (no awkward orphaned Expense chip)
+          DropdownButtonFormField<NlpIntent>(
+            initialValue: [
+              NlpIntent.gaveMoney,
+              NlpIntent.gotMoney,
+              NlpIntent.debtOwed,
+              NlpIntent.rentCollection,
+              NlpIntent.sharedExpense,
+              NlpIntent.expense,
+            ].contains(effectiveIntent)
+                ? effectiveIntent
+                : NlpIntent.gaveMoney,
+            dropdownColor: t.elevatedSurface,
+            isExpanded: true,
+            decoration: const InputDecoration(
+              labelText: 'Transaction type',
+              isDense: true,
+            ),
+            items: const [
+              DropdownMenuItem(
+                value: NlpIntent.gaveMoney,
+                child: Text('Gave money'),
+              ),
+              DropdownMenuItem(
+                value: NlpIntent.gotMoney,
+                child: Text('Received payment'),
+              ),
+              DropdownMenuItem(
+                value: NlpIntent.debtOwed,
+                child: Text('Borrowed'),
+              ),
+              DropdownMenuItem(
+                value: NlpIntent.rentCollection,
+                child: Text('Rent payment'),
+              ),
+              DropdownMenuItem(
+                value: NlpIntent.sharedExpense,
+                child: Text('Split bill'),
+              ),
+              DropdownMenuItem(
+                value: NlpIntent.expense,
+                child: Text('Personal expense'),
+              ),
+            ],
+            onChanged: (v) {
+              if (v != null) setState(() => _draftIntent = v);
+            },
+          ),
+          const SizedBox(height: 14),
+          _buildDraftActions(isReady: isReady),
+        ],
+      ),
+    );
+  }
+
+  /// Restored multi-payer split breakdown card with exact integer-paisa
+  /// Largest Remainder shares, participant count controls, gap assignment,
+  /// and transfer instructions.
+  Widget _buildMultiPayerReviewCard(
+    UdharThemeTokens t,
+    MultiPayerSplit split,
+  ) {
+    final result = split.calculateSettlement();
+    final remainingGap = split.remainingUnaccounted;
+
+    return Container(
+      key: _draftKey,
+      width: double.infinity,
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: t.cardBackground,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: t.borderStandard, width: 0.9),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Split breakdown · ${split.title}',
+                      style: TextStyle(
+                        fontSize: 14.5,
+                        fontWeight: FontWeight.w600,
+                        color: t.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      'Total paid: ${split.totalPaid.formatted} of ${split.totalAmount.formatted}',
+                      style: TextStyle(fontSize: 12, color: t.textMuted),
+                    ),
+                  ],
+                ),
+              ),
+              Text(
+                split.totalAmount.formatted,
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                  color: t.primaryBlue,
+                  fontFeatures: const [FontFeature.tabularFigures()],
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+
+          // Contributions summary
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: split.contributions.entries.map((e) {
+              return Container(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: BoxDecoration(
+                  color: t.inputBackground,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Text(
+                  '${e.key}: ${e.value.formatted}',
+                  style: TextStyle(
+                    fontSize: 12,
+                    fontWeight: FontWeight.w500,
+                    color: e.key == 'You' ? t.lightBlue : t.textPrimary,
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+
+          if (remainingGap.paisa > 0) ...[
+            const SizedBox(height: 10),
+            Text(
+              'Unaccounted: ${remainingGap.formatted} — assign who covered it:',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+                color: t.warning,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                ActionChip(
+                  label: Text(
+                    'You (+${remainingGap.formatted})',
+                    style: const TextStyle(
+                      fontFamily: AppTheme.fontFamily,
+                      fontSize: 11.5,
+                    ),
+                  ),
+                  onPressed: () {
+                    final next = Map<String, Money>.from(split.contributions);
+                    next['You'] = (next['You'] ?? Money.fromPaisa(0)) +
+                        remainingGap;
+                    _updateMultiSplit(split.copyWith(contributions: next));
+                  },
+                ),
+                ...split.contributions.keys
+                    .where((k) => k != 'You')
+                    .take(3)
+                    .map(
+                      (name) => ActionChip(
+                        label: Text(
+                          '$name (+${remainingGap.formatted})',
+                          style: const TextStyle(
+                            fontFamily: AppTheme.fontFamily,
+                            fontSize: 11.5,
+                          ),
+                        ),
+                        onPressed: () {
+                          final next =
+                              Map<String, Money>.from(split.contributions);
+                          next[name] = (next[name] ?? Money.fromPaisa(0)) +
+                              remainingGap;
+                          _updateMultiSplit(
+                            split.copyWith(contributions: next),
+                          );
+                        },
+                      ),
+                    ),
+              ],
+            ),
+          ],
+
+          const SizedBox(height: 12),
+          Text(
+            'People sharing',
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w500,
+              color: t.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [2, 3, 4, 5, 6].map((count) {
+              return ChoiceChip(
+                label: Text(
+                  '$count',
+                  style: const TextStyle(
+                    fontFamily: AppTheme.fontFamily,
+                    fontSize: 12,
+                  ),
+                ),
+                selected: split.participantCount == count,
+                showCheckmark: false,
+                onSelected: (selected) {
+                  if (selected) {
+                    _updateMultiSplit(split.copyWith(participantCount: count));
+                  }
+                },
+              );
+            }).toList(),
+          ),
+
+          if (result != null) ...[
+            const SizedBox(height: 14),
+            Divider(height: 1, color: t.borderSubtle),
+            const SizedBox(height: 12),
+            ...result.participants.map(
+              (p) => Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        p.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: t.textPrimary,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      'Share ${p.fairShare.formatted}',
+                      style: TextStyle(fontSize: 11.5, color: t.textMuted),
+                    ),
+                    const SizedBox(width: 10),
+                    Text(
+                      p.isSettled
+                          ? 'Even'
+                          : '${p.isOwed ? '+' : '−'}${p.absoluteDifference.formatted}',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.isOwed
+                            ? t.receivable
+                            : p.owes
+                                ? t.payable
+                                : t.textSecondary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            if (result.transferInstructions.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              ...result.transferInstructions.map(
+                (line) => Padding(
+                  padding: const EdgeInsets.only(bottom: 3),
+                  child: Text(
+                    '• $line',
+                    style: TextStyle(fontSize: 12, color: t.lightBlue),
+                  ),
+                ),
+              ),
+            ],
+          ],
+
+          const SizedBox(height: 14),
+          _buildDraftActions(isReady: result != null),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDraftActions({required bool isReady}) {
+    return LayoutBuilder(
+      builder: (context, btnConstraints) {
+        final stackButtons = btnConstraints.maxWidth < 290;
+        final editBtn = OutlinedButton(
+          onPressed: _transferDraftToManual,
+          style: OutlinedButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+          ),
+          child: const FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text('Edit manually', maxLines: 1),
+          ),
+        );
+        final saveBtn = FilledButton(
+          onPressed: isReady && !_saving ? _saveQuickDraft : null,
+          style: FilledButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+          ),
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(_saving ? 'Saving…' : 'Confirm & save', maxLines: 1),
+          ),
+        );
+        if (stackButtons) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              saveBtn,
+              const SizedBox(height: 8),
+              editBtn,
+            ],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: editBtn),
+            const SizedBox(width: 10),
+            Expanded(child: saveBtn),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _draftRow(UdharThemeTokens t, String label, String value) {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         SizedBox(
           width: 84,
-          child: Text(
-            label,
-            style: TextStyle(fontSize: 12, color: t.textMuted),
-          ),
+          child: Text(label, style: TextStyle(fontSize: 12, color: t.textMuted)),
         ),
         Expanded(
           child: Text(
@@ -1122,6 +1843,103 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _DirectionPill extends StatelessWidget {
+  const _DirectionPill({
+    required this.label,
+    required this.icon,
+    required this.selected,
+    required this.accent,
+    required this.onTap,
+  });
+
+  final String label;
+  final IconData icon;
+  final bool selected;
+  final Color accent;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.tokensOf(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        height: 40,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: selected ? accent.withValues(alpha: 0.16) : t.inputBackground,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? accent.withValues(alpha: 0.5) : t.borderSubtle,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, size: 15, color: selected ? accent : t.textMuted),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                color: selected ? t.textPrimary : t.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ContextChip extends StatelessWidget {
+  const _ContextChip({
+    required this.icon,
+    required this.label,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.tokensOf(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: t.inputBackground,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: t.borderSubtle),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13.5, color: t.textMuted),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 12,
+                color: t.textSecondary,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -1144,7 +1962,7 @@ class _ModeTabButton extends StatelessWidget {
       onTap: onTap,
       borderRadius: BorderRadius.circular(10),
       child: Container(
-        height: 40,
+        height: 38,
         alignment: Alignment.center,
         child: Text(
           label,

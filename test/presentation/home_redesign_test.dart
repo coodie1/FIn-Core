@@ -22,8 +22,61 @@ import 'package:udhar_book/presentation/home/home_dashboard_widgets.dart';
 import 'package:udhar_book/presentation/home/more_screen.dart';
 import 'package:udhar_book/presentation/home/record_money_sheet.dart';
 import 'package:udhar_book/presentation/home/reminders_screen.dart';
+import 'package:udhar_book/presentation/home/shared_ui.dart';
 import 'package:udhar_book/presentation/udhar_app.dart';
 import 'package:udhar_book/theme/app_theme.dart';
+
+class _FakePersonRepo implements IPersonRepository {
+  _FakePersonRepo(List<Person> seed) : items = List.of(seed);
+  final List<Person> items;
+  @override
+  Future<void> delete(String id) async => items.removeWhere((p) => p.id == id);
+  @override
+  Future<List<Person>> getAll() async => List.of(items);
+  @override
+  Future<Person?> getById(String id) async =>
+      items.where((p) => p.id == id).firstOrNull;
+  @override
+  Future<void> save(Person person) async {
+    items.removeWhere((p) => p.id == person.id);
+    items.add(person);
+  }
+}
+
+class _FakeTxRepo implements ITransactionRepository {
+  final List<LedgerTransaction> items = [];
+  @override
+  Future<void> delete(String id) async => items.removeWhere((t) => t.id == id);
+  @override
+  Future<List<LedgerTransaction>> getAll({String? workspaceId}) async =>
+      workspaceId == null
+          ? List.of(items)
+          : items.where((t) => t.workspaceId == workspaceId).toList();
+  @override
+  Future<LedgerTransaction?> getById(String id) async =>
+      items.where((t) => t.id == id).firstOrNull;
+  @override
+  Future<void> save(LedgerTransaction transaction) async {
+    items.removeWhere((t) => t.id == transaction.id);
+    items.add(transaction);
+  }
+}
+
+class _FakeExpRepo implements ISharedExpenseRepository {
+  final List<SharedExpense> items = [];
+  @override
+  Future<void> delete(String id) async => items.removeWhere((e) => e.id == id);
+  @override
+  Future<List<SharedExpense>> getAll({String? workspaceId}) async =>
+      workspaceId == null
+          ? List.of(items)
+          : items.where((e) => e.workspaceId == workspaceId).toList();
+  @override
+  Future<void> save(SharedExpense expense) async {
+    items.removeWhere((e) => e.id == expense.id);
+    items.add(expense);
+  }
+}
 
 class _TestHarness {
   _TestHarness({
@@ -58,9 +111,7 @@ class _TestHarness {
   final WorkspaceAccessController accessCtrl;
   final SessionSecurityManager securityManager;
 
-  static Future<_TestHarness> create({
-    bool seedSample = true,
-  }) async {
+  static Future<_TestHarness> create({bool seedSample = true}) async {
     final tempDir = await Directory.systemTemp.createTemp('udhar_home_test_');
     Hive.init(tempDir.path);
     final cipher =
@@ -106,8 +157,11 @@ class _TestHarness {
       final ali = Person(id: 'p-ali', name: 'Ali Raza', phone: '+923001112233');
       final sara =
           Person(id: 'p-sara', name: 'Sara Khan', phone: '+923004445566');
+      final bilal =
+          Person(id: 'p-bilal', name: 'Bilal Ahmed', phone: '+923215556677');
       await peopleRepo.save(ali);
       await peopleRepo.save(sara);
+      await peopleRepo.save(bilal);
 
       final personalWs = Workspace(id: 'ws-personal', name: 'Personal');
       final rentalWs = Workspace(
@@ -126,6 +180,7 @@ class _TestHarness {
           description: 'Dinner bill',
           amount: Money.fromRupees(39500),
           date: DateTime(2026, 12, 29, 14, 0),
+          category: 'Dining',
           parties: [
             TransactionParty(
               personId: 'p-ali',
@@ -143,6 +198,7 @@ class _TestHarness {
           description: 'Electricity deposit',
           amount: Money.fromRupees(15000),
           date: DateTime(2026, 12, 28, 10, 0),
+          category: 'Utilities',
           parties: [
             TransactionParty(
               personId: 'p-sara',
@@ -258,10 +314,43 @@ class _TestHarness {
 }
 
 void main() {
+  group('Shared UI helpers', () {
+    test('avatarInitials handles multi-word, single-word, whitespace, Unicode',
+        () {
+      expect(avatarInitials('Ali Raza'), 'AR');
+      expect(avatarInitials('  Sara   Khan  '), 'SK');
+      expect(avatarInitials('Ahmed'), 'A');
+      expect(avatarInitials('Muhammad Ali Jinnah'), 'MJ');
+      expect(avatarInitials(''), '?');
+      expect(avatarInitials('Élodie Noël'), 'ÉN');
+    });
+
+    test('findContactSuggestions resolves exact vs ambiguous partial matches',
+        () {
+      final people = [
+        Person(id: '1', name: 'Ali Raza'),
+        Person(id: '2', name: 'Ali Khan'),
+        Person(id: '3', name: 'Sara Ahmed'),
+      ];
+
+      final exact = findContactSuggestions('ali raza', people);
+      expect(exact.exactMatch?.id, '1');
+      expect(exact.suggestions, isEmpty);
+
+      final ambiguous = findContactSuggestions('Ali', people);
+      expect(ambiguous.exactMatch, isNull);
+      expect(ambiguous.suggestions.map((p) => p.id), ['1', '2']);
+
+      final singlePartial = findContactSuggestions('Sara', people);
+      expect(singlePartial.exactMatch, isNull);
+      expect(singlePartial.suggestions.single.id, '3');
+    });
+  });
+
   testWidgets('removes promotional clutter and renders exact new hierarchy',
       (tester) async {
     final h = await tester.runAsync(() => _TestHarness.create());
-    addTearDown(() async => tester.runAsync(() => h!.dispose()));
+    addTearDown(() => h!.dispose());
 
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -271,7 +360,6 @@ void main() {
     await tester.pumpWidget(h!.wrap(const UdharApp()));
     await tester.pumpAndSettle();
 
-    // Obsolete marketing/AI strings must be gone from Home.
     expect(find.text('FINANCIAL CLARITY'), findsNothing);
     expect(find.text('ZERO AWKWARDNESS'), findsNothing);
     expect(find.text('DRAFT FIRST'), findsNothing);
@@ -279,9 +367,8 @@ void main() {
     expect(find.text('Dispatch Bot Notice'), findsNothing);
     expect(find.textContaining('Automated Bot Reminders'), findsNothing);
     expect(find.textContaining('Every rupee accounted for'), findsNothing);
-    expect(find.text('Good afternoon, Umair'), findsNothing);
+    expect(find.text('View reminder'), findsNothing); // Replaced by chevron
 
-    // Required hierarchy must be present.
     expect(find.text('Net balance'), findsOneWidget);
     expect(find.text("You'll receive"), findsOneWidget);
     expect(find.text("You'll pay"), findsOneWidget);
@@ -290,28 +377,23 @@ void main() {
     expect(find.text('Split bill'), findsOneWidget);
     expect(find.text('Reminders'), findsOneWidget);
     expect(find.text('Recent activity'), findsOneWidget);
-    expect(find.text('View all'), findsWidgets);
     expect(find.text('Upcoming payments'), findsOneWidget);
     expect(find.text('3 days overdue'), findsOneWidget);
 
-    // Authoritative net balance: 39,500 - 15,000 = 24,500.
+    // 2-letter initials avatars
+    expect(find.text('AR'), findsOneWidget);
+    expect(find.text('SK'), findsOneWidget);
+
     expect(find.textContaining('24,500'), findsOneWidget);
     expect(find.text('Rs 39,500'), findsWidgets);
     expect(find.text('Rs 15,000'), findsWidgets);
-
-    // Bottom navigation contains Home | People | Add | Ledger | More.
-    expect(find.text('Home'), findsOneWidget);
-    expect(find.text('People'), findsOneWidget);
-    expect(find.text('Ledger'), findsOneWidget);
-    expect(find.text('More'), findsOneWidget);
-    expect(find.bySemanticsLabel('Record money'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('privacy toggle conceals net balance, receive, pay, and rows',
       (tester) async {
     final h = await tester.runAsync(() => _TestHarness.create());
-    addTearDown(() async => tester.runAsync(() => h!.dispose()));
+    addTearDown(() => h!.dispose());
 
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -331,10 +413,38 @@ void main() {
     expect(find.text('Rs 15,000'), findsNothing);
   });
 
-  testWidgets('More screen exposes all relocated tools cleanly',
+  testWidgets('returning to Home from People does not replay balance through zero',
       (tester) async {
     final h = await tester.runAsync(() => _TestHarness.create());
-    addTearDown(() async => tester.runAsync(() => h!.dispose()));
+    addTearDown(() => h!.dispose());
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(h!.wrap(const UdharApp(), disableAnimations: false));
+    await tester.pump();
+    await tester.runAsync(() => Future.delayed(const Duration(milliseconds: 80)));
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.textContaining('24,500'), findsOneWidget);
+
+    await tester.tap(find.text('People'));
+    await tester.pump(const Duration(milliseconds: 500));
+
+    await tester.tap(find.text('Home'));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    // Must immediately reflect the cached authoritative balance — never 0.
+    // (During the crossfade, outgoing and incoming snapshots may both render it.)
+    expect(find.textContaining('24,500'), findsWidgets);
+    expect(find.text('Rs 0'), findsNothing);
+  });
+
+  testWidgets('People screen filters contacts and hides phone from default row',
+      (tester) async {
+    final h = await tester.runAsync(() => _TestHarness.create());
+    addTearDown(() => h!.dispose());
 
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -344,26 +454,71 @@ void main() {
     await tester.pumpWidget(h!.wrap(const UdharApp()));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('More'));
+    await tester.tap(find.text('People'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Shared expenses'), findsOneWidget);
-    expect(find.text('Recurring bills'), findsOneWidget);
-    expect(find.text('Budgets'), findsOneWidget);
-    expect(find.text('Reminders'), findsOneWidget);
-    expect(find.text('Settlements'), findsOneWidget);
-    expect(find.text('Analytics'), findsOneWidget);
-    expect(find.text('Statements & exports'), findsOneWidget);
-    expect(find.text('Import notes'), findsOneWidget);
-    expect(find.text('Rental receipts'), findsOneWidget);
-    expect(find.text('Manage workspaces'), findsOneWidget);
-    expect(find.text('Join with code'), findsOneWidget);
+    expect(find.text('Ali Raza'), findsOneWidget);
+    expect(find.text('Sara Khan'), findsOneWidget);
+    expect(find.text('Bilal Ahmed'), findsOneWidget);
+    // Phone numbers stay inside contact details sheet, not default rows.
+    expect(find.text('+923001112233'), findsNothing);
+
+    await tester.tap(find.text("You'll receive"));
+    await tester.pumpAndSettle();
+    expect(find.text('Ali Raza'), findsOneWidget);
+    expect(find.text('Sara Khan'), findsNothing);
+
+    await tester.tap(find.text('Settled'));
+    await tester.pumpAndSettle();
+    expect(find.text('Bilal Ahmed'), findsOneWidget);
+    expect(find.text('Ali Raza'), findsNothing);
   });
 
-  testWidgets('RecordMoneySheet supports Manual and Quick entry draft review',
+  testWidgets('Ledger screen uses compact header, filter sheet, and overflow export',
       (tester) async {
     final h = await tester.runAsync(() => _TestHarness.create());
-    addTearDown(() async => tester.runAsync(() => h!.dispose()));
+    addTearDown(() => h!.dispose());
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(h!.wrap(const UdharApp()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Ledger'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Ledger'), findsWidgets);
+    expect(find.text('Import Keep / Notes'), findsNothing);
+    expect(find.text('Transaction ledger'), findsNothing);
+
+    // Overflow exposes Export Statement / CSV
+    await tester.tap(find.byTooltip('Ledger options'));
+    await tester.pumpAndSettle();
+    expect(find.text('Export Statement / CSV'), findsOneWidget);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+
+    // Filter sheet opens cleanly
+    await tester.tap(find.bySemanticsLabel('Filter ledger'));
+    await tester.pumpAndSettle();
+    expect(find.text('Filter ledger'), findsOneWidget);
+    expect(find.text('DATE RANGE'), findsOneWidget);
+    expect(find.text('TRANSACTION TYPE'), findsOneWidget);
+    expect(find.text('CATEGORY'), findsOneWidget);
+    final ex = tester.takeException();
+    if (ex != null) {
+      debugPrint('LEDGER_EX: $ex');
+    }
+    expect(ex, isNull);
+  });
+
+  testWidgets('Quick entry suggests partial contacts without silent auto-binding',
+      (tester) async {
+    final h = await tester.runAsync(() => _TestHarness.create());
+    addTearDown(() => h!.dispose());
     final people = await tester.runAsync(() => h!.peopleRepo.getAll());
     final wss = await tester.runAsync(() => h!.wsRepo.getAll());
 
@@ -383,6 +538,7 @@ void main() {
                   people: people!,
                   workspaces: wss!,
                   activeWorkspaceName: 'All workspaces',
+                  initialMode: RecordMoneyMode.quick,
                 ),
                 child: const Text('Open'),
               ),
@@ -392,18 +548,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Record money'), findsOneWidget);
-    expect(find.text('Manual entry'), findsOneWidget);
-    expect(find.text('Quick entry'), findsOneWidget);
-
-    await tester.tap(find.text('Quick entry'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Review entry'), findsOneWidget);
     await tester.enterText(
       find.byType(TextField),
       'Gave Ali Rs 5000 for dinner',
@@ -411,16 +558,124 @@ void main() {
     await tester.tap(find.text('Review entry'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Review draft'), findsOneWidget);
-    expect(find.text('Rs 5,000'), findsOneWidget);
-    expect(find.text('Confirm & save'), findsOneWidget);
+    expect(find.text('Did you mean:'), findsOneWidget);
+    expect(find.text('Ali Raza'), findsOneWidget);
+
+    // Must not allow silent save before explicit contact confirmation.
+    final btnBefore =
+        tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Confirm & save'));
+    expect(btnBefore.onPressed, isNull);
+
+    // Tap explicit suggestion chip.
+    await tester.tap(find.text('Ali Raza'));
+    await tester.pumpAndSettle();
+
+    final btnAfter =
+        tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Confirm & save'));
+    expect(btnAfter.onPressed, isNotNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Quick entry restores multi-payer split breakdown & saves SharedExpense + debts',
+      (tester) async {
+    final pRepo = _FakePersonRepo([
+      Person(id: 'p-ali', name: 'Ali Raza', phone: '+923001112233'),
+    ]);
+    final tRepo = _FakeTxRepo();
+    final eRepo = _FakeExpRepo();
+    final ws = Workspace(id: 'ws-personal', name: 'Personal');
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MultiProvider(
+        providers: [
+          Provider<IPersonRepository>.value(value: pRepo),
+          Provider<ITransactionRepository>.value(value: tRepo),
+          Provider<ISharedExpenseRepository>.value(value: eRepo),
+          Provider<ILlmGateway>.value(value: MockLlmGateway()),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => Center(
+                child: ElevatedButton(
+                  onPressed: () => showRecordMoneySheet(
+                    ctx,
+                    people: pRepo.items,
+                    workspaces: [ws],
+                    activeWorkspaceName: 'Personal',
+                    initialMode: RecordMoneyMode.quick,
+                  ),
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.byType(TextField),
+      'Dinner bill 6000 I paid 4000 Ali paid 2000 split between 3 people',
+    );
+    await tester.tap(find.text('Review entry'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Split breakdown'), findsOneWidget);
+    expect(find.text('People sharing'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Confirm & save'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Confirm & save'));
+    await tester.pumpAndSettle();
+
+    expect(eRepo.items, hasLength(1));
+    expect(eRepo.items.single.totalAmount.paisa, 600000);
+    expect(eRepo.items.single.participants, hasLength(3));
+    expect(tRepo.items, hasLength(1));
+    expect(tRepo.items.single.type, TransactionType.debtGiven);
+    expect(tRepo.items.single.amount.paisa, 200000);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('MoreScreen final item is scrollable and tappable above floating nav',
+      (tester) async {
+    final h = await tester.runAsync(() => _TestHarness.create());
+    addTearDown(() => h!.dispose());
+
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(h!.wrap(const UdharApp()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+
+    for (var i = 0; i < 6; i++) {
+      if (find.text('Security & audit trail').evaluate().isNotEmpty) break;
+      await tester.drag(find.byType(ListView).first, const Offset(0, -350));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Security & audit trail'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
   testWidgets('zero RenderFlex overflow across 6 viewports and 4 text scales',
       (tester) async {
     final h = await tester.runAsync(() => _TestHarness.create());
-    addTearDown(() async => tester.runAsync(() => h!.dispose()));
+    addTearDown(() => h!.dispose());
 
     const sizes = <Size>[
       Size(320, 568),
@@ -453,7 +708,7 @@ void main() {
   testWidgets('empty Home shows concise empty state and hides Upcoming payments',
       (tester) async {
     final h = await tester.runAsync(() => _TestHarness.create(seedSample: false));
-    addTearDown(() async => tester.runAsync(() => h!.dispose()));
+    addTearDown(() => h!.dispose());
 
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -468,10 +723,10 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('MoreScreen & RemindersScreen & FloatingNavigationBar render cleanly',
+  testWidgets('RemindersScreen uses clear manual wording and overflow menu',
       (tester) async {
     final h = await tester.runAsync(() => _TestHarness.create());
-    addTearDown(() async => tester.runAsync(() => h!.dispose()));
+    addTearDown(() => h!.dispose());
     final rems = await tester.runAsync(() => h!.remRepo.getAll());
     final people = await tester.runAsync(() => h!.peopleRepo.getAll());
 
@@ -495,12 +750,39 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.text('Reminders'), findsOneWidget);
+    expect(find.text('Draft message'), findsOneWidget);
+    expect(find.text('Mark & send notice'), findsNothing);
     expect(find.text('DUE & OVERDUE'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  test('HomeHeader greeting and UpcomingPayments relative labels are accurate',
+      () {
+    expect(HomeHeader.greetingForHour(8), 'Good morning');
+    expect(HomeHeader.greetingForHour(14), 'Good afternoon');
+    expect(HomeHeader.greetingForHour(20), 'Good evening');
+
+    final ref = DateTime(2026, 12, 29);
+    expect(
+      UpcomingPaymentsSection.relativeDueLabel(DateTime(2026, 12, 29), ref),
+      'Due today',
+    );
+    expect(
+      UpcomingPaymentsSection.relativeDueLabel(DateTime(2026, 12, 30), ref),
+      'Due tomorrow',
+    );
+    expect(
+      UpcomingPaymentsSection.relativeDueLabel(DateTime(2026, 12, 26), ref),
+      '3 days overdue',
+    );
+  });
+
+  testWidgets('MoreScreen renders cleanly', (tester) async {
+    final h = await tester.runAsync(() => _TestHarness.create());
+    addTearDown(() => h!.dispose());
 
     await tester.pumpWidget(
-      h.wrap(
+      h!.wrap(
         Scaffold(
           body: MoreScreen(
             wide: false,
@@ -538,26 +820,5 @@ void main() {
     );
     expect(find.text('ACCOUNT'), findsOneWidget);
     expect(tester.takeException(), isNull);
-  });
-
-  test('HomeHeader greeting and UpcomingPayments relative labels are accurate',
-      () {
-    expect(HomeHeader.greetingForHour(8), 'Good morning');
-    expect(HomeHeader.greetingForHour(14), 'Good afternoon');
-    expect(HomeHeader.greetingForHour(20), 'Good evening');
-
-    final ref = DateTime(2026, 12, 29);
-    expect(
-      UpcomingPaymentsSection.relativeDueLabel(DateTime(2026, 12, 29), ref),
-      'Due today',
-    );
-    expect(
-      UpcomingPaymentsSection.relativeDueLabel(DateTime(2026, 12, 30), ref),
-      'Due tomorrow',
-    );
-    expect(
-      UpcomingPaymentsSection.relativeDueLabel(DateTime(2026, 12, 26), ref),
-      '3 days overdue',
-    );
   });
 }

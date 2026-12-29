@@ -295,16 +295,18 @@ class _ReminderListCard extends StatelessWidget {
                     ),
                     if (!isHistory) ...[
                       const SizedBox(height: 10),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
+                      Row(
                         children: [
                           OutlinedButton.icon(
                             onPressed: () => onSendReminder(rem),
-                            icon: const Icon(Icons.chat_bubble_outline_rounded,
-                                size: 14),
-                            label: const Text('Send message',
-                                style: TextStyle(fontSize: 12)),
+                            icon: const Icon(
+                              Icons.chat_bubble_outline_rounded,
+                              size: 14,
+                            ),
+                            label: const Text(
+                              'Draft message',
+                              style: TextStyle(fontSize: 12),
+                            ),
                             style: OutlinedButton.styleFrom(
                               visualDensity: VisualDensity.compact,
                               padding: const EdgeInsets.symmetric(
@@ -313,22 +315,38 @@ class _ReminderListCard extends StatelessWidget {
                               ),
                             ),
                           ),
+                          const Spacer(),
                           if (showDispatchAction)
-                            FilledButton.tonalIcon(
-                              onPressed: () => onDispatchReminder(rem),
-                              icon: const Icon(Icons.check_rounded, size: 14),
-                              label: const Text('Mark & send notice',
-                                  style: TextStyle(fontSize: 12)),
-                              style: FilledButton.styleFrom(
-                                backgroundColor:
-                                    t.interactiveBlue.withValues(alpha: 0.16),
-                                foregroundColor: t.lightBlue,
-                                visualDensity: VisualDensity.compact,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 12,
-                                  vertical: 6,
-                                ),
+                            PopupMenuButton<String>(
+                              tooltip: 'More reminder actions',
+                              color: t.elevatedSurface,
+                              icon: Icon(
+                                Icons.more_horiz_rounded,
+                                size: 20,
+                                color: t.textSecondary,
                               ),
+                              onSelected: (action) {
+                                if (action == 'dispatch') {
+                                  onDispatchReminder(rem);
+                                }
+                              },
+                              itemBuilder: (_) => const [
+                                PopupMenuItem(
+                                  value: 'dispatch',
+                                  child: Row(
+                                    children: [
+                                      Icon(Icons.check_circle_outline, size: 17),
+                                      SizedBox(width: 10),
+                                      Flexible(
+                                        child: Text(
+                                          'Copy notice & mark sent',
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ],
                             ),
                         ],
                       ),

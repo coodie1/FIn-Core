@@ -6,15 +6,15 @@ import '../../features/reminders/reminder_model.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/sync_status_indicator.dart';
+import 'shared_ui.dart';
 
-/// Compact, refined Home header (roughly 70–96dp excluding status bar).
+/// Compact, refined Home header.
 ///
 /// Displays:
-/// - Time-aware greeting + real preferred display name (natural fallback when
-///   signed out — never invents a user identity).
-/// - Discreet inline workspace selector dropdown (`All workspaces ▾` or name).
-/// - Discreet inline sync status dot + concise label (tappable for details).
-/// - Clean circular profile avatar (40–42dp) opening account/profile/settings.
+/// - Single-line time-aware greeting + preferred display name when available
+///   (e.g. `Good evening, Umair`), with natural fallback when signed out.
+/// - Discreet inline workspace selector + discreet inline sync status.
+/// - Clean circular profile avatar (42dp) opening profile/account/settings.
 class HomeHeader extends StatelessWidget {
   const HomeHeader({
     super.key,
@@ -50,17 +50,19 @@ class HomeHeader extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = AppTheme.tokensOf(context);
-    final hour = (now ?? DateTime.now()).hour;
-    final greeting = greetingForHour(hour);
+    final greeting = greetingForHour((now ?? DateTime.now()).hour);
     final cleanName = displayName?.trim() ?? '';
     final hasName = cleanName.isNotEmpty;
+    final firstName = hasName ? cleanName.split(RegExp(r'\s+')).first : '';
+    final headline = hasName ? '$greeting, $firstName' : greeting;
     final names = <String>['All workspaces', ...workspaces.map((w) => w.name)];
-    final selectedWs =
-        names.contains(activeWorkspaceName) ? activeWorkspaceName : 'All workspaces';
-    final initial = hasName ? cleanName[0].toUpperCase() : 'U';
+    final selectedWs = names.contains(activeWorkspaceName)
+        ? activeWorkspaceName
+        : 'All workspaces';
+    final initial = hasName ? avatarInitials(cleanName) : 'U';
 
     return Padding(
-      padding: EdgeInsets.fromLTRB(horizontalPadding, 12, horizontalPadding, 8),
+      padding: EdgeInsets.fromLTRB(horizontalPadding, 10, horizontalPadding, 6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -69,59 +71,96 @@ class HomeHeader extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                if (hasName) ...[
-                  Text(
-                    '$greeting,',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w400,
-                      color: t.textSecondary,
-                      height: 1.2,
-                    ),
+                Text(
+                  headline,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 21,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: -0.5,
+                    color: t.textPrimary,
+                    height: 1.2,
                   ),
-                  const SizedBox(height: 1),
-                  Text(
-                    cleanName,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.5,
-                      color: t.textPrimary,
-                      height: 1.2,
-                    ),
-                  ),
-                ] else
-                  Text(
-                    greeting,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 22,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.5,
-                      color: t.textPrimary,
-                      height: 1.2,
-                    ),
-                  ),
-                const SizedBox(height: 6),
+                ),
+                const SizedBox(height: 4),
                 Wrap(
                   spacing: 12,
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    _DiscreetWorkspaceSelector(
-                      value: selectedWs,
-                      options: names,
-                      onChanged: onWorkspaceChanged,
+                    PopupMenuButton<String>(
+                      tooltip: 'Switch workspace',
+                      initialValue: selectedWs,
+                      onSelected: onWorkspaceChanged,
+                      color: t.elevatedSurface,
+                      offset: const Offset(0, 26),
+                      itemBuilder: (ctx) => names.map((name) {
+                        final active = name == selectedWs;
+                        return PopupMenuItem<String>(
+                          value: name,
+                          child: Row(
+                            children: [
+                              Icon(
+                                active
+                                    ? Icons.check_rounded
+                                    : Icons.layers_outlined,
+                                size: 16,
+                                color: active ? t.primaryBlue : t.textMuted,
+                              ),
+                              const SizedBox(width: 10),
+                              Flexible(
+                                child: Text(
+                                  name,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: active
+                                        ? FontWeight.w600
+                                        : FontWeight.w400,
+                                    color: active
+                                        ? t.textPrimary
+                                        : t.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      }).toList(),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 140),
+                              child: Text(
+                                selectedWs,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w500,
+                                  color: t.textSecondary,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.keyboard_arrow_down_rounded,
+                              size: 16,
+                              color: t.textMuted,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
-                    _DiscreetSyncStatus(
+                    SyncStatusIndicator(
                       syncEngine: syncEngine,
                       isAuthenticated: isAuthenticated,
                       activeWorkspaceId: activeWorkspaceId,
+                      compact: true,
                     ),
                   ],
                 ),
@@ -138,8 +177,8 @@ class HomeHeader extends StatelessWidget {
               onTap: onAvatarTap,
               pressedScale: 0.94,
               child: Container(
-                width: 42,
-                height: 42,
+                width: 40,
+                height: 40,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: isAuthenticated
@@ -156,7 +195,7 @@ class HomeHeader extends StatelessWidget {
                 child: Text(
                   initial,
                   style: TextStyle(
-                    fontSize: 15,
+                    fontSize: 13,
                     fontWeight: FontWeight.w600,
                     color: isAuthenticated ? t.lightBlue : t.textPrimary,
                   ),
@@ -170,114 +209,9 @@ class HomeHeader extends StatelessWidget {
   }
 }
 
-class _DiscreetWorkspaceSelector extends StatelessWidget {
-  const _DiscreetWorkspaceSelector({
-    required this.value,
-    required this.options,
-    required this.onChanged,
-  });
-
-  final String value;
-  final List<String> options;
-  final ValueChanged<String> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = AppTheme.tokensOf(context);
-    return PopupMenuButton<String>(
-      tooltip: 'Switch workspace',
-      initialValue: value,
-      onSelected: onChanged,
-      color: t.elevatedSurface,
-      offset: const Offset(0, 26),
-      itemBuilder: (ctx) => options.map((name) {
-        final active = name == value;
-        return PopupMenuItem<String>(
-          value: name,
-          child: Row(
-            children: [
-              Icon(
-                active ? Icons.check_rounded : Icons.layers_outlined,
-                size: 16,
-                color: active ? t.primaryBlue : t.textMuted,
-              ),
-              const SizedBox(width: 10),
-              Flexible(
-                child: Text(
-                  name,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w400,
-                    color: active ? t.textPrimary : t.textSecondary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        );
-      }).toList(),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 2),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 140),
-              child: Text(
-                value,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: t.textSecondary,
-                ),
-              ),
-            ),
-            const SizedBox(width: 2),
-            Icon(
-              Icons.keyboard_arrow_down_rounded,
-              size: 16,
-              color: t.textMuted,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _DiscreetSyncStatus extends StatelessWidget {
-  const _DiscreetSyncStatus({
-    required this.syncEngine,
-    required this.isAuthenticated,
-    required this.activeWorkspaceId,
-  });
-
-  final SyncEngine syncEngine;
-  final bool isAuthenticated;
-  final String activeWorkspaceId;
-
-  @override
-  Widget build(BuildContext context) {
-    return SyncStatusIndicator(
-      syncEngine: syncEngine,
-      isAuthenticated: isAuthenticated,
-      activeWorkspaceId: activeWorkspaceId,
-      compact: true,
-    );
-  }
-}
-
-/// Signature Midnight-Blue financial balance overview card.
-///
-/// Answers in under 3 seconds:
-/// - What is my net balance? (receivables − payables, integer-paisa exact)
-/// - How much should I receive?
-/// - How much should I pay?
-///
-/// Contains zero watermarks, sparkles, marketing copy, or nested buttons.
+/// Signature Midnight-Blue financial balance overview card with layered
+/// atmospheric depth (`LinearGradient` + subtle `RadialGradient` light bloom)
+/// and restrained edge lighting — zero solid offset drop shadow.
 class FinancialOverviewCard extends StatelessWidget {
   const FinancialOverviewCard({
     super.key,
@@ -285,6 +219,9 @@ class FinancialOverviewCard extends StatelessWidget {
     required this.payablePaisa,
     required this.concealed,
     required this.onTogglePrivacy,
+    this.initialNetPaisa,
+    this.initialReceivePaisa,
+    this.initialPayPaisa,
     this.onReceiveTap,
     this.onPayTap,
   });
@@ -293,6 +230,9 @@ class FinancialOverviewCard extends StatelessWidget {
   final int payablePaisa;
   final bool concealed;
   final VoidCallback onTogglePrivacy;
+  final int? initialNetPaisa;
+  final int? initialReceivePaisa;
+  final int? initialPayPaisa;
   final VoidCallback? onReceiveTap;
   final VoidCallback? onPayTap;
 
@@ -307,137 +247,192 @@ class FinancialOverviewCard extends StatelessWidget {
 
     return LayoutBuilder(
       builder: (context, constraints) {
+        final compact = constraints.maxWidth < 310;
         final stackSecondary =
-            constraints.maxWidth < 300 || textScale >= 1.3;
+            constraints.maxWidth < 270 || textScale >= 1.35;
 
-        return Container(
-          width: double.infinity,
-          padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
-          decoration: BoxDecoration(
-            gradient: t.heroGradient,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.14),
-              width: 0.9,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: AppTheme.midnightBottom.withValues(alpha: 0.18),
-                blurRadius: 26,
-                offset: const Offset(0, 8),
-              ),
-            ],
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              // Label + Balance privacy eye toggle
-              Row(
-                children: [
-                  Flexible(
-                    child: Text(
-                      'Net balance',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        color: Colors.white.withValues(alpha: 0.78),
-                        letterSpacing: 0.1,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 4),
-                  Semantics(
-                    button: true,
-                    label: concealed ? 'Show balances' : 'Hide balances',
-                    child: InkWell(
-                      onTap: onTogglePrivacy,
-                      borderRadius: BorderRadius.circular(18),
-                      child: Padding(
-                        padding: const EdgeInsets.all(6),
-                        child: Icon(
-                          concealed
-                              ? Icons.visibility_off_outlined
-                              : Icons.visibility_outlined,
-                          size: 18,
-                          color: Colors.white.withValues(alpha: 0.72),
-                        ),
-                      ),
-                    ),
-                  ),
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(24),
+          child: Container(
+            width: double.infinity,
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xFF0A1420),
+                  Color(0xFF102438),
+                  Color(0xFF183854),
+                  Color(0xFF285680),
                 ],
+                stops: [0.0, 0.35, 0.70, 1.0],
               ),
-              const SizedBox(height: 6),
-              // Primary authoritative net balance figure
-              _SplitFormattedMoney(
-                money: netMoney,
-                concealed: concealed,
-                baseFontSize: constraints.maxWidth < 340 ? 34 : 42,
-              ),
-              const SizedBox(height: 22),
-              Container(
-                height: 0.8,
-                width: double.infinity,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
                 color: Colors.white.withValues(alpha: 0.14),
+                width: 0.85,
               ),
-              const SizedBox(height: 16),
-              // Receivable / Payable secondary row
-              if (stackSecondary)
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _SecondaryBalanceItem(
-                      label: "You'll receive",
-                      money: receiveMoney,
-                      icon: Icons.south_west_rounded,
-                      accentColor: t.receivable,
-                      concealed: concealed,
-                      onTap: onReceiveTap,
-                    ),
-                    const SizedBox(height: 14),
-                    _SecondaryBalanceItem(
-                      label: "You'll pay",
-                      money: payMoney,
-                      icon: Icons.north_east_rounded,
-                      accentColor: t.payable,
-                      concealed: concealed,
-                      onTap: onPayTap,
-                    ),
-                  ],
-                )
-              else
-                Row(
-                  children: [
-                    Expanded(
-                      child: _SecondaryBalanceItem(
-                        label: "You'll receive",
-                        money: receiveMoney,
-                        icon: Icons.south_west_rounded,
-                        accentColor: t.receivable,
-                        concealed: concealed,
-                        onTap: onReceiveTap,
+            ),
+            child: Stack(
+              children: [
+                // Subtle atmospheric lower-center icy-blue radial bloom.
+                Positioned.fill(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: const Alignment(0.15, 1.15),
+                        radius: 1.05,
+                        colors: [
+                          const Color(0xFF5FA8F0).withValues(alpha: 0.42),
+                          const Color(0xFF2E6DA8).withValues(alpha: 0.14),
+                          Colors.transparent,
+                        ],
+                        stops: const [0.0, 0.48, 1.0],
                       ),
                     ),
-                    Container(
-                      width: 0.8,
-                      height: 36,
-                      margin: const EdgeInsets.symmetric(horizontal: 14),
-                      color: Colors.white.withValues(alpha: 0.14),
-                    ),
-                    Expanded(
-                      child: _SecondaryBalanceItem(
-                        label: "You'll pay",
-                        money: payMoney,
-                        icon: Icons.north_east_rounded,
-                        accentColor: t.payable,
-                        concealed: concealed,
-                        onTap: onPayTap,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-            ],
+                // Delicate top edge ambient highlight.
+                Positioned(
+                  left: 24,
+                  right: 24,
+                  top: 0,
+                  child: Container(
+                    height: 0.9,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        colors: [
+                          Colors.transparent,
+                          Colors.white.withValues(alpha: 0.28),
+                          Colors.transparent,
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                Padding(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: compact ? 18 : 22,
+                    vertical: compact ? 18 : 22,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // Label + privacy eye toggle
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              'Net balance',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w500,
+                                color: Colors.white.withValues(alpha: 0.78),
+                                letterSpacing: 0.1,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Semantics(
+                            button: true,
+                            label: concealed ? 'Show balances' : 'Hide balances',
+                            child: InkWell(
+                              onTap: onTogglePrivacy,
+                              borderRadius: BorderRadius.circular(18),
+                              child: Padding(
+                                padding: const EdgeInsets.all(5),
+                                child: Icon(
+                                  concealed
+                                      ? Icons.visibility_off_outlined
+                                      : Icons.visibility_outlined,
+                                  size: 17,
+                                  color: Colors.white.withValues(alpha: 0.72),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 4),
+                      // Primary authoritative net balance figure
+                      _SplitFormattedMoney(
+                        money: netMoney,
+                        initialPaisa: initialNetPaisa,
+                        concealed: concealed,
+                        baseFontSize: compact ? 34 : 42,
+                      ),
+                      SizedBox(height: compact ? 16 : 20),
+                      Container(
+                        height: 0.8,
+                        width: double.infinity,
+                        color: Colors.white.withValues(alpha: 0.13),
+                      ),
+                      SizedBox(height: compact ? 12 : 14),
+                      if (stackSecondary)
+                        Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            _SecondaryBalanceItem(
+                              label: "You'll receive",
+                              money: receiveMoney,
+                              initialPaisa: initialReceivePaisa,
+                              icon: Icons.south_west_rounded,
+                              accentColor: t.receivable,
+                              concealed: concealed,
+                              onTap: onReceiveTap,
+                            ),
+                            const SizedBox(height: 10),
+                            _SecondaryBalanceItem(
+                              label: "You'll pay",
+                              money: payMoney,
+                              initialPaisa: initialPayPaisa,
+                              icon: Icons.north_east_rounded,
+                              accentColor: t.payable,
+                              concealed: concealed,
+                              onTap: onPayTap,
+                            ),
+                          ],
+                        )
+                      else
+                        Row(
+                          children: [
+                            Expanded(
+                              child: _SecondaryBalanceItem(
+                                label: "You'll receive",
+                                money: receiveMoney,
+                                initialPaisa: initialReceivePaisa,
+                                icon: Icons.south_west_rounded,
+                                accentColor: t.receivable,
+                                concealed: concealed,
+                                onTap: onReceiveTap,
+                              ),
+                            ),
+                            Container(
+                              width: 0.8,
+                              height: 34,
+                              margin: const EdgeInsets.symmetric(horizontal: 14),
+                              color: Colors.white.withValues(alpha: 0.13),
+                            ),
+                            Expanded(
+                              child: _SecondaryBalanceItem(
+                                label: "You'll pay",
+                                money: payMoney,
+                                initialPaisa: initialPayPaisa,
+                                icon: Icons.north_east_rounded,
+                                accentColor: t.payable,
+                                concealed: concealed,
+                                onTap: onPayTap,
+                              ),
+                            ),
+                          ],
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -445,17 +440,16 @@ class FinancialOverviewCard extends StatelessWidget {
   }
 }
 
-/// Renders [Money] with visually subordinated `Rs` prefix and `.00` fractional
-/// digits while preserving integer-paisa animation, tabular figures, privacy
-/// masking, and authoritative Semantics.
 class _SplitFormattedMoney extends StatelessWidget {
   const _SplitFormattedMoney({
     required this.money,
     required this.concealed,
     required this.baseFontSize,
+    this.initialPaisa,
   });
 
   final Money money;
+  final int? initialPaisa;
   final bool concealed;
   final double baseFontSize;
 
@@ -479,11 +473,17 @@ class _SplitFormattedMoney extends StatelessWidget {
       );
     }
 
+    // Keep negative sign locked to the authoritative sign if animating from 0
+    // so a negative balance never briefly flashes as positive.
+    final authoritativeNegative = money.paisa < 0;
+
     return FittedBox(
       fit: BoxFit.scaleDown,
       alignment: Alignment.centerLeft,
       child: AnimatedMoneyText(
         money: money,
+        initialPaisa: initialPaisa,
+        animateFromZeroOnMount: initialPaisa == null,
         concealed: false,
         style: TextStyle(
           fontSize: baseFontSize,
@@ -494,7 +494,8 @@ class _SplitFormattedMoney extends StatelessWidget {
           height: 1.08,
         ),
         builder: (context, displayMoney, style) {
-          final isNeg = displayMoney.paisa < 0;
+          final isNeg = displayMoney.paisa < 0 ||
+              (displayMoney.paisa == 0 && authoritativeNegative);
           final absStr = Money.fromPaisa(displayMoney.paisa.abs()).formatted;
           final numStr =
               absStr.startsWith('Rs ') ? absStr.substring(3) : absStr;
@@ -519,7 +520,7 @@ class _SplitFormattedMoney extends StatelessWidget {
                   TextSpan(
                     text: f,
                     style: style.copyWith(
-                      fontSize: baseFontSize * 0.50,
+                      fontSize: baseFontSize * 0.48,
                       fontWeight: FontWeight.w300,
                       letterSpacing: -0.3,
                       color: Colors.white.withValues(alpha: 0.62),
@@ -543,11 +544,13 @@ class _SecondaryBalanceItem extends StatelessWidget {
     required this.icon,
     required this.accentColor,
     required this.concealed,
+    this.initialPaisa,
     this.onTap,
   });
 
   final String label;
   final Money money;
+  final int? initialPaisa;
   final IconData icon;
   final Color accentColor;
   final bool concealed;
@@ -562,7 +565,7 @@ class _SecondaryBalanceItem extends StatelessWidget {
         Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 14, color: accentColor),
+            Icon(icon, size: 13.5, color: accentColor),
             const SizedBox(width: 4),
             Flexible(
               child: Text(
@@ -570,7 +573,7 @@ class _SecondaryBalanceItem extends StatelessWidget {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 13,
+                  fontSize: 12.5,
                   fontWeight: FontWeight.w400,
                   color: Colors.white.withValues(alpha: 0.78),
                 ),
@@ -578,15 +581,17 @@ class _SecondaryBalanceItem extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 4),
+        const SizedBox(height: 3),
         FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
           child: AnimatedMoneyText(
             money: money,
+            initialPaisa: initialPaisa,
+            animateFromZeroOnMount: initialPaisa == null,
             concealed: concealed,
             style: const TextStyle(
-              fontSize: 18,
+              fontSize: 17.5,
               fontWeight: FontWeight.w500,
               letterSpacing: -0.3,
               color: Colors.white,
@@ -610,6 +615,7 @@ class _SecondaryBalanceItem extends StatelessWidget {
 }
 
 /// Exactly four primary circular quick actions: Gave, Received, Split bill, Reminders.
+/// Keeps all four in a single row even at `320dp` width at default text scale.
 class HomeQuickActionsRow extends StatelessWidget {
   const HomeQuickActionsRow({
     super.key,
@@ -617,33 +623,21 @@ class HomeQuickActionsRow extends StatelessWidget {
     required this.onReceived,
     required this.onSplitBill,
     required this.onReminders,
-    this.entranceController,
+    this.skipEntranceAnimation = false,
   });
 
   final VoidCallback onGave;
   final VoidCallback onReceived;
   final VoidCallback onSplitBill;
   final VoidCallback onReminders;
-  final AnimationController? entranceController;
+  final bool skipEntranceAnimation;
 
   @override
   Widget build(BuildContext context) {
     final actions = [
-      (
-        icon: Icons.north_east_rounded,
-        label: 'Gave',
-        onTap: onGave,
-      ),
-      (
-        icon: Icons.south_west_rounded,
-        label: 'Received',
-        onTap: onReceived,
-      ),
-      (
-        icon: Icons.call_split_rounded,
-        label: 'Split bill',
-        onTap: onSplitBill,
-      ),
+      (icon: Icons.north_east_rounded, label: 'Gave', onTap: onGave),
+      (icon: Icons.south_west_rounded, label: 'Received', onTap: onReceived),
+      (icon: Icons.call_split_rounded, label: 'Split bill', onTap: onSplitBill),
       (
         icon: Icons.notifications_none_rounded,
         label: 'Reminders',
@@ -654,14 +648,14 @@ class HomeQuickActionsRow extends StatelessWidget {
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     return LayoutBuilder(
       builder: (context, constraints) {
-        final wrapToTwoByTwo =
-            constraints.maxWidth < 300 || textScale >= 1.25;
+        final wrapToTwoByTwo = textScale >= 1.35 || constraints.maxWidth < 250;
+        final circleSize = constraints.maxWidth < 310 ? 48.0 : 52.0;
 
         if (wrapToTwoByTwo) {
-          final tileWidth = (constraints.maxWidth - 16) / 2;
+          final tileWidth = (constraints.maxWidth - 12) / 2;
           return Wrap(
-            spacing: 16,
-            runSpacing: 14,
+            spacing: 12,
+            runSpacing: 12,
             alignment: WrapAlignment.spaceEvenly,
             children: List.generate(actions.length, (i) {
               final a = actions[i];
@@ -670,8 +664,10 @@ class HomeQuickActionsRow extends StatelessWidget {
                 child: _QuickActionCircle(
                   icon: a.icon,
                   label: a.label,
+                  circleSize: circleSize,
                   onTap: a.onTap,
                   staggerIndex: i,
+                  skipEntrance: skipEntranceAnimation,
                 ),
               );
             }),
@@ -679,7 +675,6 @@ class HomeQuickActionsRow extends StatelessWidget {
         }
 
         return Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: List.generate(actions.length, (i) {
             final a = actions[i];
@@ -687,8 +682,10 @@ class HomeQuickActionsRow extends StatelessWidget {
               child: _QuickActionCircle(
                 icon: a.icon,
                 label: a.label,
+                circleSize: circleSize,
                 onTap: a.onTap,
                 staggerIndex: i,
+                skipEntrance: skipEntranceAnimation,
               ),
             );
           }),
@@ -702,68 +699,70 @@ class _QuickActionCircle extends StatelessWidget {
   const _QuickActionCircle({
     required this.icon,
     required this.label,
+    required this.circleSize,
     required this.onTap,
     required this.staggerIndex,
+    required this.skipEntrance,
   });
 
   final IconData icon;
   final String label;
+  final double circleSize;
   final VoidCallback onTap;
   final int staggerIndex;
+  final bool skipEntrance;
 
   @override
   Widget build(BuildContext context) {
     final t = AppTheme.tokensOf(context);
-    return StaggeredEntrance(
-      baseDelay: Duration(milliseconds: 200 + (staggerIndex * 35)),
-      duration: const Duration(milliseconds: 300),
-      slideOffset: const Offset(0, 10),
-      child: PressableScale(
-        onTap: onTap,
-        pressedScale: 0.94,
-        child: Semantics(
-          button: true,
-          label: label,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 52,
-                height: 52,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: t.elevatedSurface.withValues(alpha: 0.92),
-                  border: Border.all(color: t.borderStandard, width: 0.9),
-                ),
-                alignment: Alignment.center,
-                child: Icon(
-                  icon,
-                  size: 22,
-                  color: t.lightBlue,
-                ),
+    final inner = PressableScale(
+      onTap: onTap,
+      pressedScale: 0.94,
+      child: Semantics(
+        button: true,
+        label: label,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: circleSize,
+              height: circleSize,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: t.elevatedSurface.withValues(alpha: 0.92),
+                border: Border.all(color: t.borderStandard, width: 0.9),
               ),
-              const SizedBox(height: 8),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w500,
-                  color: t.textSecondary,
-                ),
+              alignment: Alignment.center,
+              child: Icon(icon, size: 21, color: t.lightBlue),
+            ),
+            const SizedBox(height: 7),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w500,
+                color: t.textSecondary,
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
+    );
+    if (skipEntrance) return inner;
+    return StaggeredEntrance(
+      baseDelay: Duration(milliseconds: 160 + (staggerIndex * 35)),
+      duration: const Duration(milliseconds: 280),
+      slideOffset: const Offset(0, 8),
+      child: inner,
     );
   }
 }
 
 /// Cohesive Recent Activity list (up to 5 latest transactions, hairline
-/// dividers, no individual bordered cards per row).
+/// dividers, 2-letter initials via shared [TransactionActivityRow]).
 class RecentActivitySection extends StatelessWidget {
   const RecentActivitySection({
     super.key,
@@ -773,6 +772,7 @@ class RecentActivitySection extends StatelessWidget {
     required this.onViewAll,
     required this.onTransactionTap,
     required this.onEmptyRecordTap,
+    this.skipEntranceAnimation = false,
   });
 
   final List<LedgerTransaction> transactions;
@@ -781,6 +781,7 @@ class RecentActivitySection extends StatelessWidget {
   final VoidCallback onViewAll;
   final ValueChanged<LedgerTransaction> onTransactionTap;
   final VoidCallback onEmptyRecordTap;
+  final bool skipEntranceAnimation;
 
   @override
   Widget build(BuildContext context) {
@@ -798,7 +799,7 @@ class RecentActivitySection extends StatelessWidget {
               child: Text(
                 'Recent activity',
                 style: TextStyle(
-                  fontSize: 18,
+                  fontSize: 17.5,
                   fontWeight: FontWeight.w600,
                   letterSpacing: -0.3,
                   color: t.textPrimary,
@@ -810,7 +811,7 @@ class RecentActivitySection extends StatelessWidget {
               style: TextButton.styleFrom(
                 foregroundColor: t.primaryBlue,
                 visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               ),
               child: const Text(
                 'View all',
@@ -819,11 +820,11 @@ class RecentActivitySection extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         if (latest.isEmpty)
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
             decoration: BoxDecoration(
               color: t.cardBackground,
               borderRadius: BorderRadius.circular(20),
@@ -834,15 +835,15 @@ class RecentActivitySection extends StatelessWidget {
                 Text(
                   'No transactions yet',
                   style: TextStyle(
-                    fontSize: 15,
+                    fontSize: 14.5,
                     fontWeight: FontWeight.w500,
                     color: t.textSecondary,
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 TextButton.icon(
                   onPressed: onEmptyRecordTap,
-                  icon: Icon(Icons.add_rounded, size: 18, color: t.primaryBlue),
+                  icon: Icon(Icons.add_rounded, size: 17, color: t.primaryBlue),
                   label: Text(
                     'Record money',
                     style: TextStyle(
@@ -866,27 +867,29 @@ class RecentActivitySection extends StatelessWidget {
               children: List.generate(latest.length, (i) {
                 final tx = latest[i];
                 final isLast = i == latest.length - 1;
-                return StaggeredEntrance(
-                  baseDelay: Duration(milliseconds: 280 + (i * 40)),
-                  duration: const Duration(milliseconds: 300),
-                  slideOffset: const Offset(0, 10),
-                  child: Column(
-                    children: [
-                      _ActivityRow(
-                        transaction: tx,
-                        people: people,
-                        concealed: concealed,
-                        onTap: () => onTransactionTap(tx),
+                final row = Column(
+                  children: [
+                    TransactionActivityRow(
+                      transaction: tx,
+                      people: people,
+                      concealed: concealed,
+                      onTap: () => onTransactionTap(tx),
+                    ),
+                    if (!isLast)
+                      Divider(
+                        height: 1,
+                        indent: 68,
+                        endIndent: 16,
+                        color: t.borderSubtle,
                       ),
-                      if (!isLast)
-                        Divider(
-                          height: 1,
-                          indent: 66,
-                          endIndent: 16,
-                          color: t.borderSubtle,
-                        ),
-                    ],
-                  ),
+                  ],
+                );
+                if (skipEntranceAnimation) return row;
+                return StaggeredEntrance(
+                  baseDelay: Duration(milliseconds: 220 + (i * 35)),
+                  duration: const Duration(milliseconds: 280),
+                  slideOffset: const Offset(0, 8),
+                  child: row,
                 );
               }),
             ),
@@ -896,224 +899,8 @@ class RecentActivitySection extends StatelessWidget {
   }
 }
 
-class _ActivityRow extends StatelessWidget {
-  const _ActivityRow({
-    required this.transaction,
-    required this.people,
-    required this.concealed,
-    required this.onTap,
-  });
-
-  final LedgerTransaction transaction;
-  final List<Person> people;
-  final bool concealed;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final t = AppTheme.tokensOf(context);
-    final party = transaction.parties.isEmpty
-        ? null
-        : people
-            .where((p) => p.id == transaction.parties.first.personId)
-            .firstOrNull;
-    final outgoing = [
-      TransactionType.expense,
-      TransactionType.debtGiven,
-      TransactionType.repaymentGiven,
-    ].contains(transaction.type);
-    final amountColor = outgoing ? t.payable : t.receivable;
-    final amountText = concealed
-        ? '••••'
-        : '${outgoing ? '−' : '+'}${transaction.amount.formatted}';
-    final dateStr = _formatShortDate(transaction.date);
-    final metaParts = <String>[
-      if (party != null && party.name.trim().isNotEmpty)
-        party.name
-      else if (transaction.category != null &&
-          transaction.category!.trim().isNotEmpty)
-        transaction.category!
-      else
-        _friendlyType(transaction.type),
-      dateStr,
-    ];
-    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-
-    final avatar = Container(
-      width: 40,
-      height: 40,
-      decoration: BoxDecoration(
-        shape: BoxShape.circle,
-        color: t.inputBackground,
-      ),
-      alignment: Alignment.center,
-      child: party != null && party.name.trim().isNotEmpty
-          ? Text(
-              party.name.trim()[0].toUpperCase(),
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w600,
-                color: t.lightBlue,
-              ),
-            )
-          : Icon(
-              _iconForType(transaction.type),
-              size: 19,
-              color: t.textSecondary,
-            ),
-    );
-
-    final amountWidget = Semantics(
-      label: concealed
-          ? 'Amount hidden'
-          : '${outgoing ? 'Outgoing' : 'Incoming'} ${transaction.amount.formatted}',
-      excludeSemantics: true,
-      child: Text(
-        amountText,
-        maxLines: 1,
-        softWrap: false,
-        style: TextStyle(
-          fontSize: 15,
-          fontWeight: FontWeight.w600,
-          color: concealed ? t.textSecondary : amountColor,
-          fontFeatures: const [FontFeature.tabularFigures()],
-        ),
-      ),
-    );
-
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-        child: LayoutBuilder(
-          builder: (context, constraints) {
-            final stackAmount =
-                constraints.maxWidth < 250 || textScale >= 1.3;
-            if (stackAmount) {
-              return Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  avatar,
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          transaction.description,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w500,
-                            color: t.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          metaParts.join(' · '),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: t.textMuted,
-                          ),
-                        ),
-                        const SizedBox(height: 4),
-                        amountWidget,
-                      ],
-                    ),
-                  ),
-                ],
-              );
-            }
-
-            return Row(
-              children: [
-                avatar,
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        transaction.description,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 15,
-                          fontWeight: FontWeight.w500,
-                          color: t.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        metaParts.join(' · '),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: t.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(width: 12),
-                amountWidget,
-              ],
-            );
-          },
-        ),
-      ),
-    );
-  }
-
-  static IconData _iconForType(TransactionType type) => switch (type) {
-        TransactionType.debtGiven => Icons.north_east_rounded,
-        TransactionType.debtReceived => Icons.south_west_rounded,
-        TransactionType.repaymentReceived => Icons.south_west_rounded,
-        TransactionType.repaymentGiven => Icons.north_east_rounded,
-        TransactionType.sharedExpense => Icons.call_split_rounded,
-        TransactionType.rentPayment => Icons.home_outlined,
-        TransactionType.income => Icons.arrow_downward_rounded,
-        _ => Icons.receipt_long_outlined,
-      };
-
-  static String _friendlyType(TransactionType type) => switch (type) {
-        TransactionType.debtGiven => 'Gave',
-        TransactionType.debtReceived => 'Borrowed',
-        TransactionType.repaymentReceived => 'Received',
-        TransactionType.repaymentGiven => 'Paid back',
-        TransactionType.sharedExpense => 'Split bill',
-        TransactionType.rentPayment => 'Rent',
-        TransactionType.expense => 'Expense',
-        TransactionType.income => 'Income',
-        _ => 'Entry',
-      };
-
-  static String _formatShortDate(DateTime d) {
-    const months = [
-      'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-      'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-    ];
-    final now = DateTime.now();
-    final sameDay =
-        d.year == now.year && d.month == now.month && d.day == now.day;
-    if (sameDay) return 'Today';
-    final yesterday = now.subtract(const Duration(days: 1));
-    if (d.year == yesterday.year &&
-        d.month == yesterday.month &&
-        d.day == yesterday.day) {
-      return 'Yesterday';
-    }
-    return '${months[d.month - 1]} ${d.day}';
-  }
-}
-
 /// Conditional Upcoming Payments section (max 3 items, overdue first).
-/// Hidden completely when no scheduled/due reminders exist.
+/// Uses a clean navigation chevron instead of repetitive `"View reminder"` text.
 class UpcomingPaymentsSection extends StatelessWidget {
   const UpcomingPaymentsSection({
     super.key,
@@ -1168,7 +955,7 @@ class UpcomingPaymentsSection extends StatelessWidget {
               child: Text(
                 'Upcoming payments',
                 style: TextStyle(
-                  fontSize: 18,
+                  fontSize: 17.5,
                   fontWeight: FontWeight.w600,
                   letterSpacing: -0.3,
                   color: t.textPrimary,
@@ -1180,7 +967,7 @@ class UpcomingPaymentsSection extends StatelessWidget {
               style: TextButton.styleFrom(
                 foregroundColor: t.primaryBlue,
                 visualDensity: VisualDensity.compact,
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               ),
               child: const Text(
                 'View all',
@@ -1189,7 +976,7 @@ class UpcomingPaymentsSection extends StatelessWidget {
             ),
           ],
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Container(
           decoration: BoxDecoration(
             color: t.cardBackground,
@@ -1209,64 +996,107 @@ class UpcomingPaymentsSection extends StatelessWidget {
 
               return Column(
                 children: [
-                  InkWell(
-                    onTap: () => onViewReminder(rem),
-                    borderRadius: BorderRadius.circular(18),
-                    child: Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 14,
-                      ),
-                      child: LayoutBuilder(
-                        builder: (context, rowConstraints) {
-                          final textScale =
-                              MediaQuery.textScalerOf(context).scale(1.0);
-                          final stackRight = rowConstraints.maxWidth < 260 ||
-                              textScale >= 1.35;
-                          final dot = Container(
-                            width: 8,
-                            height: 8,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: isOverdue
-                                  ? t.payable
-                                  : isDueToday
-                                      ? t.warning
-                                      : t.primaryBlue,
-                            ),
-                          );
-                          final amountText = Text(
-                            concealed ? '••••' : rem.amount.formatted,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w600,
-                              color: t.textPrimary,
-                              fontFeatures: const [
-                                FontFeature.tabularFigures(),
-                              ],
-                            ),
-                          );
-                          final actionText = Text(
-                            'View reminder',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                              color: t.primaryBlue,
-                            ),
-                          );
+                  Semantics(
+                    button: true,
+                    label:
+                        '${rem.recipientName}, ${concealed ? 'amount hidden' : rem.amount.formatted}, $dueText. View reminder.',
+                    child: InkWell(
+                      onTap: () => onViewReminder(rem),
+                      borderRadius: BorderRadius.circular(18),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 16,
+                          vertical: 13,
+                        ),
+                        child: LayoutBuilder(
+                          builder: (context, rowConstraints) {
+                            final textScale =
+                                MediaQuery.textScalerOf(context).scale(1.0);
+                            final stackRight = rowConstraints.maxWidth < 250 ||
+                                textScale >= 1.4;
+                            final dot = Container(
+                              width: 8,
+                              height: 8,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: isOverdue
+                                    ? t.payable
+                                    : isDueToday
+                                        ? t.warning
+                                        : t.primaryBlue,
+                              ),
+                            );
+                            final amountWidget = Text(
+                              concealed ? '••••' : rem.amount.formatted,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14.5,
+                                fontWeight: FontWeight.w600,
+                                color: t.textPrimary,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            );
+                            if (stackRight) {
+                              return Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.only(top: 6),
+                                    child: dot,
+                                  ),
+                                  const SizedBox(width: 12),
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          rem.recipientName,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 15,
+                                            fontWeight: FontWeight.w500,
+                                            color: t.textPrimary,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          dueText,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: isOverdue || isDueToday
+                                                ? FontWeight.w500
+                                                : FontWeight.w400,
+                                            color: isOverdue
+                                                ? t.payable
+                                                : isDueToday
+                                                    ? t.warning
+                                                    : t.textMuted,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        amountWidget,
+                                      ],
+                                    ),
+                                  ),
+                                  Icon(
+                                    Icons.chevron_right_rounded,
+                                    size: 18,
+                                    color: t.textDisabled,
+                                  ),
+                                ],
+                              );
+                            }
 
-                          if (stackRight) {
                             return Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Padding(
-                                  padding: const EdgeInsets.only(top: 6),
-                                  child: dot,
-                                ),
+                                dot,
                                 const SizedBox(width: 12),
                                 Expanded(
                                   child: Column(
@@ -1300,67 +1130,21 @@ class UpcomingPaymentsSection extends StatelessWidget {
                                                   : t.textMuted,
                                         ),
                                       ),
-                                      const SizedBox(height: 6),
-                                      amountText,
-                                      const SizedBox(height: 2),
-                                      actionText,
                                     ],
                                   ),
                                 ),
+                                const SizedBox(width: 12),
+                                amountWidget,
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.chevron_right_rounded,
+                                  size: 18,
+                                  color: t.textDisabled,
+                                ),
                               ],
                             );
-                          }
-
-                          return Row(
-                            children: [
-                              dot,
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      rem.recipientName,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 15,
-                                        fontWeight: FontWeight.w500,
-                                        color: t.textPrimary,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      dueText,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: isOverdue || isDueToday
-                                            ? FontWeight.w500
-                                            : FontWeight.w400,
-                                        color: isOverdue
-                                            ? t.payable
-                                            : isDueToday
-                                                ? t.warning
-                                                : t.textMuted,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              const SizedBox(width: 12),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  amountText,
-                                  const SizedBox(height: 2),
-                                  actionText,
-                                ],
-                              ),
-                            ],
-                          );
-                        },
+                          },
+                        ),
                       ),
                     ),
                   ),
