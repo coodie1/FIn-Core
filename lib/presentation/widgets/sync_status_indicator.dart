@@ -32,6 +32,7 @@ class SyncStatusIndicator extends StatelessWidget {
   final bool isSigningIn;
   final ActiveWorkspaceController? workspaceController;
   final SyncWebSocketClient? wsClient;
+  final bool compact;
 
   const SyncStatusIndicator({
     super.key,
@@ -41,6 +42,7 @@ class SyncStatusIndicator extends StatelessWidget {
     this.isSigningIn = false,
     this.workspaceController,
     this.wsClient,
+    this.compact = false,
   });
 
   /// Maps raw [SyncStatus] + auth/workspace/realtime context to an honest status label.
@@ -277,6 +279,59 @@ class SyncStatusIndicator extends StatelessWidget {
       realtimeState: wsClient?.state,
     );
 
+    if (compact) {
+      return Semantics(
+        button: true,
+        label: 'Sync status: ${display.label}',
+        child: InkWell(
+          borderRadius: BorderRadius.circular(12),
+          onTap: () => _showSyncDetails(context, status, display, authed),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 2),
+            child: AnimatedStateSwitcher(
+              child: Row(
+                key: ValueKey<String>('compact-${display.stateText}-${display.label}'),
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (display.showSpinner)
+                    SizedBox(
+                      width: 9,
+                      height: 9,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.5,
+                        valueColor: AlwaysStoppedAnimation<Color>(display.fgColor),
+                      ),
+                    )
+                  else
+                    Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: display.fgColor,
+                      ),
+                    ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      display.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: display.fgColor,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return InkWell(
       borderRadius: BorderRadius.circular(20),
       onTap: () => _showSyncDetails(context, status, display, authed),
@@ -320,6 +375,26 @@ class SyncStatusIndicator extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// Opens the Cloud Sync Status details modal from anywhere (e.g. More).
+  static void showDetailsSheet(
+    BuildContext context, {
+    required SyncEngine syncEngine,
+    required bool isAuthenticated,
+    required String activeWorkspaceId,
+  }) {
+    final status = syncEngine.status;
+    final display = resolveDisplay(
+      status,
+      isAuthenticated: isAuthenticated,
+      activeWorkspaceId: activeWorkspaceId,
+    );
+    SyncStatusIndicator(
+      syncEngine: syncEngine,
+      isAuthenticated: isAuthenticated,
+      activeWorkspaceId: activeWorkspaceId,
+    )._showSyncDetails(context, status, display, isAuthenticated);
   }
 
   void _showSyncDetails(
