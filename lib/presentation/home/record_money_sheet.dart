@@ -14,6 +14,16 @@ import 'shared_ui.dart';
 
 enum RecordMoneyMode { manual, quick }
 
+/// Stable widget keys for explicit, modal-scoped targeting in tests and QA.
+abstract final class RecordMoneySheetKeys {
+  static const Key manualAmountField = Key('record_money_manual_amount_field');
+  static const Key manualDescField = Key('record_money_manual_desc_field');
+  static const Key manualSaveButton = Key('record_money_manual_save_button');
+  static const Key quickInputField = Key('record_money_quick_input_field');
+  static const Key reviewEntryButton = Key('record_money_review_entry_button');
+  static const Key confirmSaveButton = Key('record_money_confirm_save_button');
+}
+
 /// Unified "Record money" modal bottom sheet combining:
 /// - **Manual entry**: streamlined fast-entry form (`Gave`/`Received` + other
 ///   types, large visual-focus amount input, searchable contact selector with
@@ -459,6 +469,7 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
   }
 
   Future<void> _saveManual() async {
+    if (_saving) return;
     final amount = Money.tryParsePkr(_amountCtrl.text.trim());
     final desc = _descCtrl.text.trim();
     if (amount == null || amount.paisa <= 0) {
@@ -532,6 +543,7 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
   }
 
   Future<void> _saveQuickDraft() async {
+    if (_saving) return;
     final d = _draft;
     if (d == null) return;
     if (d.multiPayerSplit != null) {
@@ -914,6 +926,7 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
                     width: double.infinity,
                     height: 48,
                     child: FilledButton(
+                      key: RecordMoneySheetKeys.manualSaveButton,
                       onPressed: _saving ? null : _saveManual,
                       child: Text(
                         _saving ? 'Saving…' : 'Save entry',
@@ -1079,6 +1092,7 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
               const SizedBox(width: 10),
               Expanded(
                 child: TextField(
+                  key: RecordMoneySheetKeys.manualAmountField,
                   controller: _amountCtrl,
                   keyboardType:
                       const TextInputType.numberWithOptions(decimal: true),
@@ -1183,6 +1197,7 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
 
         // Description
         TextField(
+          key: RecordMoneySheetKeys.manualDescField,
           controller: _descCtrl,
           textCapitalization: TextCapitalization.sentences,
           decoration: const InputDecoration(
@@ -1287,14 +1302,18 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
       mainAxisSize: MainAxisSize.min,
       children: [
         TextField(
+          key: RecordMoneySheetKeys.quickInputField,
           controller: _quickCtrl,
           textInputAction: TextInputAction.done,
           minLines: 2,
           maxLines: 3,
+          onChanged: (_) => setState(() {}),
           onSubmitted: (_) => _reviewQuickEntry(),
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             hintText: 'Gave Ali Rs 5,000 for dinner',
-            helperText: 'e.g. Dinner 6000, I paid 4000, Ali paid 2000, 3 people',
+            helperText: _quickCtrl.text.trim().isEmpty
+                ? 'e.g. Dinner 6000, I paid 4000, Ali paid 2000, 3 people'
+                : null,
             helperMaxLines: 2,
           ),
         ),
@@ -1303,6 +1322,7 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
           width: double.infinity,
           height: 46,
           child: FilledButton(
+            key: RecordMoneySheetKeys.reviewEntryButton,
             onPressed: _parsing ? null : _reviewQuickEntry,
             child: Text(
               _parsing ? 'Reviewing…' : 'Review entry',
@@ -1718,45 +1738,51 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
             Divider(height: 1, color: t.borderSubtle),
             const SizedBox(height: 12),
             ...result.participants.map(
-              (p) => Padding(
-                padding: const EdgeInsets.only(bottom: 6),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        p.name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: t.textPrimary,
+              (p) {
+                final isPlaceholder =
+                    RegExp(r'^Person \d+$').hasMatch(p.name.trim());
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 6),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          isPlaceholder
+                              ? '${p.name} (unnamed)'
+                              : p.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: isPlaceholder ? t.warning : t.textPrimary,
+                          ),
                         ),
                       ),
-                    ),
-                    Text(
-                      'Share ${p.fairShare.formatted}',
-                      style: TextStyle(fontSize: 11.5, color: t.textMuted),
-                    ),
-                    const SizedBox(width: 10),
-                    Text(
-                      p.isSettled
-                          ? 'Even'
-                          : '${p.isOwed ? '+' : '−'}${p.absoluteDifference.formatted}',
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w600,
-                        color: p.isOwed
-                            ? t.receivable
-                            : p.owes
-                                ? t.payable
-                                : t.textSecondary,
-                        fontFeatures: const [FontFeature.tabularFigures()],
+                      Text(
+                        'Share ${p.fairShare.formatted}',
+                        style: TextStyle(fontSize: 11.5, color: t.textMuted),
                       ),
-                    ),
-                  ],
-                ),
-              ),
+                      const SizedBox(width: 10),
+                      Text(
+                        p.isSettled
+                            ? 'Even'
+                            : '${p.isOwed ? '+' : '−'}${p.absoluteDifference.formatted}',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: p.isOwed
+                              ? t.receivable
+                              : p.owes
+                                  ? t.payable
+                                  : t.textSecondary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ],
+                  ),
+                );
+              },
             ),
             if (result.transferInstructions.isNotEmpty) ...[
               const SizedBox(height: 8),
@@ -1794,6 +1820,7 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
           ),
         );
         final saveBtn = FilledButton(
+          key: RecordMoneySheetKeys.confirmSaveButton,
           onPressed: isReady && !_saving ? _saveQuickDraft : null,
           style: FilledButton.styleFrom(
             padding: const EdgeInsets.symmetric(horizontal: 10),
@@ -1870,6 +1897,7 @@ class _DirectionPill extends StatelessWidget {
       borderRadius: BorderRadius.circular(12),
       child: Container(
         height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
         alignment: Alignment.center,
         decoration: BoxDecoration(
           color: selected ? accent.withValues(alpha: 0.16) : t.inputBackground,
@@ -1883,14 +1911,16 @@ class _DirectionPill extends StatelessWidget {
           children: [
             Icon(icon, size: 15, color: selected ? accent : t.textMuted),
             const SizedBox(width: 5),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
-                color: selected ? t.textPrimary : t.textSecondary,
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: selected ? t.textPrimary : t.textSecondary,
+                ),
               ),
             ),
           ],

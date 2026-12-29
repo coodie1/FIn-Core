@@ -17,6 +17,8 @@ import 'shared_ui.dart';
 ///   shared [TransactionActivityRow] — no repetitive Edit buttons or per-row
 ///   bordered cards.
 class LedgerScreen extends StatefulWidget {
+  static const Key searchFieldKey = Key('ledger_search_field');
+
   const LedgerScreen({
     super.key,
     required this.transactions,
@@ -135,9 +137,10 @@ class _LedgerScreenState extends State<LedgerScreen> {
   }
 
   String _groupHeaderFor(DateTime d) {
+    final local = d.toLocal();
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
-    final day = DateTime(d.year, d.month, d.day);
+    final day = DateTime(local.year, local.month, local.day);
     final diff = today.difference(day).inDays;
     if (diff == 0) return 'Today';
     if (diff == 1) return 'Yesterday';
@@ -145,7 +148,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
     ];
-    return '${months[d.month - 1]} ${d.day}, ${d.year}';
+    return '${months[local.month - 1]} ${local.day}, ${local.year}';
   }
 
   Future<void> _openFilterSheet() async {
@@ -155,6 +158,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
     var tempCat = _categoryFilter;
     var tempPerson = _personIdFilter;
     var tempWs = widget.activeWorkspaceName;
+    var typesExpanded = tempType != null;
 
     final categories = widget.transactions
         .map((e) => e.category?.trim() ?? '')
@@ -250,44 +254,72 @@ class _LedgerScreenState extends State<LedgerScreen> {
                         }).toList(),
                       ),
                       const SizedBox(height: 18),
-                      _sheetLabel(t, 'TRANSACTION TYPE'),
-                      const SizedBox(height: 8),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 8,
-                        children: [
-                          ChoiceChip(
-                            label: const Text(
-                              'All types',
-                              style: TextStyle(
-                                fontFamily: AppTheme.fontFamily,
-                                fontSize: 12,
+                      InkWell(
+                        onTap: () =>
+                            setSheet(() => typesExpanded = !typesExpanded),
+                        borderRadius: BorderRadius.circular(10),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: _sheetLabel(
+                                  t,
+                                  tempType == null
+                                      ? 'TRANSACTION TYPE (ALL)'
+                                      : 'TRANSACTION TYPE (${TransactionActivityRow.friendlyType(tempType!).toUpperCase()})',
+                                ),
                               ),
-                            ),
-                            selected: tempType == null,
-                            showCheckmark: false,
-                            onSelected: (_) =>
-                                setSheet(() => tempType = null),
+                              Icon(
+                                typesExpanded
+                                    ? Icons.expand_less_rounded
+                                    : Icons.expand_more_rounded,
+                                size: 18,
+                                color: t.textMuted,
+                              ),
+                            ],
                           ),
-                          ...TransactionType.values.map((type) {
-                            return ChoiceChip(
-                              label: Text(
-                                TransactionActivityRow.friendlyType(type),
-                                style: const TextStyle(
+                        ),
+                      ),
+                      if (typesExpanded) ...[
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ChoiceChip(
+                              label: const Text(
+                                'All types',
+                                style: TextStyle(
                                   fontFamily: AppTheme.fontFamily,
                                   fontSize: 12,
                                 ),
                               ),
-                              selected: tempType == type,
+                              selected: tempType == null,
                               showCheckmark: false,
-                              onSelected: (_) => setSheet(
-                                () => tempType =
-                                    tempType == type ? null : type,
-                              ),
-                            );
-                          }),
-                        ],
-                      ),
+                              onSelected: (_) =>
+                                  setSheet(() => tempType = null),
+                            ),
+                            ...TransactionType.values.map((type) {
+                              return ChoiceChip(
+                                label: Text(
+                                  TransactionActivityRow.friendlyType(type),
+                                  style: const TextStyle(
+                                    fontFamily: AppTheme.fontFamily,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                                selected: tempType == type,
+                                showCheckmark: false,
+                                onSelected: (_) => setSheet(
+                                  () => tempType =
+                                      tempType == type ? null : type,
+                                ),
+                              );
+                            }),
+                          ],
+                        ),
+                      ],
                       if (widget.workspaces.isNotEmpty) ...[
                         const SizedBox(height: 18),
                         _sheetLabel(t, 'WORKSPACE'),
@@ -522,6 +554,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
             children: [
               Expanded(
                 child: TextField(
+                  key: LedgerScreen.searchFieldKey,
                   controller: _searchCtrl,
                   onChanged: (val) => setState(() => _query = val),
                   style: TextStyle(fontSize: 14, color: t.textPrimary),
@@ -730,6 +763,7 @@ class _LedgerScreenState extends State<LedgerScreen> {
                                       showWorkspaceTag:
                                           widget.activeWorkspaceName ==
                                               'All workspaces',
+                                      showDate: false,
                                       onTap: () => widget.onTransactionTap(tx),
                                     ),
                                     if (!isLast)

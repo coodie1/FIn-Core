@@ -506,7 +506,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Filter ledger'), findsOneWidget);
     expect(find.text('DATE RANGE'), findsOneWidget);
-    expect(find.text('TRANSACTION TYPE'), findsOneWidget);
+    expect(find.text('TRANSACTION TYPE (ALL)'), findsOneWidget);
     expect(find.text('CATEGORY'), findsOneWidget);
     final ex = tester.takeException();
     if (ex != null) {
