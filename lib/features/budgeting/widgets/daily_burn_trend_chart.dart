@@ -44,7 +44,7 @@ class DailyBurnTrendChart extends StatelessWidget {
     final isOverTotal = totalBudget.paisa > 0 && currentSpendPaisa > totalBudget.paisa;
 
     final paceColor = isOverTotal
-        ? const Color(0xFFEF4444)
+        ? AppTheme.error
         : (isOverPace ? AppTheme.amber : AppTheme.brightEmerald);
 
     final paceLabel = isOverTotal

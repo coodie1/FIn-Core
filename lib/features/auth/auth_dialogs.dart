@@ -290,7 +290,7 @@ class _AuthSheetState extends State<_AuthSheet> {
         top: 24,
       ),
       decoration: BoxDecoration(
-        color: const Color(0xFF071B16).withValues(alpha: 0.96),
+        color: AppTheme.elevatedSurface.withValues(alpha: 0.96),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         border: Border.all(color: Colors.white12),
       ),
@@ -551,7 +551,7 @@ class _AuthSheetState extends State<_AuthSheet> {
             onPressed: _loading ? null : _submitCredentials,
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14)),
             ),
@@ -641,7 +641,7 @@ class _AuthSheetState extends State<_AuthSheet> {
             onPressed: _loading ? null : _checkVerifiedAndSignIn,
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14)),
             ),
@@ -741,7 +741,7 @@ class _AuthSheetState extends State<_AuthSheet> {
             onPressed: _loading ? null : _submitPasswordReset,
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14)),
             ),
@@ -816,7 +816,7 @@ class _AuthSheetState extends State<_AuthSheet> {
                   },
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14)),
             ),
@@ -918,7 +918,7 @@ class _ProfileSheetState extends State<_ProfileSheet> {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: const Color(0xFF071B16).withValues(alpha: 0.96),
+        color: AppTheme.elevatedSurface.withValues(alpha: 0.96),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         border: Border.all(color: Colors.white12),
       ),

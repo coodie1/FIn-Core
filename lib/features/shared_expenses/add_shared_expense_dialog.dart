@@ -373,7 +373,7 @@ class _AddSharedExpenseDialogWidgetState
         width: 580,
         constraints: const BoxConstraints(maxHeight: 740),
         decoration: BoxDecoration(
-          color: const Color(0xFF0C241F),
+          color: AppTheme.elevatedSurface,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: AppTheme.borderColor, width: 1.2),
           boxShadow: [
@@ -567,7 +567,7 @@ class _AddSharedExpenseDialogWidgetState
                                 child: DropdownButton<String>(
                                   value: _selectedWorkspaceId,
                                   isExpanded: true,
-                                  dropdownColor: const Color(0xFF0C241F),
+                                  dropdownColor: AppTheme.elevatedSurface,
                                   items: widget.workspaces.map((w) {
                                     return DropdownMenuItem(
                                       value: w.id,
@@ -615,7 +615,7 @@ class _AddSharedExpenseDialogWidgetState
                                 child: DropdownButton<String>(
                                   value: _selectedCategory,
                                   isExpanded: true,
-                                  dropdownColor: const Color(0xFF0C241F),
+                                  dropdownColor: AppTheme.elevatedSurface,
                                   items: const [
                                     'Food & Dining',
                                     'Utilities',
@@ -1101,7 +1101,7 @@ class _AddSharedExpenseDialogWidgetState
                       label: Text(_isSubmitting ? 'Saving…' : 'Record Expense'),
                       style: FilledButton.styleFrom(
                         backgroundColor: AppTheme.emerald,
-                        foregroundColor: Colors.white,
+                        foregroundColor: const Color(0xFF06101B),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 20,
                           vertical: 12,

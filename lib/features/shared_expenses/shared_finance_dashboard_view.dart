@@ -609,7 +609,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
             label: Text(widget.wide ? 'Add Shared Bill' : 'Add Bill'),
             style: FilledButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
@@ -690,7 +690,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                 ? 'Paid ${topPayer.expensePaid.formatted} upfront'
                 : 'No contributions yet',
             icon: Icons.star_rounded,
-            accentColor: const Color(0xFF60A5FA),
+            accentColor: AppTheme.receivable,
           ),
           _buildMetricCard(
             title: 'RECURRING BILLS',
@@ -1188,7 +1188,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                         ),
                         style: FilledButton.styleFrom(
                           backgroundColor: AppTheme.emerald,
-                          foregroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF06101B),
                           visualDensity: VisualDensity.compact,
                           padding: const EdgeInsets.symmetric(
                               horizontal: 14, vertical: 8),
@@ -1375,7 +1375,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
               color: bill.isOverdue
-                  ? const Color(0xFFEF4444).withValues(alpha: 0.5)
+                  ? AppTheme.error.withValues(alpha: 0.5)
                   : bill.isDueSoon
                       ? AppTheme.amber.withValues(alpha: 0.5)
                       : AppTheme.borderColor,
@@ -1441,14 +1441,14 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                       color: bill.isFullyPaid
                           ? AppTheme.glassEmerald
                           : bill.isOverdue
-                              ? const Color(0xFFEF4444).withValues(alpha: 0.15)
+                              ? AppTheme.error.withValues(alpha: 0.15)
                               : AppTheme.amber.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(
                         color: bill.isFullyPaid
                             ? AppTheme.brightEmerald.withValues(alpha: 0.4)
                             : bill.isOverdue
-                                ? const Color(0xFFEF4444).withValues(alpha: 0.4)
+                                ? AppTheme.error.withValues(alpha: 0.4)
                                 : AppTheme.amber.withValues(alpha: 0.4),
                       ),
                     ),
@@ -1464,7 +1464,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                         color: bill.isFullyPaid
                             ? AppTheme.brightEmerald
                             : bill.isOverdue
-                                ? const Color(0xFFEF4444)
+                                ? AppTheme.error
                                 : AppTheme.amber,
                       ),
                     ),

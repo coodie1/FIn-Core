@@ -278,7 +278,7 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
       child: Container(
         width: 480,
         decoration: BoxDecoration(
-          color: const Color(0xFF0C241F),
+          color: AppTheme.elevatedSurface,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: AppTheme.borderColor, width: 1.2),
           boxShadow: [
@@ -553,7 +553,7 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
                       child: DropdownButton<PaymentMethod>(
                         value: _paymentMethod,
                         isExpanded: true,
-                        dropdownColor: const Color(0xFF0C241F),
+                        dropdownColor: AppTheme.elevatedSurface,
                         items: const [
                           DropdownMenuItem(
                             value: PaymentMethod.bankTransfer,
@@ -624,7 +624,7 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
                       label: const Text('Confirm Settlement'),
                       style: FilledButton.styleFrom(
                         backgroundColor: AppTheme.emerald,
-                        foregroundColor: Colors.white,
+                        foregroundColor: const Color(0xFF06101B),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 20,
                           vertical: 12,

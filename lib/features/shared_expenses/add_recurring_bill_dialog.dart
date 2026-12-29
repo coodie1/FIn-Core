@@ -178,7 +178,7 @@ class _AddRecurringBillDialogWidgetState
         width: 520,
         constraints: const BoxConstraints(maxHeight: 700),
         decoration: BoxDecoration(
-          color: const Color(0xFF0C241F),
+          color: AppTheme.elevatedSurface,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: AppTheme.borderColor, width: 1.2),
           boxShadow: [
@@ -305,7 +305,7 @@ class _AddRecurringBillDialogWidgetState
                                 child: DropdownButton<RecurringCategory>(
                                   value: _category,
                                   isExpanded: true,
-                                  dropdownColor: const Color(0xFF0C241F),
+                                  dropdownColor: AppTheme.elevatedSurface,
                                   items: RecurringCategory.values.map((c) {
                                     return DropdownMenuItem(
                                       value: c,
@@ -446,7 +446,7 @@ class _AddRecurringBillDialogWidgetState
                                 child: DropdownButton<String>(
                                   value: _selectedWorkspaceId,
                                   isExpanded: true,
-                                  dropdownColor: const Color(0xFF0C241F),
+                                  dropdownColor: AppTheme.elevatedSurface,
                                   items: widget.workspaces.map((w) {
                                     return DropdownMenuItem(
                                       value: w.id,
@@ -590,7 +590,7 @@ class _AddRecurringBillDialogWidgetState
                       label: const Text('Create Recurring Bill'),
                       style: FilledButton.styleFrom(
                         backgroundColor: AppTheme.emerald,
-                        foregroundColor: Colors.white,
+                        foregroundColor: const Color(0xFF06101B),
                         padding: const EdgeInsets.symmetric(
                           horizontal: 20,
                           vertical: 12,

@@ -14,7 +14,7 @@ class ConflictResolutionDialog {
       context: context,
       builder: (ctx) {
         return AlertDialog(
-          backgroundColor: const Color(0xFF0C241F),
+          backgroundColor: AppTheme.elevatedSurface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(24),
             side: const BorderSide(color: Colors.white12),
@@ -96,7 +96,7 @@ class ConflictResolutionDialog {
               },
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.emerald,
-                foregroundColor: Colors.white,
+                foregroundColor: const Color(0xFF06101B),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
               ),
               child: const Text('Acknowledge Cloud Version'),

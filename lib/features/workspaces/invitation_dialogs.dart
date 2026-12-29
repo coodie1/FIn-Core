@@ -172,7 +172,7 @@ class _InviteSheetState extends State<_InviteSheet> {
         top: 24,
       ),
       decoration: BoxDecoration(
-        color: const Color(0xFF071B16).withValues(alpha: 0.96),
+        color: AppTheme.elevatedSurface.withValues(alpha: 0.96),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         border: Border.all(color: Colors.white12),
       ),
@@ -244,7 +244,7 @@ class _InviteSheetState extends State<_InviteSheet> {
                         label: const Text('Copy Code'),
                         style: ElevatedButton.styleFrom(
                           backgroundColor: AppTheme.emerald,
-                          foregroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF06101B),
                         ),
                       ),
                     ],
@@ -270,7 +270,7 @@ class _InviteSheetState extends State<_InviteSheet> {
                     const SizedBox(width: 8),
                     DropdownButton<String>(
                       value: _selectedRole,
-                      dropdownColor: const Color(0xFF0C241F),
+                      dropdownColor: AppTheme.elevatedSurface,
                       style: const TextStyle(color: Colors.white),
                       items: const [
                         DropdownMenuItem(value: 'editor', child: Text('Editor (Can add/edit transactions)')),
@@ -294,7 +294,7 @@ class _InviteSheetState extends State<_InviteSheet> {
                     onPressed: _loading ? null : _createInvitation,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppTheme.emerald,
-                      foregroundColor: Colors.white,
+                      foregroundColor: const Color(0xFF06101B),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     ),
                     child: _loading
@@ -409,7 +409,7 @@ class _JoinSheetState extends State<_JoinSheet> {
         top: 24,
       ),
       decoration: BoxDecoration(
-        color: const Color(0xFF071B16).withValues(alpha: 0.96),
+        color: AppTheme.elevatedSurface.withValues(alpha: 0.96),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         border: Border.all(color: Colors.white12),
       ),
@@ -451,7 +451,7 @@ class _JoinSheetState extends State<_JoinSheet> {
               onPressed: _loading ? null : _join,
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.emerald,
-                foregroundColor: Colors.white,
+                foregroundColor: const Color(0xFF06101B),
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
               ),
               child: _loading
@@ -701,7 +701,7 @@ class _ManageMembersSheetState extends State<_ManageMembersSheet> {
         maxHeight: MediaQuery.of(context).size.height * 0.75,
       ),
       decoration: BoxDecoration(
-        color: const Color(0xFF071B16).withValues(alpha: 0.96),
+        color: AppTheme.elevatedSurface.withValues(alpha: 0.96),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         border: Border.all(color: Colors.white12),
       ),
@@ -747,7 +747,7 @@ class _ManageMembersSheetState extends State<_ManageMembersSheet> {
                 label: const Text('Invite'),
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppTheme.emerald,
-                  foregroundColor: Colors.white,
+                  foregroundColor: const Color(0xFF06101B),
                   visualDensity: VisualDensity.compact,
                   shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                 ),
@@ -817,7 +817,7 @@ class _ManageMembersSheetState extends State<_ManageMembersSheet> {
                         else ...[
                           DropdownButton<String>(
                             value: member.role,
-                            dropdownColor: const Color(0xFF0C241F),
+                            dropdownColor: AppTheme.elevatedSurface,
                             style: const TextStyle(color: Colors.white, fontSize: 12),
                             underline: const SizedBox(),
                             items: const [

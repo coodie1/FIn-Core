@@ -51,7 +51,7 @@ class BudgetProgressCard extends StatelessWidget {
     final String statusLabel;
 
     if (isOver) {
-      statusColor = const Color(0xFFEF4444);
+      statusColor = AppTheme.error;
       statusLabel = 'OVER by ${utilization.overspentAmount.formatted}';
     } else if (isNear) {
       statusColor = AppTheme.amber;
@@ -62,7 +62,7 @@ class BudgetProgressCard extends StatelessWidget {
     }
 
     final barColor = isOver
-        ? const Color(0xFFEF4444)
+        ? AppTheme.error
         : (isNear ? AppTheme.amber : AppTheme.brightEmerald);
 
     final clampedRatio = pct.clamp(0.0, 1.0);
@@ -76,13 +76,13 @@ class BudgetProgressCard extends StatelessWidget {
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
             color: isOver
-                ? const Color(0xFFEF4444).withValues(alpha: 0.4)
+                ? AppTheme.error.withValues(alpha: 0.4)
                 : AppTheme.borderColor,
           ),
           boxShadow: [
             BoxShadow(
               color: isOver
-                  ? const Color(0xFFEF4444).withValues(alpha: 0.08)
+                  ? AppTheme.error.withValues(alpha: 0.08)
                   : Colors.black.withValues(alpha: 0.15),
               blurRadius: 10,
               offset: const Offset(0, 3),
@@ -132,10 +132,10 @@ class BudgetProgressCard extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(
                                   horizontal: 6, vertical: 2),
                               decoration: BoxDecoration(
-                                color: const Color(0xFFEF4444).withValues(alpha: 0.2),
+                                color: AppTheme.error.withValues(alpha: 0.2),
                                 borderRadius: BorderRadius.circular(6),
                                 border: Border.all(
-                                    color: const Color(0xFFEF4444).withValues(alpha: 0.5)),
+                                    color: AppTheme.error.withValues(alpha: 0.5)),
                               ),
                               child: const Text(
                                 'EXCEEDED',

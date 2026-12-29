@@ -433,7 +433,7 @@ class _NoteImportDialogWidgetState extends State<_NoteImportDialogWidget>
               label: const Text('Extract & Analyze Records'),
               style: FilledButton.styleFrom(
                 backgroundColor: AppTheme.emerald,
-                foregroundColor: Colors.white,
+                foregroundColor: const Color(0xFF06101B),
                 padding: const EdgeInsets.symmetric(vertical: 14),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14),
@@ -536,7 +536,7 @@ class _NoteImportDialogWidgetState extends State<_NoteImportDialogWidget>
                           label: const Text('Browse Screenshot File'),
                           style: FilledButton.styleFrom(
                             backgroundColor: AppTheme.emerald,
-                            foregroundColor: Colors.white,
+                            foregroundColor: const Color(0xFF06101B),
                             padding: const EdgeInsets.symmetric(
                                 horizontal: 20, vertical: 12),
                             shape: RoundedRectangleBorder(
@@ -1097,7 +1097,7 @@ class _NoteImportDialogWidgetState extends State<_NoteImportDialogWidget>
                 ),
                 style: FilledButton.styleFrom(
                   backgroundColor: AppTheme.emerald,
-                  foregroundColor: Colors.white,
+                  foregroundColor: const Color(0xFF06101B),
                   padding:
                       const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                   shape: RoundedRectangleBorder(

@@ -432,7 +432,7 @@ class StorageErrorApp extends StatelessWidget {
       title: 'Udhar Book - Storage Error',
       theme: AppTheme.light,
       home: Scaffold(
-        backgroundColor: const Color(0xFF071B16),
+        backgroundColor: AppTheme.backgroundPrimary,
         body: SafeArea(
           child: Center(
             child: Padding(
@@ -505,7 +505,7 @@ class AuthConfigErrorApp extends StatelessWidget {
       title: 'Udhar Book - Configuration Error',
       theme: AppTheme.light,
       home: Scaffold(
-        backgroundColor: const Color(0xFF071B16),
+        backgroundColor: AppTheme.backgroundPrimary,
         body: SafeArea(
           child: Center(
             child: Padding(

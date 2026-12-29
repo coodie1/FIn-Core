@@ -162,7 +162,7 @@ class _AuditLogSheetState extends State<_AuditLogSheet> {
         maxHeight: MediaQuery.of(context).size.height * 0.85,
       ),
       decoration: BoxDecoration(
-        color: const Color(0xFF071B16).withValues(alpha: 0.96),
+        color: AppTheme.elevatedSurface.withValues(alpha: 0.96),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         border: Border.all(color: Colors.white12),
       ),

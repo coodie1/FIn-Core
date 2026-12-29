@@ -16,14 +16,14 @@ class SpendingDonutChart extends StatefulWidget {
   final Money totalSpent;
 
   static const List<Color> palette = [
-    Color(0xFF10B981), // Emerald
-    Color(0xFF3B82F6), // Blue
-    Color(0xFFF59E0B), // Amber
-    Color(0xFF8B5CF6), // Purple
-    Color(0xFFEC4899), // Pink
-    Color(0xFF06B6D4), // Cyan
-    Color(0xFF14B8A6), // Teal
-    Color(0xFFF97316), // Orange
+    Color(0xFF409CFF), // Interactive blue
+    Color(0xFF75B9FF), // Primary blue
+    Color(0xFF285783), // Midnight lower mid
+    Color(0xFFABD7FF), // Light icy blue
+    Color(0xFF5D92CC), // Mid slate blue
+    Color(0xFF78D5AE), // Muted success teal
+    Color(0xFF83C6FF), // Receivable blue
+    Color(0xFFC9E6FF), // Soft highlight blue
   ];
 
   @override
