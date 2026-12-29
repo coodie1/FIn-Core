@@ -222,6 +222,7 @@ class TransactionActivityRow extends StatelessWidget {
     this.workspaces = const [],
     this.concealed = false,
     this.showWorkspaceTag = false,
+    this.showDate = true,
     this.onTap,
   });
 
@@ -230,6 +231,7 @@ class TransactionActivityRow extends StatelessWidget {
   final List<Workspace> workspaces;
   final bool concealed;
   final bool showWorkspaceTag;
+  final bool showDate;
   final VoidCallback? onTap;
 
   static bool isOutgoing(TransactionType type) => const {
@@ -270,17 +272,19 @@ class TransactionActivityRow extends StatelessWidget {
       'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
       'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
     ];
+    final local = d.toLocal();
     final now = DateTime.now();
-    final sameDay =
-        d.year == now.year && d.month == now.month && d.day == now.day;
+    final sameDay = local.year == now.year &&
+        local.month == now.month &&
+        local.day == now.day;
     if (sameDay) return 'Today';
     final yesterday = now.subtract(const Duration(days: 1));
-    if (d.year == yesterday.year &&
-        d.month == yesterday.month &&
-        d.day == yesterday.day) {
+    if (local.year == yesterday.year &&
+        local.month == yesterday.month &&
+        local.day == yesterday.day) {
       return 'Yesterday';
     }
-    return '${months[d.month - 1]} ${d.day}';
+    return '${months[local.month - 1]} ${local.day}';
   }
 
   @override
@@ -313,7 +317,7 @@ class TransactionActivityRow extends StatelessWidget {
       else
         friendlyType(transaction.type),
       if (ws != null) ws.name,
-      dateStr,
+      if (showDate) dateStr,
     ];
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 

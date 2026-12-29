@@ -21,6 +21,8 @@ import 'package:udhar_book/features/budgeting/budget_models.dart';
 import 'package:udhar_book/features/nlp/llm_gateway.dart';
 import 'package:udhar_book/features/reminders/reminder_model.dart';
 import 'package:udhar_book/features/shared_expenses/shared_expense_models.dart';
+import 'package:udhar_book/presentation/home/ledger_screen.dart';
+import 'package:udhar_book/presentation/home/record_money_sheet.dart';
 import 'package:udhar_book/presentation/udhar_app.dart';
 import 'package:udhar_book/theme/app_theme.dart';
 
@@ -142,6 +144,29 @@ class _MemBudget implements IBudgetRepository {
   Future<void> save(CategoryBudget budget) async {}
 }
 
+class _CaptureEnv {
+  _CaptureEnv({
+    required this.widget,
+    required this.peopleRepo,
+    required this.txRepo,
+    required this.expRepo,
+    required this.tempDir,
+  });
+
+  final Widget widget;
+  final _MemPerson peopleRepo;
+  final _MemTx txRepo;
+  final _MemExp expRepo;
+  final Directory tempDir;
+
+  Future<void> dispose() async {
+    await Hive.close();
+    if (tempDir.existsSync()) {
+      await tempDir.delete(recursive: true);
+    }
+  }
+}
+
 Future<void> _loadFonts() async {
   Future<void> loadFamily(String family, List<String> paths) async {
     final loader = FontLoader(family);
@@ -202,7 +227,7 @@ Future<void> _savePng(
   });
 }
 
-Future<Widget> _buildApp({
+Future<_CaptureEnv> _buildApp({
   required GlobalKey key,
   required List<Person> people,
   required List<Workspace> workspaces,
@@ -213,7 +238,7 @@ Future<Widget> _buildApp({
   double keyboardBottom = 0.0,
   bool disableAnimations = true,
 }) async {
-  final tempDir = await Directory.systemTemp.createTemp('udhar_8d4_${tag}_');
+  final tempDir = await Directory.systemTemp.createTemp('udhar_8d5_${tag}_');
   Hive.init(tempDir.path);
   final cipher =
       await HiveEncryptionService(keyStore: InMemorySecureKeyStore())
@@ -254,7 +279,7 @@ Future<Widget> _buildApp({
     markerStore: InMemoryCleanupMarkerStore(),
   );
 
-  return RepaintBoundary(
+  final widget = RepaintBoundary(
     key: key,
     child: MultiProvider(
       providers: [
@@ -289,14 +314,24 @@ Future<Widget> _buildApp({
       ),
     ),
   );
+
+  return _CaptureEnv(
+    widget: widget,
+    peopleRepo: peopleRepo,
+    txRepo: txRepo,
+    expRepo: expRepo,
+    tempDir: tempDir,
+  );
 }
 
 void main() {
-  final outDir = Platform.environment['PHASE8D4_EVIDENCE_DIR'];
-  final framesDir = Platform.environment['PHASE8D4_FRAMES_DIR'];
+  final outDir = Platform.environment['PHASE8D5_EVIDENCE_DIR'] ??
+      Platform.environment['PHASE8D4_EVIDENCE_DIR'];
+  final framesDir = Platform.environment['PHASE8D5_FRAMES_DIR'] ??
+      Platform.environment['PHASE8D4_FRAMES_DIR'];
   if ((outDir == null || outDir.trim().isEmpty) &&
       (framesDir == null || framesDir.trim().isEmpty)) {
-    test('phase 8d.4 capture skipped (env unset)', () {});
+    test('phase 8d.5 capture skipped (env unset)', () {});
     return;
   }
 
@@ -434,7 +469,12 @@ void main() {
         ),
       ];
 
-  testWidgets('capture Phase 8D.4 screenshots & 22s 30fps video frames',
+  String readFieldText(WidgetTester tester, Key key) {
+    final tf = tester.widget<TextField>(find.byKey(key));
+    return tf.controller!.text;
+  }
+
+  testWidgets('capture Phase 8D.5 screenshots & 38s 30fps verified video',
       (tester) async {
     await tester.runAsync(_loadFonts);
     addTearDown(() async => Hive.close());
@@ -444,7 +484,7 @@ void main() {
       tester.view.devicePixelRatio = 2.0;
 
       final k = GlobalKey();
-      final app = await tester.runAsync(() => _buildApp(
+      final env = await tester.runAsync(() => _buildApp(
             key: k,
             people: people(),
             workspaces: workspaces(),
@@ -452,125 +492,96 @@ void main() {
             reminders: reminders(),
             tag: 'main',
           ));
-      await tester.pumpWidget(app!);
+      addTearDown(() => env!.dispose());
+      await tester.pumpWidget(env!.widget);
       await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/02_home_after.png');
-
-      await tester.drag(
-        find.byType(SingleChildScrollView).first,
-        const Offset(0, -480),
-      );
-      await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/03_home_scrolled.png');
-
-      await tester.tap(find.text('People'));
-      await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/07_people.png');
+      await _savePng(tester, k, '$outDir/01_home.png');
 
       await tester.tap(find.text('Ledger'));
       await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/08_ledger.png');
+      await _savePng(tester, k, '$outDir/02_ledger_no_repeated_dates.png');
 
       await tester.tap(find.bySemanticsLabel('Filter ledger'));
       await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/08b_ledger_filter_sheet.png');
+      expect(find.text('TRANSACTION TYPE (ALL)'), findsOneWidget);
+      expect(find.text('CATEGORY'), findsOneWidget);
+      expect(find.text('Apply filters'), findsOneWidget);
+      await _savePng(tester, k, '$outDir/03_ledger_filter_collapsed.png');
+
+      await tester.tap(find.text('TRANSACTION TYPE (ALL)'));
+      await tester.pumpAndSettle();
+      expect(find.text('Refund'), findsOneWidget);
+      await _savePng(tester, k, '$outDir/04_ledger_filter_expanded.png');
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('More'));
-      await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/09_more.png');
-
-      await tester.tap(find.text('Reminders').first);
-      await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/10_reminders.png');
-
-      await tester.tap(find.text('Home'));
+      // Open Record Money from Ledger with 'Kolachi' active
+      await tester.enterText(
+          find.byKey(LedgerScreen.searchFieldKey), 'Kolachi');
       await tester.pumpAndSettle();
       await tester.tap(find.bySemanticsLabel('Record money'));
       await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/04_record_money_manual.png');
+      await tester.enterText(
+          find.byKey(RecordMoneySheetKeys.manualAmountField), '2500');
+      await tester.pump();
+      expect(readFieldText(tester, LedgerScreen.searchFieldKey), 'Kolachi');
+      expect(
+          readFieldText(tester, RecordMoneySheetKeys.manualAmountField), '2500');
+      await _savePng(tester, k, '$outDir/05_manual_isolated_over_ledger.png');
 
       await tester.tap(find.text('Quick entry'));
       await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/05_record_money_quick_entry.png');
-
       await tester.enterText(
-        find.byType(TextField),
+        find.byKey(RecordMoneySheetKeys.quickInputField),
         'Gave Ali Rs 5000 for dinner',
       );
-      await tester.tap(find.text('Review entry'));
-      await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/06_quick_entry_review.png');
+      await tester.pump();
+      expect(find.textContaining('e.g. Dinner 6000'), findsNothing);
+      expect(readFieldText(tester, LedgerScreen.searchFieldKey), 'Kolachi');
+      await _savePng(tester, k, '$outDir/06_quick_entry_no_helper_leak.png');
 
-      await tester.enterText(
-        find.byType(TextField),
-        'Dinner bill 6000 I paid 4000 Ali paid 2000 split between 3 people',
-      );
-      await tester.tap(find.text('Review entry'));
+      await tester.tap(find.byKey(RecordMoneySheetKeys.reviewEntryButton));
       await tester.pumpAndSettle();
-      await _savePng(tester, k, '$outDir/06b_multi_payer_review.png');
+      expect(find.text('Ali Raza'), findsWidgets);
+      await _savePng(tester, k, '$outDir/07_single_draft_review.png');
 
-      // Keyboard visible state on Record money
-      final kKb = GlobalKey();
-      final appKb = await tester.runAsync(() => _buildApp(
-            key: kKb,
-            people: people(),
-            workspaces: workspaces(),
-            transactions: transactions(),
-            reminders: reminders(),
-            tag: 'kb',
-            keyboardBottom: 280,
-          ));
-      await tester.pumpWidget(appKb!);
+      await tester.ensureVisible(find.text('Ali Raza').last);
+      await tester.tap(find.text('Ali Raza').last);
       await tester.pumpAndSettle();
+      await tester.ensureVisible(
+          find.byKey(RecordMoneySheetKeys.confirmSaveButton));
+      await tester.tap(find.byKey(RecordMoneySheetKeys.confirmSaveButton));
+      await tester.pumpAndSettle();
+      expect(env.txRepo.items.length, 6);
+
+      // Multi-payer review screenshot
       await tester.tap(find.bySemanticsLabel('Record money'));
       await tester.pumpAndSettle();
-      await _savePng(tester, kKb, '$outDir/15_record_money_keyboard.png');
-
-      // Small device (320 x 568)
-      tester.view.physicalSize = const Size(320 * 2, 568 * 2);
-      final kSmall = GlobalKey();
-      final appSmall = await tester.runAsync(() => _buildApp(
-            key: kSmall,
-            people: people(),
-            workspaces: workspaces(),
-            transactions: transactions(),
-            reminders: reminders(),
-            tag: 'small',
-          ));
-      await tester.pumpWidget(appSmall!);
+      await tester.tap(find.text('Quick entry'));
       await tester.pumpAndSettle();
-      await _savePng(tester, kSmall, '$outDir/13_home_small_device.png');
-
-      // Large text (390 x 844, 1.5x)
-      tester.view.physicalSize = const Size(390 * 2, 844 * 2);
-      final kText = GlobalKey();
-      final appText = await tester.runAsync(() => _buildApp(
-            key: kText,
-            people: people(),
-            workspaces: workspaces(),
-            transactions: transactions(),
-            reminders: reminders(),
-            tag: 'text',
-            textScale: 1.5,
-          ));
-      await tester.pumpWidget(appText!);
+      await tester.enterText(
+        find.byKey(RecordMoneySheetKeys.quickInputField),
+        'Dinner bill 6000 I paid 4000 Ali paid 2000 split between 3 people',
+      );
+      await tester.tap(find.byKey(RecordMoneySheetKeys.reviewEntryButton));
       await tester.pumpAndSettle();
-      await _savePng(tester, kText, '$outDir/14_home_large_text.png');
+      expect(find.text('Person 3 (unnamed)'), findsOneWidget);
+      expect(
+          find.byKey(RecordMoneySheetKeys.confirmSaveButton), findsOneWidget);
+      await _savePng(tester, k, '$outDir/08_multi_payer_review.png');
 
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
     }
 
     if (framesDir != null && framesDir.isNotEmpty) {
-      // 30 FPS demo sequence covering all 15 user journeys (~22 seconds = 660 frames).
-      // Identical dwell frames are duplicated directly on disk for fast deterministic encoding.
+      // Verified 30 FPS demo sequence (~38.1s = 1,143 frames) covering all 21 journeys.
+      // Every key step is asserted BEFORE recording — no silent skips permitted.
       tester.view.physicalSize = const Size(390 * 2, 844 * 2);
       tester.view.devicePixelRatio = 2.0;
 
       final kAnim = GlobalKey();
-      final appAnim = await tester.runAsync(() => _buildApp(
+      final env = await tester.runAsync(() => _buildApp(
             key: kAnim,
             people: people(),
             workspaces: workspaces(),
@@ -579,7 +590,8 @@ void main() {
             tag: 'video',
             disableAnimations: false,
           ));
-      await tester.pumpWidget(appAnim!);
+      addTearDown(() => env!.dispose());
+      await tester.pumpWidget(env!.widget);
 
       var frame = 0;
       String? lastPath;
@@ -614,97 +626,184 @@ void main() {
         }
       }
 
-      // 1-2. Home initial entrance + balance count-up completion (~2.6s)
+      // 1. Cold entrance + balance count-up (~2.5s = 75f)
       await tester.pump();
-      await animateSteps(30); // 1.0s entrance + counter
-      await dwell(48); // 1.6s dwell
+      await animateSteps(30);
+      await dwell(45);
+      expect(find.textContaining('43,600'), findsWidgets);
 
-      // 3. Privacy toggle (~1.2s)
+      // 2. Privacy toggle on (~1.3s = 39f)
       await tester.tap(find.bySemanticsLabel('Hide balances'));
+      await animateSteps(9);
+      await dwell(30);
+
+      // 3. Privacy toggle off (~1.3s = 39f)
+      await tester.tap(find.bySemanticsLabel('Show balances'));
+      await animateSteps(12);
+      await dwell(27);
+
+      // 4. Navigate to People (~1.3s = 39f)
+      await tester.tap(find.text('People'));
+      await animateSteps(14);
+      await dwell(25);
+
+      // 5. People filter: You'll receive (~1.2s = 36f)
+      await tester.tap(find.text("You'll receive"));
       await animateSteps(6);
       await dwell(30);
 
-      // 4. Privacy restoration (~1.2s)
-      await tester.tap(find.bySemanticsLabel('Show balances'));
-      await animateSteps(12);
-      await dwell(24);
-
-      // 5-6. People navigation + filtering (~3.2s)
-      await tester.tap(find.text('People'));
-      await animateSteps(14);
-      await dwell(26);
-      await tester.tap(find.text("You'll receive"));
-      await animateSteps(6);
-      await dwell(24);
+      // 6. People filter: Settled (~1.1s = 33f)
       await tester.tap(find.text('Settled'));
       await animateSteps(6);
-      await dwell(20);
+      await dwell(27);
 
-      // 7-8. Ledger navigation + filter sheet (~3.0s)
+      // 7. Navigate to Ledger (~1.3s = 39f)
       await tester.tap(find.text('Ledger'));
       await animateSteps(14);
-      await dwell(24);
+      await dwell(25);
+      // Verify no repeated date suffixes inside date-grouped rows.
+      expect(find.text('Ali Raza · Personal'), findsNWidgets(2));
+      expect(find.textContaining('Ali Raza · Personal · Today'), findsNothing);
+
+      // 8. Open Ledger Filter sheet (collapsed transaction types, Category visible) (~1.8s = 54f)
       await tester.tap(find.bySemanticsLabel('Filter ledger'));
       await animateSteps(12);
-      await dwell(24);
+      expect(find.text('TRANSACTION TYPE (ALL)'), findsOneWidget);
+      expect(find.text('CATEGORY'), findsOneWidget);
+      expect(find.text('Apply filters'), findsOneWidget);
+      await dwell(42);
+
+      // 9. Expand Transaction Type filter (~1.6s = 48f)
+      await tester.tap(find.text('TRANSACTION TYPE (ALL)'));
+      await animateSteps(10);
+      expect(find.text('Refund'), findsOneWidget);
+      await dwell(38);
+
+      // 10. Close filter sheet & search 'Kolachi' in Ledger (~1.6s = 48f)
       await tester.tapAt(const Offset(10, 10));
       await animateSteps(10);
+      await tester.enterText(
+          find.byKey(LedgerScreen.searchFieldKey), 'Kolachi');
+      await animateSteps(4);
+      expect(readFieldText(tester, LedgerScreen.searchFieldKey), 'Kolachi');
+      await dwell(34);
 
-      // 9. Manual entry (~2.0s)
+      // 11. Open Record Money from Ledger ('Kolachi' stays in background) (~1.5s = 45f)
       await tester.tap(find.bySemanticsLabel('Record money'));
       await animateSteps(14);
-      await dwell(28);
-      await tester.enterText(find.byType(TextField).first, '2500');
-      await tester.pump();
-      await snap();
-      await dwell(18);
+      expect(readFieldText(tester, LedgerScreen.searchFieldKey), 'Kolachi');
+      await dwell(31);
 
-      // 10-11. Quick entry parsing + draft review (~2.6s)
+      // 12. Manual amount entry '2500' — assert ZERO leak into Ledger search (~1.8s = 54f)
+      await tester.enterText(
+          find.byKey(RecordMoneySheetKeys.manualAmountField), '2500');
+      await animateSteps(4);
+      expect(
+        readFieldText(tester, RecordMoneySheetKeys.manualAmountField),
+        '2500',
+      );
+      expect(readFieldText(tester, LedgerScreen.searchFieldKey), 'Kolachi');
+      await dwell(50);
+
+      // 13. Switch to Quick entry & enter single transaction — assert helper hides & ZERO leak (~2.2s = 66f)
       await tester.tap(find.text('Quick entry'));
       await animateSteps(12);
       await tester.enterText(
-        find.byType(TextField).first,
+        find.byKey(RecordMoneySheetKeys.quickInputField),
         'Gave Ali Rs 5000 for dinner',
       );
-      await tester.tap(find.text('Review entry'));
-      await animateSteps(12);
-      await dwell(34);
-      if (find.text('Ali Raza').evaluate().isNotEmpty) {
-        await tester.ensureVisible(find.text('Ali Raza').last);
-        await tester.pump();
-        await tester.tap(find.text('Ali Raza').last);
-        await animateSteps(6);
-        await dwell(16);
-      }
-
-      // 12. Multi-payer transaction review (~2.4s)
-      await tester.enterText(
-        find.byType(TextField).first,
-        'Dinner bill 6000 I paid 4000 Ali paid 2000 split between 3 people',
+      await animateSteps(4);
+      expect(
+        readFieldText(tester, RecordMoneySheetKeys.quickInputField),
+        'Gave Ali Rs 5000 for dinner',
       );
-      await tester.tap(find.text('Review entry'));
-      await animateSteps(12);
+      expect(find.textContaining('e.g. Dinner 6000'), findsNothing);
+      expect(readFieldText(tester, LedgerScreen.searchFieldKey), 'Kolachi');
+      await dwell(50);
+
+      // 14. Review entry — assert draft card appears (~2.0s = 60f)
+      await tester.tap(find.byKey(RecordMoneySheetKeys.reviewEntryButton));
+      await animateSteps(14);
+      expect(
+        find.byKey(RecordMoneySheetKeys.confirmSaveButton),
+        findsOneWidget,
+      );
+      expect(find.text('Ali Raza'), findsWidgets);
+      await dwell(46);
+
+      // 15. Explicitly select contact 'Ali Raza' (~1.8s = 54f)
+      await tester.ensureVisible(find.text('Ali Raza').last);
+      await tester.pump();
+      await tester.tap(find.text('Ali Raza').last);
+      await animateSteps(8);
+      await dwell(46);
+
+      // 16. Confirm & save single transaction — assert persisted & modal closed (~1.8s = 54f)
+      await tester.ensureVisible(
+          find.byKey(RecordMoneySheetKeys.confirmSaveButton));
+      await tester.pump();
+      await tester.tap(find.byKey(RecordMoneySheetKeys.confirmSaveButton));
+      await animateSteps(16);
+      expect(env.txRepo.items.length, 6);
+      expect(find.byKey(RecordMoneySheetKeys.confirmSaveButton), findsNothing);
       await dwell(38);
 
-      // 13-14. Confirm & save isolated multi-payer split + updated balance (~2.0s)
-      if (find.text('Confirm & save').evaluate().isNotEmpty) {
-        await tester.ensureVisible(find.text('Confirm & save').last);
-        await tester.pump();
-        await tester.tap(find.text('Confirm & save').last);
-      }
-      await animateSteps(16);
-      await dwell(20);
-      if (find.byTooltip('Close').evaluate().isNotEmpty) {
-        await tester.tap(find.byTooltip('Close').last);
-        await animateSteps(10);
-      }
-      await dwell(16);
+      // 17. Clear Ledger search so newly saved Rs 5,000 dinner entry is visible (~2.2s = 66f)
+      expect(readFieldText(tester, LedgerScreen.searchFieldKey), 'Kolachi');
+      await tester.enterText(find.byKey(LedgerScreen.searchFieldKey), '');
+      await animateSteps(6);
+      expect(find.textContaining('5,000'), findsWidgets);
+      await dwell(60);
 
-      // 15. Return to Home — smooth balance transition without counter replay through zero (~2.4s)
+      // 18. Return to Home — updated balance Rs 48,600 / -Rs 1,400 without counter replay (~2.6s = 78f)
+      // Counter transition runs 750ms (AppDurations.counter), so animate 26 frames (~858ms) to completion.
       await tester.tap(find.text('Home'));
-      await animateSteps(18);
-      await dwell(54);
+      await animateSteps(26);
+      await tester.pumpAndSettle();
+      await snap();
+      expect(find.textContaining('48,600'), findsWidgets);
+      expect(find.textContaining('1,400'), findsWidgets);
+      await dwell(51);
 
+      // 19. Open Record Money -> Quick entry -> Multi-payer split review (~2.8s = 84f)
+      await tester.tap(find.bySemanticsLabel('Record money'));
+      await animateSteps(14);
+      await tester.tap(find.text('Quick entry'));
+      await animateSteps(10);
+      await tester.enterText(
+        find.byKey(RecordMoneySheetKeys.quickInputField),
+        'Dinner bill 6000 I paid 4000 Ali paid 2000 split between 3 people',
+      );
+      await tester.tap(find.byKey(RecordMoneySheetKeys.reviewEntryButton));
+      await animateSteps(14);
+      expect(find.text('Person 3 (unnamed)'), findsOneWidget);
+      expect(
+        find.byKey(RecordMoneySheetKeys.confirmSaveButton),
+        findsOneWidget,
+      );
+      await dwell(46);
+
+      // 20. Confirm & save multi-payer split — assert SharedExpense + debtGiven saved (~2.0s = 60f)
+      await tester.ensureVisible(
+          find.byKey(RecordMoneySheetKeys.confirmSaveButton));
+      await tester.pump();
+      await tester.tap(find.byKey(RecordMoneySheetKeys.confirmSaveButton));
+      await animateSteps(16);
+      expect(env.expRepo.items.length, 1);
+      expect(env.txRepo.items.length, 7);
+      expect(env.peopleRepo.items.length, 6);
+      expect(find.byKey(RecordMoneySheetKeys.confirmSaveButton), findsNothing);
+      await dwell(44);
+
+      // 21. Final Home balance view (Rs 50,600 receivable, Rs 600 net) (~2.8s = 84f)
+      await animateSteps(26);
+      await tester.pumpAndSettle();
+      await snap();
+      expect(find.textContaining('50,600'), findsWidgets);
+      expect(find.textContaining('600'), findsWidgets);
+      await dwell(57);
+
+      expect(tester.takeException(), isNull);
       tester.view.resetPhysicalSize();
       tester.view.resetDevicePixelRatio();
     }

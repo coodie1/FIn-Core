@@ -648,7 +648,12 @@ class AppTheme {
       ),
       snackBarTheme: SnackBarThemeData(
         backgroundColor: t.elevatedSurface,
-        contentTextStyle: TextStyle(color: t.textPrimary),
+        contentTextStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontFamilyFallback: fontFallback,
+          color: t.textPrimary,
+          fontSize: 13,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radiusMd),
           side: BorderSide(color: t.borderStandard),

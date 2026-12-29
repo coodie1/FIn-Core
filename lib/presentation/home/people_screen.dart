@@ -20,6 +20,8 @@ enum PeopleFilter { all, receive, pay, settled }
 /// Phone numbers remain available inside the contact detail sheet rather than
 /// cluttering every default list row.
 class PeopleScreen extends StatefulWidget {
+  static const Key searchFieldKey = Key('people_search_field');
+
   const PeopleScreen({
     super.key,
     required this.people,
@@ -443,6 +445,7 @@ class _PeopleScreenState extends State<PeopleScreen> {
         Padding(
           padding: EdgeInsets.fromLTRB(hPad, 2, hPad, 10),
           child: TextField(
+            key: PeopleScreen.searchFieldKey,
             controller: _searchCtrl,
             onChanged: (val) => setState(() => _query = val),
             style: TextStyle(fontSize: 14, color: t.textPrimary),
