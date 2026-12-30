@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
@@ -8,15 +10,59 @@ import '../../data/repositories/hybrid_repositories.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
-import 'shared_expense_calc_engine.dart';
 import 'shared_expense_models.dart';
+import 'widgets/animated_contribution_bar.dart';
+import 'widgets/expense_draft_controller.dart';
+import 'widgets/expense_sheet_palette.dart';
+import 'widgets/liquid_segmented_control.dart';
+import 'widgets/pkr_currency_input.dart';
+import 'widgets/success_feedback.dart';
 
 /// Stable keys for explicit targeting in shared expense creation tests.
 abstract final class AddSharedExpenseKeys {
+  static const Key sheetRoot = Key('add_shared_expense_sheet');
+  static const Key closeButton = Key('add_shared_expense_close_btn');
   static const Key descField = Key('add_shared_expense_desc_field');
   static const Key amountField = Key('add_shared_expense_amount_field');
+  static const Key categoryButton = Key('add_shared_expense_category_btn');
+  static const Key dateButton = Key('add_shared_expense_date_btn');
+  static const Key workspaceButton = Key('add_shared_expense_workspace_btn');
+  static const Key paidByRow = Key('add_shared_expense_paid_by_row');
+  static const Key openSplitButton = Key('add_shared_expense_open_split_btn');
   static const Key submitButton = Key('add_shared_expense_submit_btn');
+
+  // Who Paid subview
+  static const Key payerSingleTab = Key('who_paid_single_tab');
+  static const Key payerMultipleTab = Key('who_paid_multiple_tab');
+  static const Key payerDoneButton = Key('who_paid_done_btn');
+  static Key payerRow(String personId) => Key('who_paid_row_$personId');
+  static Key payerAmountField(String personId) =>
+      Key('who_paid_amount_$personId');
+
+  // Split Expense subview
+  static const Key splitApplyButton = Key('split_expense_apply_btn');
+  static Key splitTab(AdvancedSplitType t) => Key('split_tab_${t.name}');
+  static Key participantRow(String personId) => Key('split_part_$personId');
+  static Key unequalField(String personId) => Key('split_unequal_$personId');
+  static Key percentField(String personId) => Key('split_percent_$personId');
+  static Key shareMinus(String personId) => Key('split_share_minus_$personId');
+  static Key sharePlus(String personId) => Key('split_share_plus_$personId');
 }
+
+enum _ExpenseSheetView { main, whoPaid, split }
+
+const List<String> _kExpenseCategories = [
+  'Food & Dining',
+  'Rent',
+  'Groceries',
+  'Utilities',
+  'Electricity',
+  'Internet',
+  'Water',
+  'Travel & Fuel',
+  'Entertainment',
+  'Other',
+];
 
 Future<void> showAddSharedExpenseDialog(
   BuildContext context, {
@@ -25,6 +71,7 @@ Future<void> showAddSharedExpenseDialog(
   required String activeWorkspaceName,
   required VoidCallback onExpenseAdded,
   DateTime? initialDate,
+  String? currentUserPersonId,
 }) async {
   if (people.isEmpty) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -33,25 +80,51 @@ Future<void> showAddSharedExpenseDialog(
     return;
   }
 
-  await showAppDialog(
+  final reduce = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+      (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
+  final hostContext = context;
+
+  final saved = await showModalBottomSheet<({String desc, Money amount})>(
     context: context,
-    builder: (ctx) => _AddSharedExpenseDialogWidget(
+    isScrollControlled: true,
+    useSafeArea: true,
+    backgroundColor: Colors.transparent,
+    barrierColor: Colors.black.withValues(alpha: 0.62),
+    sheetAnimationStyle: reduce
+        ? AnimationStyle.noAnimation
+        : const AnimationStyle(
+            duration: Duration(milliseconds: 380),
+            reverseDuration: Duration(milliseconds: 240),
+            curve: Curves.easeOutCubic,
+            reverseCurve: Curves.easeInCubic,
+          ),
+    builder: (ctx) => _AddSharedExpenseSheet(
       people: people,
       workspaces: workspaces,
       activeWorkspaceName: activeWorkspaceName,
-      onExpenseAdded: onExpenseAdded,
       initialDate: initialDate,
+      currentUserPersonId: currentUserPersonId,
+      onExpenseAdded: onExpenseAdded,
     ),
   );
+
+  if (saved != null && hostContext.mounted) {
+    showExpenseRecordedToast(
+      hostContext,
+      description: saved.desc,
+      amount: saved.amount,
+    );
+  }
 }
 
-class _AddSharedExpenseDialogWidget extends StatefulWidget {
-  const _AddSharedExpenseDialogWidget({
+class _AddSharedExpenseSheet extends StatefulWidget {
+  const _AddSharedExpenseSheet({
     required this.people,
     required this.workspaces,
     required this.activeWorkspaceName,
     required this.onExpenseAdded,
     this.initialDate,
+    this.currentUserPersonId,
   });
 
   final List<Person> people;
@@ -59,210 +132,509 @@ class _AddSharedExpenseDialogWidget extends StatefulWidget {
   final String activeWorkspaceName;
   final VoidCallback onExpenseAdded;
   final DateTime? initialDate;
+  final String? currentUserPersonId;
 
   @override
-  State<_AddSharedExpenseDialogWidget> createState() =>
-      _AddSharedExpenseDialogWidgetState();
+  State<_AddSharedExpenseSheet> createState() => _AddSharedExpenseSheetState();
 }
 
-class _AddSharedExpenseDialogWidgetState
-    extends State<_AddSharedExpenseDialogWidget> {
-  final _descController = TextEditingController(text: 'Group dinner');
-  final _amountController = TextEditingController(text: '6000');
-  late final DateTime _selectedDate = widget.initialDate ?? DateTime.now();
+class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
+  late ExpenseDraftState _draft;
+  ExpenseDraftState? _subviewSnapshot;
+  _ExpenseSheetView _view = _ExpenseSheetView.main;
 
-  late String _selectedWorkspaceId;
-  String _selectedCategory = 'Food & Dining';
-  AdvancedSplitType _splitType = AdvancedSplitType.equal;
+  late final TextEditingController _amountCtrl;
+  late final TextEditingController _descCtrl;
+  final FocusNode _amountFocus = FocusNode();
+  final FocusNode _descFocus = FocusNode();
 
-  // Payers: single payer by default
-  bool _isMultiplePayers = false;
-  late String _singlePayerId;
-  final Map<String, TextEditingController> _customPayerControllers = {};
+  final Map<String, TextEditingController> _payerCtrls = {};
+  final Map<String, TextEditingController> _unequalCtrls = {};
+  final Map<String, TextEditingController> _percentCtrls = {};
 
-  // Participants: who is included in the split
-  final Set<String> _includedPersonIds = {};
-
-  // Custom inputs per person
-  final Map<String, TextEditingController> _unequalControllers = {};
-  final Map<String, TextEditingController> _percentageControllers = {};
-  final Map<String, double> _percentages = {};
-  final Map<String, int> _shares = {};
   bool _isSubmitting = false;
+  bool _amountError = false;
+  String? _inlineError;
+  int _shakeTrigger = 0;
 
   @override
   void initState() {
     super.initState();
-    // Default workspace
     final activeWs = widget.workspaces
         .where((w) => w.name == widget.activeWorkspaceName)
         .firstOrNull;
-    _selectedWorkspaceId = activeWs?.id ??
-        widget.workspaces.where((w) => w.type == WorkspaceType.household).firstOrNull?.id ??
+    final defaultWsId = activeWs?.id ??
+        widget.workspaces
+            .where((w) => w.type == WorkspaceType.household)
+            .firstOrNull
+            ?.id ??
         widget.workspaces.first.id;
 
-    _singlePayerId = widget.people.first.id;
+    _draft = ExpenseDraftState.initial(
+      people: widget.people,
+      workspaceId: defaultWsId,
+      date: widget.initialDate ?? DateTime.now(),
+      currentUserPersonId: widget.currentUserPersonId,
+    );
 
-    final initialGroup = widget.people.take(4).toList();
-    final pctDefault = initialGroup.isEmpty ? 0.0 : 100.0 / initialGroup.length;
-    for (final p in initialGroup) {
-      _includedPersonIds.add(p.id);
-      _unequalControllers[p.id] = TextEditingController(text: '0');
-      _percentages[p.id] = pctDefault;
-      _percentageControllers[p.id] =
-          TextEditingController(text: pctDefault.toStringAsFixed(1));
-      _shares[p.id] = 1;
-      _customPayerControllers[p.id] = TextEditingController(text: '0');
+    _amountCtrl = TextEditingController();
+    _descCtrl = TextEditingController();
+
+    for (final p in widget.people) {
+      _payerCtrls[p.id] = TextEditingController();
+      _unequalCtrls[p.id] = TextEditingController();
+      final bps = _draft.percentBasisPoints[p.id] ?? 0;
+      _percentCtrls[p.id] = TextEditingController(
+        text: bps == 0 ? '' : _bpsToEditableString(bps),
+      );
     }
+  }
+
+  static String _bpsToEditableString(int bps) {
+    final whole = bps ~/ 100;
+    final rem = bps % 100;
+    if (rem == 0) return '$whole';
+    if (rem % 10 == 0) return '$whole.${rem ~/ 10}';
+    return '$whole.${rem.toString().padLeft(2, '0')}';
   }
 
   @override
   void dispose() {
-    _descController.dispose();
-    _amountController.dispose();
-    for (final c in _unequalControllers.values) {
+    _amountCtrl.dispose();
+    _descCtrl.dispose();
+    _amountFocus.dispose();
+    _descFocus.dispose();
+    for (final c in _payerCtrls.values) {
       c.dispose();
     }
-    for (final c in _percentageControllers.values) {
+    for (final c in _unequalCtrls.values) {
       c.dispose();
     }
-    for (final c in _customPayerControllers.values) {
+    for (final c in _percentCtrls.values) {
       c.dispose();
     }
     super.dispose();
   }
 
-  Money get _totalAmount {
-    return Money.tryParsePkr(_amountController.text.trim()) ??
-        Money.fromPaisa(0);
+  String _displayNameFor(Person p) {
+    if (widget.currentUserPersonId != null &&
+        p.id == widget.currentUserPersonId) {
+      return 'You';
+    }
+    return p.name;
   }
 
-  Map<String, Money> _computeAllocations() {
-    final total = _totalAmount;
-    final included = _includedPersonIds.toList();
-    if (included.isEmpty || total.isZero) return {};
+  List<Person> get _orderedPeople {
+    final selfId = widget.currentUserPersonId;
+    if (selfId == null) return widget.people;
+    return [
+      for (final p in widget.people)
+        if (p.id == selfId) p,
+      for (final p in widget.people)
+        if (p.id != selfId) p,
+    ];
+  }
 
-    switch (_splitType) {
-      case AdvancedSplitType.equal:
-        return SharedExpenseCalcEngine.calculateEqualSplit(
-          total: total,
-          personIds: included,
-        );
-      case AdvancedSplitType.percentage:
-        final pcts = <String, double>{};
-        for (final id in included) {
-          pcts[id] = _percentages[id] ?? 0.0;
-        }
-        return SharedExpenseCalcEngine.calculatePercentageSplit(
-          total: total,
-          percentages: pcts,
-        );
-      case AdvancedSplitType.shares:
-        final sMap = <String, int>{};
-        for (final id in included) {
-          sMap[id] = _shares[id] ?? 1;
-        }
-        return SharedExpenseCalcEngine.calculateSharesSplit(
-          total: total,
-          shares: sMap,
-        );
-      case AdvancedSplitType.unequal:
-        final uMap = <String, Money>{};
-        for (final id in included) {
-          final amt = int.tryParse(_unequalControllers[id]?.text ?? '0') ?? 0;
-          uMap[id] = Money.fromRupees(amt);
-        }
-        return uMap;
+  String get _payerSummary {
+    if (!_draft.isMultiplePayers) {
+      final p = widget.people
+          .where((e) => e.id == _draft.singlePayerId)
+          .firstOrNull;
+      return p != null ? _displayNameFor(p) : 'Select payer';
+    }
+    final count = _draft.selectedPayerIds.length;
+    if (count == 0) return 'None selected';
+    if (count == 1) {
+      final p = widget.people
+          .where((e) => e.id == _draft.selectedPayerIds.first)
+          .firstOrNull;
+      return p != null ? _displayNameFor(p) : '1 payer';
+    }
+    final firstTwo = _orderedPeople
+        .where((p) => _draft.selectedPayerIds.contains(p.id))
+        .take(2)
+        .map((p) => _displayNameFor(p).split(' ').first)
+        .join(', ');
+    return count > 2 ? '$firstTwo +${count - 2}' : '$firstTwo ($count)';
+  }
+
+  String get _activeWorkspaceName {
+    return widget.workspaces
+            .where((w) => w.id == _draft.workspaceId)
+            .firstOrNull
+            ?.name ??
+        widget.activeWorkspaceName;
+  }
+
+  void _syncControllersFromDraft() {
+    for (final p in widget.people) {
+      final paid = _draft.payerAmountsPaisa[p.id] ?? 0;
+      final paidText = PkrCurrencyInputFormatter.formatPaisa(paid);
+      if (_payerCtrls[p.id]!.text != paidText) {
+        _payerCtrls[p.id]!.text = paidText;
+      }
+      final u = _draft.unequalPaisa[p.id] ?? 0;
+      final uText = PkrCurrencyInputFormatter.formatPaisa(u);
+      if (_unequalCtrls[p.id]!.text != uText) {
+        _unequalCtrls[p.id]!.text = uText;
+      }
+      final bps = _draft.percentBasisPoints[p.id] ?? 0;
+      final pText = bps == 0 ? '' : _bpsToEditableString(bps);
+      if (_percentCtrls[p.id]!.text != pText) {
+        _percentCtrls[p.id]!.text = pText;
+      }
     }
   }
 
-  Map<String, Money> _computePayerContributions() {
-    final total = _totalAmount;
-    final result = <String, Money>{};
-    if (!_isMultiplePayers) {
-      for (final p in widget.people) {
-        result[p.id] =
-            p.id == _singlePayerId ? total : Money.fromPaisa(0);
+  void _openWhoPaid() {
+    FocusScope.of(context).unfocus();
+    _subviewSnapshot = _draft.copy();
+    if (_draft.selectedPayerIds.isEmpty) {
+      _draft.selectedPayerIds.add(_draft.singlePayerId);
+    }
+    _syncControllersFromDraft();
+    setState(() {
+      _inlineError = null;
+      _view = _ExpenseSheetView.whoPaid;
+    });
+  }
+
+  void _openSplit() {
+    FocusScope.of(context).unfocus();
+    _subviewSnapshot = _draft.copy();
+    _seedCurrentSplitModeIfEmpty();
+    _syncControllersFromDraft();
+    setState(() {
+      _inlineError = null;
+      _view = _ExpenseSheetView.split;
+    });
+  }
+
+  void _seedCurrentSplitModeIfEmpty() {
+    final included = _orderedPeople
+        .where((p) => _draft.includedPersonIds.contains(p.id))
+        .toList();
+    if (included.isEmpty) return;
+
+    if (_draft.splitType == AdvancedSplitType.unequal &&
+        _draft.unequalSumPaisa(widget.people) == 0 &&
+        _draft.amountPaisa > 0) {
+      final equal = _draft.computeAllocations(widget.people);
+      for (final p in included) {
+        _draft.unequalPaisa[p.id] = equal[p.id]?.paisa ?? 0;
       }
-    } else {
-      for (final p in widget.people) {
-        final amt =
-            int.tryParse(_customPayerControllers[p.id]?.text ?? '0') ?? 0;
-        result[p.id] = Money.fromRupees(amt);
+    } else if (_draft.splitType == AdvancedSplitType.percentage &&
+        _draft.percentSumBasisPoints(widget.people) == 0) {
+      final eqBps = ExpenseDraftState.allocateEqualBasisPoints(included.length);
+      for (var i = 0; i < included.length; i++) {
+        _draft.percentBasisPoints[included[i].id] = eqBps[i];
       }
     }
-    return result;
+  }
+
+  void _cancelSubview() {
+    FocusScope.of(context).unfocus();
+    final snap = _subviewSnapshot;
+    if (snap != null) {
+      if (_view == _ExpenseSheetView.whoPaid) {
+        _draft.restorePayersFrom(snap);
+      } else if (_view == _ExpenseSheetView.split) {
+        _draft.restoreSplitFrom(snap);
+      }
+      _syncControllersFromDraft();
+    }
+    setState(() {
+      _subviewSnapshot = null;
+      _inlineError = null;
+      _view = _ExpenseSheetView.main;
+    });
+  }
+
+  void _commitWhoPaid() {
+    final err = _draft.validatePayers();
+    if (err != null) {
+      setState(() {
+        _inlineError = err;
+        _shakeTrigger++;
+      });
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _subviewSnapshot = null;
+      _inlineError = null;
+      _view = _ExpenseSheetView.main;
+    });
+  }
+
+  void _commitSplit() {
+    final err = _draft.validateSplit(widget.people);
+    if (err != null) {
+      setState(() {
+        _inlineError = err;
+        _shakeTrigger++;
+      });
+      return;
+    }
+    HapticFeedback.selectionClick();
+    setState(() {
+      _subviewSnapshot = null;
+      _inlineError = null;
+      _view = _ExpenseSheetView.main;
+    });
+  }
+
+  Future<void> _requestDismiss() async {
+    if (_isSubmitting) return;
+    if (_view != _ExpenseSheetView.main) {
+      _cancelSubview();
+      return;
+    }
+    if (!_draft.isDirty) {
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
+    final discard = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: ExpenseSheetPalette.sheetBackground,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: const BorderSide(color: ExpenseSheetPalette.standardBorder),
+        ),
+        title: const Text(
+          'Discard expense?',
+          style: TextStyle(
+            color: ExpenseSheetPalette.primaryText,
+            fontSize: 17,
+            fontWeight: FontWeight.w600,
+          ),
+        ),
+        content: const Text(
+          'Your unsaved expense draft will be lost.',
+          style: TextStyle(
+            color: ExpenseSheetPalette.secondaryText,
+            fontSize: 13.5,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text(
+              'Keep editing',
+              style: TextStyle(color: ExpenseSheetPalette.primaryAction),
+            ),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text(
+              'Discard',
+              style: TextStyle(color: ExpenseSheetPalette.coralDebt),
+            ),
+          ),
+        ],
+      ),
+    );
+    if (discard == true && mounted) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _pickCategory() async {
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: ExpenseSheetPalette.sheetBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _sheetHandle(),
+              const SizedBox(height: 14),
+              const Text(
+                'Choose category',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  color: ExpenseSheetPalette.primaryText,
+                ),
+              ),
+              const SizedBox(height: 12),
+              Flexible(
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  itemCount: _kExpenseCategories.length,
+                  separatorBuilder: (_, __) => const Divider(
+                    height: 1,
+                    color: ExpenseSheetPalette.subtleBorder,
+                  ),
+                  itemBuilder: (_, idx) {
+                    final cat = _kExpenseCategories[idx];
+                    final selected = cat == _draft.category;
+                    return ListTile(
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      leading: Icon(
+                        expenseCategoryIcon(cat),
+                        color: selected
+                            ? ExpenseSheetPalette.primaryAction
+                            : ExpenseSheetPalette.secondaryText,
+                        size: 20,
+                      ),
+                      title: Text(
+                        cat,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight:
+                              selected ? FontWeight.w600 : FontWeight.w400,
+                          color: ExpenseSheetPalette.primaryText,
+                        ),
+                      ),
+                      trailing: selected
+                          ? const Icon(
+                              Icons.check_rounded,
+                              color: ExpenseSheetPalette.primaryAction,
+                              size: 19,
+                            )
+                          : null,
+                      onTap: () => Navigator.of(ctx).pop(cat),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (chosen != null && mounted) {
+      setState(() => _draft.category = chosen);
+    }
+  }
+
+  Future<void> _pickDate() async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _draft.date,
+      firstDate: DateTime(now.year - 5),
+      lastDate: DateTime(now.year + 2),
+      builder: (ctx, child) => Theme(
+        data: AppTheme.darkTheme.copyWith(
+          colorScheme: const ColorScheme.dark(
+            primary: ExpenseSheetPalette.primaryAction,
+            onPrimary: ExpenseSheetPalette.primaryActionInk,
+            surface: ExpenseSheetPalette.sheetBackground,
+            onSurface: ExpenseSheetPalette.primaryText,
+          ),
+        ),
+        child: child ?? const SizedBox.shrink(),
+      ),
+    );
+    if (picked != null && mounted) {
+      setState(() {
+        _draft.date = DateTime(
+          picked.year,
+          picked.month,
+          picked.day,
+          _draft.date.hour,
+          _draft.date.minute,
+        );
+      });
+    }
+  }
+
+  Future<void> _pickWorkspace() async {
+    final chosen = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: ExpenseSheetPalette.sheetBackground,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _sheetHandle(),
+              const SizedBox(height: 14),
+              const Text(
+                'Select workspace',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w600,
+                  color: ExpenseSheetPalette.primaryText,
+                ),
+              ),
+              const SizedBox(height: 10),
+              for (final w in widget.workspaces)
+                ListTile(
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  leading: Icon(
+                    w.isSharedWorkspace
+                        ? Icons.apartment_rounded
+                        : Icons.person_outline_rounded,
+                    color: w.id == _draft.workspaceId
+                        ? ExpenseSheetPalette.primaryAction
+                        : ExpenseSheetPalette.secondaryText,
+                  ),
+                  title: Text(
+                    w.name,
+                    style: const TextStyle(
+                      color: ExpenseSheetPalette.primaryText,
+                      fontSize: 14.5,
+                    ),
+                  ),
+                  trailing: w.id == _draft.workspaceId
+                      ? const Icon(
+                          Icons.check_rounded,
+                          color: ExpenseSheetPalette.primaryAction,
+                          size: 19,
+                        )
+                      : null,
+                  onTap: () => Navigator.of(ctx).pop(w.id),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (chosen != null && mounted) {
+      setState(() => _draft.workspaceId = chosen);
+    }
   }
 
   Future<void> _submitExpense() async {
     if (_isSubmitting) return;
-    final desc = _descController.text.trim();
-    if (desc.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter an expense description.')),
-      );
+    _draft.description = _descCtrl.text;
+
+    final err = _draft.validateAll(widget.people);
+    if (err != null) {
+      setState(() {
+        _amountError = _draft.amountPaisa <= 0;
+        _inlineError = err;
+        _shakeTrigger++;
+      });
       return;
     }
 
-    final total = _totalAmount;
-    if (total.isZero || total.isNegative) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter a positive amount.')),
-      );
-      return;
-    }
+    final total = _draft.totalMoney;
+    final allocations = _draft.computeAllocations(widget.people);
+    final contributions = _draft.computePayerContributions(widget.people);
 
-    if (_includedPersonIds.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Select at least one participant.')),
-      );
-      return;
-    }
-
-    final allocations = _computeAllocations();
-    final contributions = _computePayerContributions();
-
-    // In unequal split, verify that sum of custom amounts equals total
-    if (_splitType == AdvancedSplitType.unequal) {
-      int sumPaisa = 0;
-      for (final id in _includedPersonIds) {
-        sumPaisa += (allocations[id]?.paisa ?? 0);
-      }
-      if (sumPaisa != total.paisa) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Allocations sum (${Money.fromPaisa(sumPaisa).formatted}) does not match total (${total.formatted}).',
-            ),
-          ),
-        );
-        return;
-      }
-    }
-
-    // In multiple payers, verify contributions match total
-    if (_isMultiplePayers) {
-      int payerSum = 0;
-      for (final p in widget.people) {
-        payerSum += (contributions[p.id]?.paisa ?? 0);
-      }
-      if (payerSum != total.paisa) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Payer contributions sum (${Money.fromPaisa(payerSum).formatted}) does not match total (${total.formatted}).',
-            ),
-          ),
-        );
-        return;
-      }
-    }
-
-    // Combine into participants
-    final participants = <ExpenseParticipant>[];
-    final allInvolvedIds = {..._includedPersonIds};
-    if (!_isMultiplePayers) {
-      allInvolvedIds.add(_singlePayerId);
+    final allInvolvedIds = <String>{..._draft.includedPersonIds};
+    if (!_draft.isMultiplePayers) {
+      allInvolvedIds.add(_draft.singlePayerId);
     } else {
       for (final p in widget.people) {
         if ((contributions[p.id]?.paisa ?? 0) > 0) {
@@ -271,37 +643,28 @@ class _AddSharedExpenseDialogWidgetState
       }
     }
 
-    for (final id in allInvolvedIds) {
-      final assigned = allocations[id] ?? Money.fromPaisa(0);
-      final paid = contributions[id] ?? Money.fromPaisa(0);
-      participants.add(
+    final participants = <ExpenseParticipant>[
+      for (final id in allInvolvedIds)
         ExpenseParticipant(
           personId: id,
-          assignedShare: assigned,
-          actualContribution: paid,
+          assignedShare: allocations[id] ?? Money.fromPaisa(0),
+          actualContribution: contributions[id] ?? Money.fromPaisa(0),
         ),
-      );
-    }
-
-    final splitMethodEnum = switch (_splitType) {
-      AdvancedSplitType.equal => SplitMethod.equal,
-      AdvancedSplitType.unequal => SplitMethod.unequal,
-      AdvancedSplitType.percentage => SplitMethod.percentage,
-      AdvancedSplitType.shares => SplitMethod.custom,
-    };
+    ];
 
     const uuid = Uuid();
     final txId = uuid.v4();
     final expenseId = uuid.v4();
+    final cleanDesc = _draft.description.trim();
 
     final linkedTransaction = LedgerTransaction(
       id: txId,
-      workspaceId: _selectedWorkspaceId,
+      workspaceId: _draft.workspaceId,
       type: TransactionType.sharedExpense,
-      description: desc,
+      description: cleanDesc,
       amount: total,
-      category: _selectedCategory,
-      date: _selectedDate,
+      category: _draft.category,
+      date: _draft.date,
       parties: [
         for (final p in participants) ...[
           if (p.actualContribution.paisa > 0)
@@ -316,26 +679,30 @@ class _AddSharedExpenseDialogWidgetState
               role: PartyRole.participant,
               amount: p.assignedShare,
             ),
-        ]
+        ],
       ],
     );
 
     final sharedExpense = SharedExpense(
       id: expenseId,
-      workspaceId: _selectedWorkspaceId,
+      workspaceId: _draft.workspaceId,
       transactionId: txId,
-      description: desc,
+      description: cleanDesc,
       totalAmount: total,
-      splitMethod: splitMethodEnum,
+      splitMethod: _draft.domainSplitMethod,
       participants: participants,
-      date: _selectedDate,
+      date: _draft.date,
     );
 
     final expRepo = context.read<ISharedExpenseRepository>();
     final txRepo = context.read<ITransactionRepository>();
-    final messenger = ScaffoldMessenger.of(context);
 
-    setState(() => _isSubmitting = true);
+    setState(() {
+      _isSubmitting = true;
+      _inlineError = null;
+      _amountError = false;
+    });
+
     try {
       await saveSharedExpenseWithTransaction(
         txRepo: txRepo,
@@ -345,18 +712,18 @@ class _AddSharedExpenseDialogWidgetState
       );
     } catch (e) {
       if (!mounted) return;
-      setState(() => _isSubmitting = false);
       final message = e is PairedSaveException
           ? e.message
-          : 'Could not save shared expense: $e';
-      messenger.showSnackBar(
-        SnackBar(content: Text(message)),
-      );
+          : 'Could not save expense: $e';
+      setState(() {
+        _isSubmitting = false;
+        _inlineError = message;
+        _shakeTrigger++;
+      });
       return;
     }
 
-    // Post-save UI callbacks and navigation run strictly outside the financial
-    // rollback boundary so UI errors can never delete committed data.
+    // Run dashboard refresh callback outside rollback boundary.
     try {
       widget.onExpenseAdded();
     } catch (uiErr, st) {
@@ -369,821 +736,1699 @@ class _AddSharedExpenseDialogWidgetState
         ),
       );
     }
-    if (mounted) Navigator.of(context).pop();
+
+    HapticFeedback.lightImpact();
+    if (mounted) {
+      Navigator.of(context).pop((desc: cleanDesc, amount: total));
+    }
   }
 
   @override
   Widget build(BuildContext context) {
-    final allocations = _computeAllocations();
-    final total = _totalAmount;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
+    final maxH = MediaQuery.sizeOf(context).height * 0.90;
+    final reduce = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+        (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
 
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      child: Container(
-        width: 580,
-        constraints: const BoxConstraints(maxHeight: 740),
-        decoration: BoxDecoration(
-          color: AppTheme.elevatedSurface,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: AppTheme.borderColor, width: 1.2),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.6),
-              blurRadius: 30,
-              offset: const Offset(0, 10),
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _requestDismiss();
+      },
+      child: Padding(
+        padding: EdgeInsets.only(bottom: bottomInset),
+        child: Container(
+          key: AddSharedExpenseKeys.sheetRoot,
+          constraints: BoxConstraints(maxHeight: maxH, maxWidth: 560),
+          decoration: BoxDecoration(
+            color: ExpenseSheetPalette.sheetBackground,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+            border: Border.all(color: ExpenseSheetPalette.subtleBorder),
+          ),
+          child: SafeArea(
+            top: false,
+            child: reduce
+                ? _buildActiveView()
+                : AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 240),
+                    switchInCurve: AppCurves.liquid,
+                    switchOutCurve: AppCurves.exit,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: SlideTransition(
+                        position: Tween<Offset>(
+                          begin: const Offset(0.04, 0),
+                          end: Offset.zero,
+                        ).animate(anim),
+                        child: child,
+                      ),
+                    ),
+                    child: _buildActiveView(),
+                  ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActiveView() => switch (_view) {
+        _ExpenseSheetView.main => KeyedSubtree(
+            key: const ValueKey('view_main'),
+            child: _buildMainView(),
+          ),
+        _ExpenseSheetView.whoPaid => KeyedSubtree(
+            key: const ValueKey('view_who_paid'),
+            child: _buildWhoPaidView(),
+          ),
+        _ExpenseSheetView.split => KeyedSubtree(
+            key: const ValueKey('view_split'),
+            child: _buildSplitView(),
+          ),
+      };
+
+  // ---------------------------------------------------------------------------
+  // VIEW 0 — ADD EXPENSE (Reference A, left screen)
+  // ---------------------------------------------------------------------------
+  Widget _buildMainView() {
+    final ordered = _orderedPeople;
+    final allocations = _draft.computeAllocations(widget.people);
+    final selectedCount = _draft.includedPersonIds.length;
+    final dateStr = DateFormat('MMM d, yyyy').format(_draft.date);
+    final isLargeText = MediaQuery.textScalerOf(context).scale(1.0) >= 1.4;
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildSheetHeader(title: 'Add expense', onClose: _requestDismiss),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ValidationShake(
+                  triggerCount: _amountError ? _shakeTrigger : 0,
+                  child: ExpenseAmountPanel(
+                    controller: _amountCtrl,
+                    fieldKey: AddSharedExpenseKeys.amountField,
+                    focusNode: _amountFocus,
+                    hasError: _amountError,
+                    onChanged: (raw) {
+                      final parsed =
+                          PkrCurrencyInputFormatter.parseFormatted(raw);
+                      setState(() {
+                        _draft.amountPaisa = parsed?.paisa ?? 0;
+                        if (_draft.amountPaisa > 0) _amountError = false;
+                        _inlineError = null;
+                      });
+                    },
+                  ),
+                ),
+                const SizedBox(height: 12),
+
+                // Description field with dynamic category icon
+                Container(
+                  decoration: BoxDecoration(
+                    color: ExpenseSheetPalette.secondarySurface,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: ExpenseSheetPalette.standardBorder,
+                    ),
+                  ),
+                  child: TextField(
+                    key: AddSharedExpenseKeys.descField,
+                    controller: _descCtrl,
+                    focusNode: _descFocus,
+                    textCapitalization: TextCapitalization.sentences,
+                    style: const TextStyle(
+                      color: ExpenseSheetPalette.primaryText,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w500,
+                    ),
+                    decoration: InputDecoration(
+                      prefixIcon: Icon(
+                        expenseCategoryIcon(_draft.category),
+                        color: ExpenseSheetPalette.secondaryText,
+                        size: 20,
+                      ),
+                      hintText: 'What was this expense for?',
+                      hintStyle: const TextStyle(
+                        color: ExpenseSheetPalette.mutedText,
+                        fontWeight: FontWeight.w400,
+                      ),
+                      border: InputBorder.none,
+                      enabledBorder: InputBorder.none,
+                      focusedBorder: InputBorder.none,
+                      filled: false,
+                      contentPadding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 14,
+                      ),
+                    ),
+                    onChanged: (v) {
+                      _draft.description = v;
+                      if (_inlineError != null) {
+                        setState(() => _inlineError = null);
+                      }
+                    },
+                  ),
+                ),
+                const SizedBox(height: 10),
+
+                // Compact Category & Date controls
+                if (isLargeText) ...[
+                  _compactPickerTile(
+                    key: AddSharedExpenseKeys.categoryButton,
+                    icon: Icons.label_outline_rounded,
+                    label: _draft.category,
+                    onTap: _pickCategory,
+                  ),
+                  const SizedBox(height: 8),
+                  _compactPickerTile(
+                    key: AddSharedExpenseKeys.dateButton,
+                    icon: Icons.calendar_today_outlined,
+                    label: dateStr,
+                    onTap: _pickDate,
+                  ),
+                ] else
+                  Row(
+                    children: [
+                      Expanded(
+                        child: _compactPickerTile(
+                          key: AddSharedExpenseKeys.categoryButton,
+                          icon: Icons.label_outline_rounded,
+                          label: _draft.category,
+                          onTap: _pickCategory,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _compactPickerTile(
+                          key: AddSharedExpenseKeys.dateButton,
+                          icon: Icons.calendar_today_outlined,
+                          label: dateStr,
+                          onTap: _pickDate,
+                        ),
+                      ),
+                    ],
+                  ),
+
+                if (widget.workspaces.length > 1) ...[
+                  const SizedBox(height: 10),
+                  _compactNavRow(
+                    key: AddSharedExpenseKeys.workspaceButton,
+                    icon: Icons.apartment_rounded,
+                    label: 'Workspace',
+                    value: _activeWorkspaceName,
+                    onTap: _pickWorkspace,
+                  ),
+                ],
+                const SizedBox(height: 10),
+
+                // Paid by summary row -> opens Who paid? subview
+                _compactNavRow(
+                  key: AddSharedExpenseKeys.paidByRow,
+                  icon: Icons.person_outline_rounded,
+                  label: 'Paid by',
+                  value: _payerSummary,
+                  onTap: _openWhoPaid,
+                ),
+                const SizedBox(height: 16),
+
+                // Split method header + liquid segmented control
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Split method',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: ExpenseSheetPalette.primaryText,
+                        ),
+                      ),
+                    ),
+                    TextButton(
+                      key: AddSharedExpenseKeys.openSplitButton,
+                      onPressed: _openSplit,
+                      style: TextButton.styleFrom(
+                        foregroundColor: ExpenseSheetPalette.primaryAction,
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      child: const Text(
+                        'Customize',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                LiquidSegmentedControl<AdvancedSplitType>(
+                  height: 44,
+                  selectedValue: _draft.splitType,
+                  onChanged: (next) {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _draft.splitType = next;
+                      _inlineError = null;
+                    });
+                    if (next != AdvancedSplitType.equal) {
+                      _openSplit();
+                    }
+                  },
+                  segments: [
+                    LiquidSegment(
+                      key: AddSharedExpenseKeys.splitTab(AdvancedSplitType.equal),
+                      value: AdvancedSplitType.equal,
+                      label: 'Equal',
+                    ),
+                    LiquidSegment(
+                      key: AddSharedExpenseKeys.splitTab(AdvancedSplitType.unequal),
+                      value: AdvancedSplitType.unequal,
+                      label: 'Unequal',
+                    ),
+                    LiquidSegment(
+                      key: AddSharedExpenseKeys.splitTab(AdvancedSplitType.percentage),
+                      value: AdvancedSplitType.percentage,
+                      label: 'Percent',
+                    ),
+                    LiquidSegment(
+                      key: AddSharedExpenseKeys.splitTab(AdvancedSplitType.shares),
+                      value: AdvancedSplitType.shares,
+                      label: 'Shares',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+
+                // Split between header + animated participant rows
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text(
+                        'Split between',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: ExpenseSheetPalette.primaryText,
+                        ),
+                      ),
+                    ),
+                    Text(
+                      '$selectedCount selected',
+                      style: const TextStyle(
+                        fontSize: 12.5,
+                        color: ExpenseSheetPalette.secondaryText,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                for (final p in ordered)
+                  _MainParticipantRow(
+                    key: AddSharedExpenseKeys.participantRow(p.id),
+                    name: _displayNameFor(p),
+                    avatarName: _displayNameFor(p),
+                    selected: _draft.includedPersonIds.contains(p.id),
+                    amount: _draft.includedPersonIds.contains(p.id)
+                        ? (allocations[p.id] ?? Money.fromPaisa(0))
+                        : Money.fromPaisa(0),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      setState(() {
+                        if (_draft.includedPersonIds.contains(p.id)) {
+                          if (_draft.includedPersonIds.length > 1) {
+                            _draft.includedPersonIds.remove(p.id);
+                          }
+                        } else {
+                          _draft.includedPersonIds.add(p.id);
+                          _draft.shares.putIfAbsent(p.id, () => 1);
+                          _draft.unequalPaisa.putIfAbsent(p.id, () => 0);
+                          _draft.percentBasisPoints.putIfAbsent(p.id, () => 0);
+                        }
+                        _inlineError = null;
+                      });
+                    },
+                  ),
+
+                if (_inlineError != null) ...[
+                  const SizedBox(height: 10),
+                  ValidationShake(
+                    triggerCount: _shakeTrigger,
+                    child: _ErrorBanner(message: _inlineError!),
+                  ),
+                ],
+              ],
             ),
-            BoxShadow(
-              color: AppTheme.emerald.withValues(alpha: 0.15),
-              blurRadius: 20,
-              offset: const Offset(0, 2),
+          ),
+        ),
+        _buildPrimaryFooter(
+          buttonKey: AddSharedExpenseKeys.submitButton,
+          label: _isSubmitting ? 'Saving…' : 'Record expense',
+          isLoading: _isSubmitting,
+          onPressed: _isSubmitting ? null : _submitExpense,
+        ),
+      ],
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // VIEW 1 — WHO PAID? (Reference A, center & right screens)
+  // ---------------------------------------------------------------------------
+  Widget _buildWhoPaidView() {
+    final ordered = _orderedPeople;
+    final payerErr = _draft.validatePayers();
+    final total = _draft.totalMoney;
+    final sumPaid = _draft.multiplePayerSumPaisa;
+    final barSegments = <ContributionSegment>[
+      for (var i = 0; i < ordered.length; i++)
+        if (_draft.selectedPayerIds.contains(ordered[i].id) &&
+            (_draft.payerAmountsPaisa[ordered[i].id] ?? 0) > 0)
+          ContributionSegment(
+            id: ordered[i].id,
+            label: _displayNameFor(ordered[i]),
+            amountPaisa: _draft.payerAmountsPaisa[ordered[i].id] ?? 0,
+            color: ExpenseSheetPalette.barColorForIndex(i),
+          ),
+    ];
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildSheetHeader(
+          title: 'Who paid?',
+          onBack: _cancelSubview,
+          onClose: _cancelSubview,
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ReadOnlyAmountHeader(
+                  amount: total,
+                  subtitle: _descCtrl.text.trim().isEmpty
+                      ? _draft.category
+                      : _descCtrl.text.trim(),
+                ),
+                const SizedBox(height: 14),
+                LiquidSegmentedControl<bool>(
+                  height: 46,
+                  selectedValue: _draft.isMultiplePayers,
+                  onChanged: (isMulti) {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _draft.isMultiplePayers = isMulti;
+                      if (isMulti && _draft.selectedPayerIds.isEmpty) {
+                        _draft.selectedPayerIds.add(_draft.singlePayerId);
+                      }
+                      if (isMulti &&
+                          _draft.selectedPayerIds.length == 1 &&
+                          (_draft.payerAmountsPaisa[_draft.selectedPayerIds.first] ?? 0) == 0 &&
+                          _draft.amountPaisa > 0) {
+                        final id = _draft.selectedPayerIds.first;
+                        _draft.payerAmountsPaisa[id] = _draft.amountPaisa;
+                        _payerCtrls[id]!.text =
+                            PkrCurrencyInputFormatter.formatPaisa(_draft.amountPaisa);
+                      }
+                      _inlineError = null;
+                    });
+                  },
+                  segments: const [
+                    LiquidSegment(
+                      key: AddSharedExpenseKeys.payerSingleTab,
+                      value: false,
+                      label: 'Single',
+                    ),
+                    LiquidSegment(
+                      key: AddSharedExpenseKeys.payerMultipleTab,
+                      value: true,
+                      label: 'Multiple',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                for (final p in ordered)
+                  _draft.isMultiplePayers
+                      ? _buildMultiPayerRow(p)
+                      : _buildSinglePayerRow(p),
+                if (_draft.isMultiplePayers) ...[
+                  const SizedBox(height: 14),
+                  AnimatedContributionBar(
+                    segments: barSegments,
+                    totalPaisa: _draft.amountPaisa,
+                    height: 28,
+                    semanticSummary:
+                        'Paid ${Money.fromPaisa(sumPaid).formatted} of ${total.formatted}',
+                  ),
+                  const SizedBox(height: 12),
+                  _StatusSummaryRow(
+                    isValid: payerErr == null && _draft.amountPaisa > 0,
+                    title: payerErr == null && _draft.amountPaisa > 0
+                        ? 'Paid in full'
+                        : sumPaid > _draft.amountPaisa
+                            ? 'Overpaid'
+                            : 'Remaining',
+                    trailing: payerErr == null && _draft.amountPaisa > 0
+                        ? total.formatted
+                        : Money.fromPaisa((_draft.amountPaisa - sumPaid).abs())
+                            .formatted,
+                  ),
+                ],
+                if (_inlineError != null) ...[
+                  const SizedBox(height: 10),
+                  ValidationShake(
+                    triggerCount: _shakeTrigger,
+                    child: _ErrorBanner(message: _inlineError!),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        _buildPrimaryFooter(
+          buttonKey: AddSharedExpenseKeys.payerDoneButton,
+          label: 'Done',
+          onPressed: _commitWhoPaid,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSinglePayerRow(Person p) {
+    final selected = _draft.singlePayerId == p.id;
+    final name = _displayNameFor(p);
+    return InkWell(
+      key: AddSharedExpenseKeys.payerRow(p.id),
+      borderRadius: BorderRadius.circular(14),
+      onTap: () {
+        HapticFeedback.selectionClick();
+        setState(() {
+          _draft.singlePayerId = p.id;
+          _inlineError = null;
+        });
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
+        child: Row(
+          children: [
+            _NavyAvatar(name: name, highlighted: selected),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: ExpenseSheetPalette.primaryText,
+                ),
+              ),
+            ),
+            AnimatedContainer(
+              duration: const Duration(milliseconds: 180),
+              width: 24,
+              height: 24,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selected
+                      ? ExpenseSheetPalette.primaryAction
+                      : ExpenseSheetPalette.mutedText,
+                  width: 2,
+                ),
+              ),
+              alignment: Alignment.center,
+              child: AnimatedScale(
+                scale: selected ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 180),
+                curve: Curves.easeOutBack,
+                child: Container(
+                  width: 12,
+                  height: 12,
+                  decoration: const BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: ExpenseSheetPalette.primaryAction,
+                  ),
+                ),
+              ),
             ),
           ],
         ),
-        child: Column(
-          children: [
-            // Modal Header
-            Padding(
-              padding: const EdgeInsets.fromLTRB(22, 20, 16, 16),
-              child: Row(
-                children: [
-                  Container(
-                    width: 40,
-                    height: 40,
-                    decoration: BoxDecoration(
-                      color: AppTheme.glassEmerald,
-                      borderRadius: BorderRadius.circular(12),
-                      border: Border.all(
-                        color: AppTheme.brightEmerald.withValues(alpha: 0.3),
-                      ),
-                    ),
-                    child: const Icon(
-                      Icons.call_split_rounded,
-                      color: AppTheme.brightEmerald,
-                      size: 20,
-                    ),
-                  ),
-                  const SizedBox(width: 14),
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Add Shared Bill',
-                          style: TextStyle(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  IconButton(
-                    icon: const Icon(Icons.close_rounded, color: AppTheme.mutedLight),
-                    onPressed: () => Navigator.pop(context),
-                  ),
-                ],
+      ),
+    );
+  }
+
+  Widget _buildMultiPayerRow(Person p) {
+    final selected = _draft.selectedPayerIds.contains(p.id);
+    final name = _displayNameFor(p);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        children: [
+          _AnimatedCheckSquare(
+            key: AddSharedExpenseKeys.payerRow(p.id),
+            checked: selected,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() {
+                if (selected) {
+                  _draft.selectedPayerIds.remove(p.id);
+                } else {
+                  _draft.selectedPayerIds.add(p.id);
+                }
+                _inlineError = null;
+              });
+            },
+          ),
+          const SizedBox(width: 10),
+          _NavyAvatar(name: name, highlighted: selected),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+                color: selected
+                    ? ExpenseSheetPalette.primaryText
+                    : ExpenseSheetPalette.secondaryText,
               ),
             ),
-            const Divider(height: 1, color: AppTheme.borderColor),
-
-            // Scrollable Form Content
-            Expanded(
-              child: ListView(
-                padding: const EdgeInsets.all(22),
-                children: [
-                  // Title & Amount Row
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'DESCRIPTION',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 0.8,
-                                color: AppTheme.mutedLight,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            TextField(
-                              key: AddSharedExpenseKeys.descField,
-                              controller: _descController,
-                              style: const TextStyle(color: Colors.white, fontSize: 14),
-                              decoration: InputDecoration(
-                                hintText: 'e.g. Dinner, Groceries, WiFi bill',
-                                hintStyle: const TextStyle(color: Colors.white38),
-                                filled: true,
-                                fillColor: AppTheme.surfaceCard,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 12,
-                                ),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                  borderSide: const BorderSide(color: AppTheme.borderColor),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        flex: 2,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'TOTAL AMOUNT',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 0.8,
-                                color: AppTheme.brightEmerald,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            TextField(
-                              key: AddSharedExpenseKeys.amountField,
-                              controller: _amountController,
-                              keyboardType: TextInputType.number,
-                              onChanged: (_) => setState(() {}),
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w800,
-                              ),
-                              decoration: InputDecoration(
-                                prefixText: 'Rs ',
-                                prefixStyle: const TextStyle(
-                                  color: AppTheme.brightEmerald,
-                                  fontWeight: FontWeight.w800,
-                                ),
-                                filled: true,
-                                fillColor: AppTheme.surfaceCard,
-                                contentPadding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 12,
-                                ),
-                                border: OutlineInputBorder(
-                                  borderRadius: BorderRadius.circular(12),
-                                  borderSide: const BorderSide(color: AppTheme.borderColor),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-
-                  // Workspace & Category Row
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'WORKSPACE',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 0.8,
-                                color: AppTheme.mutedLight,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 12),
-                              decoration: BoxDecoration(
-                                color: AppTheme.surfaceCard,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: AppTheme.borderColor),
-                              ),
-                              child: DropdownButtonHideUnderline(
-                                child: DropdownButton<String>(
-                                  value: _selectedWorkspaceId,
-                                  isExpanded: true,
-                                  dropdownColor: AppTheme.elevatedSurface,
-                                  items: widget.workspaces.map((w) {
-                                    return DropdownMenuItem(
-                                      value: w.id,
-                                      child: Text(
-                                        w.name,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                    );
-                                  }).toList(),
-                                  onChanged: (v) {
-                                    if (v != null) setState(() => _selectedWorkspaceId = v);
-                                  },
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const Text(
-                              'CATEGORY',
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 0.8,
-                                color: AppTheme.mutedLight,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 12),
-                              decoration: BoxDecoration(
-                                color: AppTheme.surfaceCard,
-                                borderRadius: BorderRadius.circular(12),
-                                border: Border.all(color: AppTheme.borderColor),
-                              ),
-                              child: DropdownButtonHideUnderline(
-                                child: DropdownButton<String>(
-                                  value: _selectedCategory,
-                                  isExpanded: true,
-                                  dropdownColor: AppTheme.elevatedSurface,
-                                  items: const [
-                                    'Food & Dining',
-                                    'Utilities',
-                                    'Rent',
-                                    'Groceries',
-                                    'Travel & Fuel',
-                                    'Entertainment',
-                                    'Other',
-                                  ].map((c) {
-                                    return DropdownMenuItem(
-                                      value: c,
-                                      child: Text(
-                                        c,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 13,
-                                        ),
-                                      ),
-                                    );
-                                  }).toList(),
-                                  onChanged: (v) {
-                                    if (v != null) setState(() => _selectedCategory = v);
-                                  },
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Who Paid Section
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppTheme.surfaceCard,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppTheme.borderColor),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Icon(
-                              Icons.payments_outlined,
-                              size: 16,
-                              color: AppTheme.brightEmerald,
-                            ),
-                            const SizedBox(width: 8),
-                            const Expanded(
-                              child: Text(
-                                'Who paid for this bill?',
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            GestureDetector(
-                              onTap: () => setState(
-                                  () => _isMultiplePayers = !_isMultiplePayers),
-                              child: Text(
-                                _isMultiplePayers
-                                    ? 'Switch to Single Payer'
-                                    : 'Multiple Payers?',
-                                style: const TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w700,
-                                  color: AppTheme.brightEmerald,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        if (!_isMultiplePayers) ...[
-                          Wrap(
-                            spacing: 8,
-                            runSpacing: 8,
-                            children: widget.people.map((p) {
-                              final isSelected = p.id == _singlePayerId;
-                              return ChoiceChip(
-                                label: Text(p.name),
-                                selected: isSelected,
-                                selectedColor: AppTheme.emerald,
-                                backgroundColor: AppTheme.darkTeal,
-                                labelStyle: TextStyle(
-                                  color: isSelected ? Colors.white : AppTheme.mutedLight,
-                                  fontWeight:
-                                      isSelected ? FontWeight.w700 : FontWeight.w500,
-                                  fontSize: 12,
-                                ),
-                                onSelected: (_) =>
-                                    setState(() => _singlePayerId = p.id),
-                              );
-                            }).toList(),
-                          ),
-                        ] else ...[
-                          const Text(
-                            'Enter exact amount paid by each person:',
-                            style: TextStyle(fontSize: 11, color: AppTheme.mutedLight),
-                          ),
-                          const SizedBox(height: 8),
-                          ...widget.people.map((p) {
-                            _customPayerControllers.putIfAbsent(
-                              p.id,
-                              () => TextEditingController(text: '0'),
-                            );
-                            return Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 4),
-                              child: Row(
-                                children: [
-                                  CircleAvatar(
-                                    radius: 12,
-                                    backgroundColor: AppTheme.darkTeal,
-                                    child: Text(
-                                      p.name[0],
-                                      style: const TextStyle(
-                                        fontSize: 11,
-                                        color: AppTheme.brightEmerald,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: Text(
-                                      p.name,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ),
-                                  SizedBox(
-                                    width: 110,
-                                    height: 36,
-                                    child: TextField(
-                                      controller: _customPayerControllers[p.id],
-                                      keyboardType: TextInputType.number,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 12,
-                                      ),
-                                      decoration: InputDecoration(
-                                        prefixText: 'Rs ',
-                                        prefixStyle: const TextStyle(
-                                          color: AppTheme.mutedLight,
-                                          fontSize: 11,
-                                        ),
-                                        contentPadding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 6,
-                                        ),
-                                        filled: true,
-                                        fillColor: AppTheme.darkTeal,
-                                        border: OutlineInputBorder(
-                                          borderRadius: BorderRadius.circular(8),
-                                          borderSide: const BorderSide(
-                                              color: AppTheme.borderColor),
-                                        ),
-                                      ),
-                                      onChanged: (_) => setState(() {}),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            );
-                          }),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Split Method Selector Tabs
-                  const Text(
-                    'SPLIT METHOD',
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.8,
-                      color: AppTheme.brightEmerald,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      color: AppTheme.surfaceCard,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: AppTheme.borderColor),
-                    ),
-                    child: Row(
-                      children: [
-                        _buildSplitTab(
-                          label: '= Equal',
-                          type: AdvancedSplitType.equal,
-                        ),
-                        _buildSplitTab(
-                          label: '≠ Unequal',
-                          type: AdvancedSplitType.unequal,
-                        ),
-                        _buildSplitTab(
-                          label: '% Percent',
-                          type: AdvancedSplitType.percentage,
-                        ),
-                        _buildSplitTab(
-                          label: '÷ Shares',
-                          type: AdvancedSplitType.shares,
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Participants List & Inline Adjustments
-                  Container(
-                    padding: const EdgeInsets.all(14),
-                    decoration: BoxDecoration(
-                      color: AppTheme.surfaceCard,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: AppTheme.borderColor),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Row(
-                          children: [
-                            const Expanded(
-                              child: Text(
-                                'Participants & Shares',
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.w700,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Text(
-                              '${_includedPersonIds.length} included',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                color: AppTheme.brightEmerald,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        ...widget.people.map((p) {
-                          final isIncluded = _includedPersonIds.contains(p.id);
-                          final allocatedShare = allocations[p.id];
-
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            child: Row(
-                              children: [
-                                Checkbox(
-                                  value: isIncluded,
-                                  activeColor: AppTheme.emerald,
-                                  onChanged: (val) {
-                                    setState(() {
-                                      if (val == true) {
-                                        _includedPersonIds.add(p.id);
-                                        _percentages[p.id] =
-                                            100.0 / _includedPersonIds.length;
-                                        _shares[p.id] = 1;
-                                      } else if (_includedPersonIds.length > 1) {
-                                        _includedPersonIds.remove(p.id);
-                                      }
-                                    });
-                                  },
-                                ),
-                                CircleAvatar(
-                                  radius: 12,
-                                  backgroundColor: AppTheme.darkTeal,
-                                  child: Text(
-                                    p.name[0],
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      color: AppTheme.brightEmerald,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    p.name,
-                                    style: TextStyle(
-                                      color: isIncluded ? Colors.white : Colors.white38,
-                                      fontSize: 13,
-                                      fontWeight: isIncluded
-                                          ? FontWeight.w600
-                                          : FontWeight.w400,
-                                    ),
-                                  ),
-                                ),
-                                if (isIncluded) ...[
-                                  // Inline input depending on split type
-                                  if (_splitType == AdvancedSplitType.unequal) ...[
-                                    SizedBox(
-                                      width: 100,
-                                      height: 34,
-                                      child: TextField(
-                                        controller: _unequalControllers.putIfAbsent(
-                                          p.id,
-                                          () => TextEditingController(text: '0'),
-                                        ),
-                                        keyboardType: TextInputType.number,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 12,
-                                        ),
-                                        decoration: InputDecoration(
-                                          prefixText: 'Rs ',
-                                          prefixStyle: const TextStyle(
-                                            color: AppTheme.mutedLight,
-                                            fontSize: 11,
-                                          ),
-                                          contentPadding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
-                                          ),
-                                          filled: true,
-                                          fillColor: AppTheme.darkTeal,
-                                          border: OutlineInputBorder(
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
-                                        ),
-                                        onChanged: (_) => setState(() {}),
-                                      ),
-                                    ),
-                                  ] else if (_splitType ==
-                                      AdvancedSplitType.percentage) ...[
-                                    SizedBox(
-                                      width: 80,
-                                      height: 34,
-                                      child: TextField(
-                                        controller: _percentageControllers
-                                            .putIfAbsent(
-                                          p.id,
-                                          () => TextEditingController(
-                                            text: (_percentages[p.id] ?? 0.0)
-                                                .toStringAsFixed(1),
-                                          ),
-                                        ),
-                                        keyboardType: TextInputType.number,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 12,
-                                        ),
-                                        decoration: InputDecoration(
-                                          suffixText: '%',
-                                          suffixStyle: const TextStyle(
-                                            color: AppTheme.brightEmerald,
-                                          ),
-                                          contentPadding: const EdgeInsets.symmetric(
-                                            horizontal: 8,
-                                            vertical: 4,
-                                          ),
-                                          filled: true,
-                                          fillColor: AppTheme.darkTeal,
-                                          border: OutlineInputBorder(
-                                            borderRadius: BorderRadius.circular(8),
-                                          ),
-                                        ),
-                                        onSubmitted: (val) {
-                                          final parsed = double.tryParse(val) ?? 0.0;
-                                          setState(() => _percentages[p.id] = parsed);
-                                        },
-                                      ),
-                                    ),
-                                  ] else if (_splitType ==
-                                      AdvancedSplitType.shares) ...[
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        IconButton(
-                                          icon: const Icon(
-                                            Icons.remove_circle_outline,
-                                            size: 18,
-                                            color: AppTheme.mutedLight,
-                                          ),
-                                          onPressed: () {
-                                            final cur = _shares[p.id] ?? 1;
-                                            if (cur > 1) {
-                                              setState(() => _shares[p.id] = cur - 1);
-                                            }
-                                          },
-                                        ),
-                                        Text(
-                                          '${_shares[p.id] ?? 1} share',
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w700,
-                                          ),
-                                        ),
-                                        IconButton(
-                                          icon: const Icon(
-                                            Icons.add_circle_outline,
-                                            size: 18,
-                                            color: AppTheme.brightEmerald,
-                                          ),
-                                          onPressed: () {
-                                            final cur = _shares[p.id] ?? 1;
-                                            setState(() => _shares[p.id] = cur + 1);
-                                          },
-                                        ),
-                                      ],
-                                    ),
-                                  ],
-                                  const SizedBox(width: 10),
-                                  Text(
-                                    allocatedShare?.formatted ?? 'Rs 0',
-                                    style: const TextStyle(
-                                      color: AppTheme.brightEmerald,
-                                      fontWeight: FontWeight.w700,
-                                      fontSize: 13,
-                                    ),
-                                  ),
-                                ] else ...[
-                                  const Text(
-                                    'Excluded',
-                                    style: TextStyle(
-                                      color: Colors.white30,
-                                      fontSize: 11,
-                                    ),
-                                  ),
-                                ],
-                              ],
-                            ),
-                          );
-                        }),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-            ),
-
-            // Modal Footer / Submit Button
-            const Divider(height: 1, color: AppTheme.borderColor),
-            Padding(
-              padding: const EdgeInsets.all(16),
-              child: LayoutBuilder(
-                builder: (context, footerConstraints) {
-                  final compactFooter = footerConstraints.maxWidth < 380;
-                  final totalWidget = Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Text(
-                        'Total to Record',
-                        style: TextStyle(fontSize: 10, color: AppTheme.mutedLight),
-                      ),
-                      Text(
-                        total.formatted,
-                        style: const TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          color: Colors.white,
-                        ),
-                      ),
-                    ],
-                  );
-                  final cancelBtn = TextButton(
-                    onPressed: _isSubmitting ? null : () => Navigator.pop(context),
-                    child: const Text('Cancel', style: TextStyle(color: Colors.white70)),
-                  );
-                  final submitBtn = FilledButton.icon(
-                    key: AddSharedExpenseKeys.submitButton,
-                    onPressed: _isSubmitting ? null : _submitExpense,
-                    icon: const Icon(Icons.check_circle_rounded, size: 16),
-                    label: FittedBox(
-                      fit: BoxFit.scaleDown,
-                      child: Text(
-                        _isSubmitting ? 'Saving…' : 'Record Expense',
-                        maxLines: 1,
-                      ),
-                    ),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppTheme.emerald,
-                      foregroundColor: const Color(0xFF06101B),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 16,
-                        vertical: 12,
-                      ),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                  );
-                  if (compactFooter) {
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        totalWidget,
-                        const SizedBox(height: 10),
-                        Row(
-                          children: [
-                            cancelBtn,
-                            const SizedBox(width: 8),
-                            Expanded(child: submitBtn),
-                          ],
-                        ),
-                      ],
-                    );
-                  }
-                  return Row(
-                    children: [
-                      totalWidget,
-                      const Spacer(),
-                      cancelBtn,
-                      const SizedBox(width: 8),
-                      submitBtn,
-                    ],
-                  );
+          ),
+          if (selected) ...[
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 122,
+              child: _InlineAmountField(
+                fieldKey: AddSharedExpenseKeys.payerAmountField(p.id),
+                controller: _payerCtrls[p.id]!,
+                prefixText: 'Rs ',
+                onChanged: (raw) {
+                  final m = PkrCurrencyInputFormatter.parseFormatted(raw);
+                  setState(() {
+                    _draft.payerAmountsPaisa[p.id] = m?.paisa ?? 0;
+                    _inlineError = null;
+                  });
                 },
               ),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // VIEW 2 — SPLIT EXPENSE (Reference B — Equal / Unequal / Percent / Shares)
+  // ---------------------------------------------------------------------------
+  Widget _buildSplitView() {
+    final ordered = _orderedPeople;
+    final allocations = _draft.computeAllocations(widget.people);
+    final splitErr = _draft.validateSplit(widget.people);
+    final total = _draft.totalMoney;
+
+    final barSegments = <ContributionSegment>[
+      for (var i = 0; i < ordered.length; i++)
+        if (_draft.includedPersonIds.contains(ordered[i].id) &&
+            (allocations[ordered[i].id]?.paisa ?? 0) > 0)
+          ContributionSegment(
+            id: ordered[i].id,
+            label: _displayNameFor(ordered[i]),
+            amountPaisa: allocations[ordered[i].id]!.paisa,
+            color: ExpenseSheetPalette.barColorForIndex(i),
+            displayPct: _draft.splitType == AdvancedSplitType.percentage
+                ? ExpenseDraftState.formatBasisPoints(
+                    _draft.percentBasisPoints[ordered[i].id] ?? 0,
+                  )
+                : _draft.splitType == AdvancedSplitType.shares
+                    ? '${(((_draft.shares[ordered[i].id] ?? 1) / (_draft.totalShares(widget.people) > 0 ? _draft.totalShares(widget.people) : 1)) * 100).toStringAsFixed(1)}%'
+                        .replaceAll('.0%', '%')
+                    : null,
+          ),
+    ];
+
+    final statusInfo = _splitStatusSummary(total);
+
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        _buildSheetHeader(
+          title: 'Split expense',
+          onBack: _cancelSubview,
+          onClose: _cancelSubview,
+        ),
+        Flexible(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                ReadOnlyAmountHeader(
+                  amount: total,
+                  subtitle: _descCtrl.text.trim().isEmpty
+                      ? _draft.category
+                      : _descCtrl.text.trim(),
+                ),
+                const SizedBox(height: 14),
+                LiquidSegmentedControl<AdvancedSplitType>(
+                  height: 44,
+                  selectedValue: _draft.splitType,
+                  onChanged: (next) {
+                    HapticFeedback.selectionClick();
+                    setState(() {
+                      _draft.splitType = next;
+                      _seedCurrentSplitModeIfEmpty();
+                      _syncControllersFromDraft();
+                      _inlineError = null;
+                    });
+                  },
+                  segments: [
+                    LiquidSegment(
+                      key: AddSharedExpenseKeys.splitTab(AdvancedSplitType.equal),
+                      value: AdvancedSplitType.equal,
+                      label: 'Equal',
+                    ),
+                    LiquidSegment(
+                      key: AddSharedExpenseKeys.splitTab(AdvancedSplitType.unequal),
+                      value: AdvancedSplitType.unequal,
+                      label: 'Unequal',
+                    ),
+                    LiquidSegment(
+                      key: AddSharedExpenseKeys.splitTab(AdvancedSplitType.percentage),
+                      value: AdvancedSplitType.percentage,
+                      label: 'Percent',
+                    ),
+                    LiquidSegment(
+                      key: AddSharedExpenseKeys.splitTab(AdvancedSplitType.shares),
+                      value: AdvancedSplitType.shares,
+                      label: 'Shares',
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                for (final p in ordered)
+                  _buildSplitParticipantRow(
+                    p,
+                    allocations[p.id] ?? Money.fromPaisa(0),
+                  ),
+                const SizedBox(height: 14),
+                AnimatedContributionBar(
+                  segments: barSegments,
+                  totalPaisa: _draft.amountPaisa,
+                  height: 30,
+                  semanticSummary: statusInfo.subtitle,
+                ),
+                const SizedBox(height: 12),
+                _StatusSummaryRow(
+                  isValid: splitErr == null && _draft.amountPaisa > 0,
+                  title: statusInfo.title,
+                  subtitle: statusInfo.subtitle,
+                  trailing: statusInfo.trailing,
+                ),
+                if (_inlineError != null) ...[
+                  const SizedBox(height: 10),
+                  ValidationShake(
+                    triggerCount: _shakeTrigger,
+                    child: _ErrorBanner(message: _inlineError!),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        _buildPrimaryFooter(
+          buttonKey: AddSharedExpenseKeys.splitApplyButton,
+          label: 'Apply split',
+          onPressed: _commitSplit,
+        ),
+      ],
+    );
+  }
+
+  ({String title, String subtitle, String trailing}) _splitStatusSummary(
+    Money total,
+  ) {
+    switch (_draft.splitType) {
+      case AdvancedSplitType.equal:
+        final n = _draft.includedPersonIds.length;
+        return (
+          title: 'Split equally',
+          subtitle: n == 1 ? '1 participant' : '$n participants',
+          trailing: total.formatted,
+        );
+      case AdvancedSplitType.unequal:
+        final sum = _draft.unequalSumPaisa(widget.people);
+        final diff = _draft.amountPaisa - sum;
+        if (diff == 0 && _draft.amountPaisa > 0) {
+          return (
+            title: 'Remaining',
+            subtitle: 'All ${total.formatted} allocated',
+            trailing: 'Rs 0',
+          );
+        }
+        return (
+          title: diff > 0 ? 'Remaining' : 'Over-allocated',
+          subtitle: diff > 0
+              ? '${Money.fromPaisa(sum).formatted} of ${total.formatted} allocated'
+              : 'Reduce allocations by ${Money.fromPaisa(-diff).formatted}',
+          trailing: Money.fromPaisa(diff.abs()).formatted,
+        );
+      case AdvancedSplitType.percentage:
+        final bps = _draft.percentSumBasisPoints(widget.people);
+        final diff = 10000 - bps;
+        if (diff == 0) {
+          return (
+            title: 'Allocated',
+            subtitle: 'Total allocation is complete',
+            trailing: '100%',
+          );
+        }
+        return (
+          title: diff > 0 ? 'Remaining' : 'Over-allocated',
+          subtitle: diff > 0
+              ? '${ExpenseDraftState.formatBasisPoints(bps)} allocated so far'
+              : 'Reduce by ${ExpenseDraftState.formatBasisPoints(-diff)}',
+          trailing: ExpenseDraftState.formatBasisPoints(bps),
+        );
+      case AdvancedSplitType.shares:
+        final totalShares = _draft.totalShares(widget.people);
+        final perShare = totalShares > 0
+            ? Money.fromPaisa((_draft.amountPaisa + totalShares ~/ 2) ~/ totalShares)
+            : Money.fromPaisa(0);
+        return (
+          title: totalShares == 1 ? '1 share' : '$totalShares shares',
+          subtitle: totalShares > 0
+              ? 'Each share is ${perShare.formatted}'
+              : 'Add at least 1 share',
+          trailing: '${perShare.formatted} / share',
+        );
+    }
+  }
+
+  Widget _buildSplitParticipantRow(Person p, Money allocation) {
+    final included = _draft.includedPersonIds.contains(p.id);
+    final name = _displayNameFor(p);
+    final pctEquiv = _draft.amountPaisa > 0
+        ? '${((allocation.paisa / _draft.amountPaisa) * 100).round()}%'
+        : '0%';
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          _AnimatedCheckSquare(
+            key: AddSharedExpenseKeys.participantRow(p.id),
+            checked: included,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              setState(() {
+                if (included) {
+                  if (_draft.includedPersonIds.length > 1) {
+                    _draft.includedPersonIds.remove(p.id);
+                  }
+                } else {
+                  _draft.includedPersonIds.add(p.id);
+                  _draft.shares.putIfAbsent(p.id, () => 1);
+                  _draft.unequalPaisa.putIfAbsent(p.id, () => 0);
+                  _draft.percentBasisPoints.putIfAbsent(p.id, () => 0);
+                }
+                _inlineError = null;
+              });
+            },
+          ),
+          const SizedBox(width: 10),
+          _NavyAvatar(name: name, highlighted: included),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              name,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: included ? FontWeight.w500 : FontWeight.w400,
+                color: included
+                    ? ExpenseSheetPalette.primaryText
+                    : ExpenseSheetPalette.mutedText,
+              ),
+            ),
+          ),
+          if (included)
+            switch (_draft.splitType) {
+              AdvancedSplitType.equal => Text(
+                  allocation.formatted,
+                  style: const TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: ExpenseSheetPalette.primaryText,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
+                ),
+              AdvancedSplitType.unequal => Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 122,
+                      child: _InlineAmountField(
+                        fieldKey: AddSharedExpenseKeys.unequalField(p.id),
+                        controller: _unequalCtrls[p.id]!,
+                        prefixText: 'Rs ',
+                        onChanged: (raw) {
+                          final m = PkrCurrencyInputFormatter.parseFormatted(raw);
+                          setState(() {
+                            _draft.unequalPaisa[p.id] = m?.paisa ?? 0;
+                            _inlineError = null;
+                          });
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      '$pctEquiv · ${allocation.formatted}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: ExpenseSheetPalette.secondaryText,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              AdvancedSplitType.percentage => Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: 96,
+                      child: _InlinePercentField(
+                        fieldKey: AddSharedExpenseKeys.percentField(p.id),
+                        controller: _percentCtrls[p.id]!,
+                        onChanged: (raw) {
+                          final bps =
+                              ExpenseDraftState.parsePercentToBasisPoints(raw);
+                          if (bps != null) {
+                            setState(() {
+                              _draft.percentBasisPoints[p.id] = bps;
+                              _inlineError = null;
+                            });
+                          }
+                        },
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      allocation.formatted,
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: ExpenseSheetPalette.secondaryText,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+              AdvancedSplitType.shares => Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _ShareStepper(
+                      count: _draft.shares[p.id] ?? 1,
+                      minusKey: AddSharedExpenseKeys.shareMinus(p.id),
+                      plusKey: AddSharedExpenseKeys.sharePlus(p.id),
+                      onDecrement: () {
+                        final cur = _draft.shares[p.id] ?? 1;
+                        if (cur > 1) {
+                          HapticFeedback.selectionClick();
+                          setState(() => _draft.shares[p.id] = cur - 1);
+                        }
+                      },
+                      onIncrement: () {
+                        final cur = _draft.shares[p.id] ?? 1;
+                        if (cur < 100) {
+                          HapticFeedback.selectionClick();
+                          setState(() => _draft.shares[p.id] = cur + 1);
+                        }
+                      },
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      allocation.formatted,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: ExpenseSheetPalette.secondaryText,
+                        fontFeatures: [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ),
+            },
+        ],
+      ),
+    );
+  }
+
+  // ---------------------------------------------------------------------------
+  // Shared Sheet Helpers
+  // ---------------------------------------------------------------------------
+  Widget _sheetHandle() => Center(
+        child: Container(
+          width: 40,
+          height: 4,
+          decoration: BoxDecoration(
+            color: const Color(0xFF3E444D),
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+      );
+
+  Widget _buildSheetHeader({
+    required String title,
+    VoidCallback? onBack,
+    required VoidCallback onClose,
+  }) =>
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 4),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            _sheetHandle(),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                if (onBack != null)
+                  IconButton(
+                    tooltip: 'Back',
+                    onPressed: onBack,
+                    icon: const Icon(
+                      Icons.arrow_back_rounded,
+                      color: ExpenseSheetPalette.primaryText,
+                      size: 21,
+                    ),
+                  )
+                else
+                  const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.3,
+                      color: ExpenseSheetPalette.primaryText,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  key: AddSharedExpenseKeys.closeButton,
+                  tooltip: 'Close',
+                  onPressed: onClose,
+                  icon: const Icon(
+                    Icons.close_rounded,
+                    color: ExpenseSheetPalette.secondaryText,
+                    size: 22,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+
+  Widget _compactPickerTile({
+    required Key key,
+    required IconData icon,
+    required String label,
+    required VoidCallback onTap,
+  }) =>
+      InkWell(
+        key: key,
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: ExpenseSheetPalette.secondarySurface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: ExpenseSheetPalette.standardBorder),
+          ),
+          child: Row(
+            children: [
+              Icon(icon, size: 17, color: ExpenseSheetPalette.secondaryText),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w500,
+                    color: ExpenseSheetPalette.primaryText,
+                  ),
+                ),
+              ),
+              const Icon(
+                Icons.keyboard_arrow_down_rounded,
+                size: 18,
+                color: ExpenseSheetPalette.secondaryText,
+              ),
+            ],
+          ),
+        ),
+      );
+
+  Widget _compactNavRow({
+    required Key key,
+    required IconData icon,
+    required String label,
+    required String value,
+    required VoidCallback onTap,
+  }) {
+    final stack = MediaQuery.textScalerOf(context).scale(1.0) >= 1.5;
+    return InkWell(
+      key: key,
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        constraints: const BoxConstraints(minHeight: 48),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: ExpenseSheetPalette.secondarySurface,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: ExpenseSheetPalette.standardBorder),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 18, color: ExpenseSheetPalette.secondaryText),
+            const SizedBox(width: 10),
+            if (stack)
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      label,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        color: ExpenseSheetPalette.secondaryText,
+                      ),
+                    ),
+                    Text(
+                      value,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                        color: ExpenseSheetPalette.primaryText,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else ...[
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  color: ExpenseSheetPalette.secondaryText,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  value,
+                  textAlign: TextAlign.right,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: ExpenseSheetPalette.primaryText,
+                  ),
+                ),
+              ),
+            ],
+            const SizedBox(width: 4),
+            const Icon(
+              Icons.chevron_right_rounded,
+              size: 18,
+              color: ExpenseSheetPalette.secondaryText,
+            ),
+          ],
         ),
       ),
     );
   }
 
-  Widget _buildSplitTab({
+  Widget _buildPrimaryFooter({
+    required Key buttonKey,
     required String label,
-    required AdvancedSplitType type,
-  }) {
-    final isSelected = _splitType == type;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => setState(() => _splitType = type),
-        child: AnimatedContainer(
-          duration: AppMotion.shortDuration,
-          curve: AppMotion.curveEnter,
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          decoration: BoxDecoration(
-            color: isSelected ? AppTheme.emerald : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            label,
-            style: TextStyle(
-              color: isSelected ? Colors.white : AppTheme.mutedLight,
-              fontSize: 12,
-              fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
+    required VoidCallback? onPressed,
+    bool isLoading = false,
+  }) =>
+      Padding(
+        padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
+        child: PressableScale(
+          enableHaptics: false,
+          child: SizedBox(
+            width: double.infinity,
+            height: 54,
+            child: FilledButton(
+              key: buttonKey,
+              onPressed: onPressed,
+              style: FilledButton.styleFrom(
+                backgroundColor: ExpenseSheetPalette.primaryAction,
+                foregroundColor: ExpenseSheetPalette.primaryActionInk,
+                disabledBackgroundColor:
+                    ExpenseSheetPalette.primaryAction.withValues(alpha: 0.45),
+                disabledForegroundColor:
+                    ExpenseSheetPalette.primaryActionInk.withValues(alpha: 0.7),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                textStyle: const TextStyle(
+                  fontFamily: AppTheme.fontFamily,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              child: isLoading
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.2,
+                        color: ExpenseSheetPalette.primaryActionInk,
+                      ),
+                    )
+                  : Text(label),
             ),
           ),
+        ),
+      );
+}
+
+class _MainParticipantRow extends StatelessWidget {
+  const _MainParticipantRow({
+    super.key,
+    required this.name,
+    required this.avatarName,
+    required this.selected,
+    required this.amount,
+    required this.onTap,
+  });
+
+  final String name;
+  final String avatarName;
+  final bool selected;
+  final Money amount;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final reduce = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+        (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
+    return InkWell(
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
+        child: Row(
+          children: [
+            _NavyAvatar(name: avatarName, highlighted: selected),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+                  color: selected
+                      ? ExpenseSheetPalette.primaryText
+                      : ExpenseSheetPalette.mutedText,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            AnimatedOpacity(
+              duration: reduce ? Duration.zero : const Duration(milliseconds: 180),
+              opacity: selected ? 1.0 : 0.35,
+              child: Text(
+                amount.formatted,
+                style: const TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w600,
+                  color: ExpenseSheetPalette.primaryText,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+            const SizedBox(width: 10),
+            AnimatedContainer(
+              duration: reduce ? Duration.zero : const Duration(milliseconds: 180),
+              width: 24,
+              height: 24,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: selected
+                    ? ExpenseSheetPalette.primaryAction
+                    : Colors.transparent,
+                border: Border.all(
+                  color: selected
+                      ? ExpenseSheetPalette.primaryAction
+                      : ExpenseSheetPalette.mutedText,
+                  width: 1.6,
+                ),
+              ),
+              alignment: Alignment.center,
+              child: selected
+                  ? const Icon(
+                      Icons.check_rounded,
+                      size: 15,
+                      color: ExpenseSheetPalette.primaryActionInk,
+                    )
+                  : null,
+            ),
+          ],
         ),
       ),
     );
   }
+}
+
+class _NavyAvatar extends StatelessWidget {
+  const _NavyAvatar({required this.name, this.highlighted = false});
+
+  final String name;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) => AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        width: 36,
+        height: 36,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: highlighted
+              ? ExpenseSheetPalette.selectedPill
+              : ExpenseSheetPalette.avatarFill,
+          border: Border.all(
+            color: highlighted
+                ? ExpenseSheetPalette.primaryAction.withValues(alpha: 0.45)
+                : ExpenseSheetPalette.avatarBorder.withValues(alpha: 0.45),
+          ),
+        ),
+        child: Text(
+          expenseInitials(name),
+          style: const TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: ExpenseSheetPalette.primaryText,
+          ),
+        ),
+      );
+}
+
+class _AnimatedCheckSquare extends StatelessWidget {
+  const _AnimatedCheckSquare({
+    super.key,
+    required this.checked,
+    required this.onTap,
+  });
+
+  final bool checked;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        checked: checked,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(8),
+          onTap: onTap,
+          child: SizedBox(
+            width: 32,
+            height: 32,
+            child: Center(
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 180),
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  color: checked
+                      ? ExpenseSheetPalette.primaryAction
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: checked
+                        ? ExpenseSheetPalette.primaryAction
+                        : ExpenseSheetPalette.mutedText,
+                    width: 1.6,
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: checked
+                    ? const Icon(
+                        Icons.check_rounded,
+                        size: 15,
+                        color: ExpenseSheetPalette.primaryActionInk,
+                      )
+                    : null,
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+class _InlineAmountField extends StatelessWidget {
+  const _InlineAmountField({
+    required this.fieldKey,
+    required this.controller,
+    required this.prefixText,
+    required this.onChanged,
+  });
+
+  final Key fieldKey;
+  final TextEditingController controller;
+  final String prefixText;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: ExpenseSheetPalette.secondarySurface,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: ExpenseSheetPalette.selectedBorder),
+        ),
+        alignment: Alignment.centerRight,
+        child: TextField(
+          key: fieldKey,
+          controller: controller,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          inputFormatters: const [PkrCurrencyInputFormatter()],
+          textAlign: TextAlign.right,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: ExpenseSheetPalette.primaryText,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+          decoration: InputDecoration(
+            isDense: true,
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            filled: false,
+            contentPadding: EdgeInsets.zero,
+            prefixText: prefixText,
+            prefixStyle: const TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w500,
+              color: ExpenseSheetPalette.secondaryText,
+            ),
+            hintText: '0',
+            hintStyle: const TextStyle(color: ExpenseSheetPalette.mutedText),
+          ),
+          onChanged: onChanged,
+        ),
+      );
+}
+
+class _InlinePercentField extends StatelessWidget {
+  const _InlinePercentField({
+    required this.fieldKey,
+    required this.controller,
+    required this.onChanged,
+  });
+
+  final Key fieldKey;
+  final TextEditingController controller;
+  final ValueChanged<String> onChanged;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 40,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: ExpenseSheetPalette.secondarySurface,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: ExpenseSheetPalette.selectedBorder),
+        ),
+        alignment: Alignment.centerRight,
+        child: TextField(
+          key: fieldKey,
+          controller: controller,
+          keyboardType: const TextInputType.numberWithOptions(decimal: true),
+          textAlign: TextAlign.right,
+          style: const TextStyle(
+            fontSize: 14,
+            fontWeight: FontWeight.w600,
+            color: ExpenseSheetPalette.primaryText,
+            fontFeatures: [FontFeature.tabularFigures()],
+          ),
+          decoration: const InputDecoration(
+            isDense: true,
+            border: InputBorder.none,
+            enabledBorder: InputBorder.none,
+            focusedBorder: InputBorder.none,
+            filled: false,
+            contentPadding: EdgeInsets.zero,
+            suffixText: '%',
+            suffixStyle: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: ExpenseSheetPalette.secondaryText,
+            ),
+            hintText: '0',
+            hintStyle: TextStyle(color: ExpenseSheetPalette.mutedText),
+          ),
+          onChanged: onChanged,
+        ),
+      );
+}
+
+class _ShareStepper extends StatelessWidget {
+  const _ShareStepper({
+    required this.count,
+    required this.minusKey,
+    required this.plusKey,
+    required this.onDecrement,
+    required this.onIncrement,
+  });
+
+  final int count;
+  final Key minusKey;
+  final Key plusKey;
+  final VoidCallback onDecrement;
+  final VoidCallback onIncrement;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 38,
+        decoration: BoxDecoration(
+          color: ExpenseSheetPalette.secondarySurface,
+          borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: ExpenseSheetPalette.selectedBorder),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Semantics(
+              button: true,
+              label: 'Decrease shares',
+              child: InkWell(
+                key: minusKey,
+                borderRadius: const BorderRadius.horizontal(
+                  left: Radius.circular(10),
+                ),
+                onTap: onDecrement,
+                child: const SizedBox(
+                  width: 34,
+                  height: 38,
+                  child: Icon(
+                    Icons.remove_rounded,
+                    size: 17,
+                    color: ExpenseSheetPalette.primaryText,
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 30,
+              child: Text(
+                '$count',
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w600,
+                  color: ExpenseSheetPalette.primaryText,
+                  fontFeatures: [FontFeature.tabularFigures()],
+                ),
+              ),
+            ),
+            Semantics(
+              button: true,
+              label: 'Increase shares',
+              child: InkWell(
+                key: plusKey,
+                borderRadius: const BorderRadius.horizontal(
+                  right: Radius.circular(10),
+                ),
+                onTap: onIncrement,
+                child: const SizedBox(
+                  width: 34,
+                  height: 38,
+                  child: Icon(
+                    Icons.add_rounded,
+                    size: 17,
+                    color: ExpenseSheetPalette.primaryText,
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+}
+
+class _StatusSummaryRow extends StatelessWidget {
+  const _StatusSummaryRow({
+    required this.isValid,
+    required this.title,
+    this.subtitle,
+    required this.trailing,
+  });
+
+  final bool isValid;
+  final String title;
+  final String? subtitle;
+  final String trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final accent = isValid
+        ? ExpenseSheetPalette.mintSuccess
+        : ExpenseSheetPalette.coralDebt;
+    return Row(
+      children: [
+        Container(
+          width: 24,
+          height: 24,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: accent.withValues(alpha: 0.14),
+            border: Border.all(color: accent, width: 1.4),
+          ),
+          alignment: Alignment.center,
+          child: Icon(
+            isValid ? Icons.check_rounded : Icons.priority_high_rounded,
+            size: 14,
+            color: accent,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w600,
+                  color: isValid
+                      ? ExpenseSheetPalette.mintSuccess
+                      : ExpenseSheetPalette.primaryText,
+                ),
+              ),
+              if (subtitle != null && subtitle!.isNotEmpty)
+                Text(
+                  subtitle!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 11.5,
+                    color: ExpenseSheetPalette.secondaryText,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 10),
+        Text(
+          trailing,
+          style: TextStyle(
+            fontSize: 15.5,
+            fontWeight: FontWeight.w700,
+            color: isValid
+                ? ExpenseSheetPalette.primaryText
+                : ExpenseSheetPalette.coralDebt,
+            fontFeatures: const [FontFeature.tabularFigures()],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _ErrorBanner extends StatelessWidget {
+  const _ErrorBanner({required this.message});
+  final String message;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        liveRegion: true,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: ExpenseSheetPalette.errorRed.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: ExpenseSheetPalette.errorRed.withValues(alpha: 0.35),
+            ),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.error_outline_rounded,
+                size: 17,
+                color: ExpenseSheetPalette.errorRed,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  message,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: ExpenseSheetPalette.errorRed,
+                    fontWeight: FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
 }

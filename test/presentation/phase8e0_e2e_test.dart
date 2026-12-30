@@ -361,6 +361,9 @@ void main() {
     await tester.pump();
     await tester.tap(find.byKey(SettleDebtKeys.confirmButton));
     await tester.pumpAndSettle();
+    expect(find.byKey(SettleDebtKeys.successView), findsOneWidget);
+    await tester.tap(find.byKey(SettleDebtKeys.doneButton));
+    await tester.pumpAndSettle();
 
     expect(env.setRepo.items.length, 1);
     expect(env.setRepo.items.first.workspaceId, env.apt402.id);
@@ -421,6 +424,11 @@ void main() {
     expect(find.text('Rs 31,500'), findsOneWidget);
     expect(find.text('Rs 51,000'), findsOneWidget);
     expect(find.text('Rs 19,500'), findsOneWidget);
+    // Dismiss confirmation toast cleanly so Roommates / Settle up are unobstructed.
+    if (find.byTooltip('Dismiss confirmation').evaluate().isNotEmpty) {
+      await tester.tap(find.byTooltip('Dismiss confirmation'));
+      await tester.pumpAndSettle();
+    }
 
     // Verify Roommates updated balances
     await tester.ensureVisible(find.byKey(SharedWorkspaceKeys.roommatesTabButton));
@@ -444,6 +452,9 @@ void main() {
     await tester.pump();
     await tester.tap(find.byKey(SettleDebtKeys.confirmButton));
     await tester.pumpAndSettle();
+    expect(find.byKey(SettleDebtKeys.successView), findsOneWidget);
+    await tester.tap(find.byKey(SettleDebtKeys.doneButton));
+    await tester.pumpAndSettle();
 
     expect(find.text('Rs 15,500'), findsWidgets);
     expect(find.text('Rs 7,500'), findsWidgets);
@@ -461,6 +472,10 @@ void main() {
       }
       await tester.tap(find.byKey(SettleDebtKeys.confirmButton));
       await tester.pumpAndSettle();
+      if (find.byKey(SettleDebtKeys.doneButton).evaluate().isNotEmpty) {
+        await tester.tap(find.byKey(SettleDebtKeys.doneButton));
+        await tester.pumpAndSettle();
+      }
     }
 
     expect(find.text('All settled'), findsOneWidget);
