@@ -97,6 +97,7 @@ class SettleDebtDialogHelper {
     }
 
     final settlement = Settlement(
+      workspaceId: wsId,
       fromPersonId: transfer.fromPersonId,
       toPersonId: transfer.toPersonId,
       amount: amount,
@@ -209,7 +210,10 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
     return SettleDebtDialogHelper.parseRupeeInput(_amountController.text);
   }
 
+  bool _isSubmitting = false;
+
   Future<void> _recordSettlement() async {
+    if (_isSubmitting) return;
     final wsId = widget.workspaceId?.trim();
     if (wsId == null || wsId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -249,6 +253,7 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
     final setRepo = context.read<ISettlementRepository>();
     final messenger = ScaffoldMessenger.of(context);
 
+    setState(() => _isSubmitting = true);
     try {
       await SettleDebtDialogHelper.recordGroupSettlement(
         transactionRepository: txRepo,
@@ -264,6 +269,7 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (!mounted) return;
+      setState(() => _isSubmitting = false);
       messenger.showSnackBar(
         SnackBar(content: Text('Could not record settlement: $e')),
       );

@@ -20,9 +20,12 @@ import '../features/reminders/reminder_gateway.dart';
 import '../theme/app_theme.dart';
 import '../theme/app_animations.dart';
 import '../features/import_notes/note_import_dialog.dart';
+import '../features/shared_expenses/add_shared_expense_dialog.dart';
+import '../features/shared_expenses/settle_debt_dialog.dart';
 import '../features/shared_expenses/shared_finance_dashboard_view.dart';
 import '../features/shared_expenses/shared_expense_dedup.dart';
 import '../features/shared_expenses/shared_expense_models.dart';
+import 'shared_workspace/shared_workspace_dashboard.dart';
 import '../features/statements/statement_export_dialog.dart';
 import '../features/budgeting/budget_models.dart';
 import '../core/security/session_security_manager.dart';
@@ -42,7 +45,16 @@ import 'home/record_money_sheet.dart';
 import 'home/reminders_screen.dart';
 
 class UdharApp extends StatefulWidget {
-  const UdharApp({super.key});
+  const UdharApp({
+    super.key,
+    this.initialWorkspaceName,
+    this.initialSharedMonth,
+    this.currentUserPersonId,
+  });
+
+  final String? initialWorkspaceName;
+  final DateTime? initialSharedMonth;
+  final String? currentUserPersonId;
 
   @override
   State<UdharApp> createState() => _UdharAppState();
@@ -59,7 +71,8 @@ class _UdharAppState extends State<UdharApp> {
   List<Person> _latestPeople = const [];
   List<Workspace> _latestWorkspaces = const [];
   List<dynamic>? _cachedSnapshotData;
-  String _activeWorkspaceName = 'All workspaces';
+  late String _activeWorkspaceName =
+      widget.initialWorkspaceName ?? 'All workspaces';
   bool _resetting = false;
   bool _erasingDeviceData = false;
 
@@ -1242,6 +1255,8 @@ class _UdharAppState extends State<UdharApp> {
         people,
         workspaces,
         reminders,
+        sharedExpenses,
+        settlements,
       );
     }
 
@@ -1258,14 +1273,72 @@ class _UdharAppState extends State<UdharApp> {
     List<Person> people,
     List<Workspace> workspaces,
     List<ScheduledReminder> reminders,
+    List<SharedExpense> sharedExpenses,
+    List<Settlement> settlements,
   ) {
     final auth = context.read<AuthSessionService>();
     final syncEngine = context.read<SyncEngine>();
-    final activeWsId = workspaces
-            .where((w) => w.name == _activeWorkspaceName)
-            .firstOrNull
-            ?.id ??
-        'default-workspace';
+    final selectedWorkspace = workspaces
+        .where((w) => w.name == _activeWorkspaceName)
+        .firstOrNull;
+    final activeWsId = selectedWorkspace?.id ?? 'default-workspace';
+
+    // Route compatible shared workspaces (e.g. WorkspaceType.household) to the
+    // interactive bubble dashboard. All workspaces & personal remain untouched.
+    if (selectedWorkspace != null && selectedWorkspace.isSharedWorkspace) {
+      final bottomPad =
+          wide ? 28.0 : FloatingNavigationBar.bottomClearance(context);
+      return SharedWorkspaceDashboard(
+        workspace: selectedWorkspace,
+        workspaces: workspaces,
+        people: people,
+        sharedExpenses: sharedExpenses,
+        transactions: transactions,
+        settlements: settlements,
+        horizontalPadding: wide ? 28.0 : 20.0,
+        bottomPadding: bottomPad,
+        initialMonth: widget.initialSharedMonth,
+        currentUserPersonId: widget.currentUserPersonId,
+        onWorkspaceChanged: (name) =>
+            setState(() => _activeWorkspaceName = name),
+        onAddExpense: () => showAddSharedExpenseDialog(
+          context,
+          people: people,
+          workspaces: workspaces,
+          activeWorkspaceName: selectedWorkspace.name,
+          onExpenseAdded: () => setState(() {}),
+        ),
+        onSettleTransfer: (transfer) => showSettleDebtDialog(
+          context,
+          transfer: transfer,
+          workspaceId: selectedWorkspace.id,
+          onSettled: () => setState(() {}),
+        ),
+        onExpenseTap: (exp) {
+          final linkedTx = exp.transactionId != null
+              ? transactions
+                  .where((t) => t.id == exp.transactionId)
+                  .firstOrNull
+              : null;
+          if (linkedTx != null) {
+            _showEditTransactionDialog(context, linkedTx, people, workspaces);
+          } else {
+            setState(() {
+              _sharedInitialSection = 0;
+              _selectedNav = 2;
+            });
+          }
+        },
+        onManageWorkspaces: () => setState(() => _selectedNav = 3),
+        onAccountTap: () {
+          if (auth.isAuthenticated) {
+            AuthDialogs.showProfileModal(context, auth);
+          } else {
+            AuthDialogs.showLoginModal(context, auth);
+          }
+        },
+      );
+    }
 
     final allPersonIds = {
       ...people.map((p) => p.id),

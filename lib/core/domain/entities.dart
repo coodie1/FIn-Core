@@ -45,6 +45,9 @@ enum WorkspaceType { personal, household, rental, freelance, business }
 class Workspace {
   Workspace({String? id, required this.name, this.type = WorkspaceType.personal, this.color = '#0F766E', this.description, DateTime? createdAt, this.isDemo = false}) : id = id ?? _uuid.v4(), createdAt = createdAt ?? DateTime.now().toUtc() { if (name.trim().isEmpty) throw ArgumentError('Workspace name is required.'); }
   final String id, name, color; final WorkspaceType type; final String? description; final DateTime createdAt; final bool isDemo;
+  /// Single classification point for workspaces that use the interactive
+  /// shared-expense bubble dashboard (never inferred from display name).
+  bool get isSharedWorkspace => type == WorkspaceType.household;
   Map<String, Object?> toJson() => {'schemaVersion': 1, 'id': id, 'name': name, 'type': type.name, 'color': color, 'description': description, 'createdAt': _date(createdAt), 'isDemo': isDemo};
   factory Workspace.fromJson(Map<String, dynamic> j) { _version(j); return Workspace(id: j['id'], name: j['name'], type: WorkspaceType.values.byName(j['type']), color: j['color'], description: j['description'], createdAt: _readDate(j['createdAt']), isDemo: j['isDemo'] == true); }
 }
