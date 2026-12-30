@@ -1283,6 +1283,44 @@ class _UdharAppState extends State<UdharApp> {
     return '${days[d.weekday - 1]}, ${months[d.month - 1]} ${d.day}';
   }
 
+  ({
+    AuthSessionService auth,
+    SyncEngine syncEngine,
+    ActiveWorkspaceController? wsController,
+    SyncWebSocketClient? wsClient,
+    String activeWorkspaceId,
+    bool isSigningIn,
+  }) _readCloudSyncContext(BuildContext context, List<Workspace> workspaces) {
+    final auth = context.watch<AuthSessionService>();
+    final syncEngine = context.watch<SyncEngine>();
+    ActiveWorkspaceController? wsController;
+    SyncWebSocketClient? wsClient;
+    try {
+      wsController = Provider.of<ActiveWorkspaceController>(context);
+    } on ProviderNotFoundException {
+      wsController = null;
+    }
+    try {
+      wsClient = Provider.of<SyncWebSocketClient>(context);
+    } on ProviderNotFoundException {
+      wsClient = null;
+    }
+    final activeWsId = workspaces
+            .where((w) => w.name == _activeWorkspaceName)
+            .firstOrNull
+            ?.id ??
+        wsController?.activeWorkspaceId ??
+        '';
+    return (
+      auth: auth,
+      syncEngine: syncEngine,
+      wsController: wsController,
+      wsClient: wsClient,
+      activeWorkspaceId: activeWsId,
+      isSigningIn: auth.isLoading && !auth.isAuthenticated,
+    );
+  }
+
   Widget _buildMainContent(
     BuildContext context,
     bool wide,
@@ -1297,13 +1335,7 @@ class _UdharAppState extends State<UdharApp> {
   ) {
     final Widget page;
     if (_selectedNav == 1) {
-      final auth = context.read<AuthSessionService>();
-      final syncEngine = context.read<SyncEngine>();
-      final activeWsId = workspaces
-              .where((w) => w.name == _activeWorkspaceName)
-              .firstOrNull
-              ?.id ??
-          'default-workspace';
+      final cloud = _readCloudSyncContext(context, workspaces);
       page = PeopleScreen(
         people: people,
         transactions: transactions,
@@ -1311,9 +1343,12 @@ class _UdharAppState extends State<UdharApp> {
         activeWorkspaceName: _activeWorkspaceName,
         onWorkspaceChanged: (name) =>
             setState(() => _activeWorkspaceName = name),
-        syncEngine: syncEngine,
-        isAuthenticated: auth.isAuthenticated,
-        activeWorkspaceId: activeWsId,
+        syncEngine: cloud.syncEngine,
+        isAuthenticated: cloud.auth.isAuthenticated,
+        isSigningIn: cloud.isSigningIn,
+        workspaceController: cloud.wsController,
+        wsClient: cloud.wsClient,
+        activeWorkspaceId: cloud.activeWorkspaceId,
         wide: wide,
         onAddPerson: () => _showAddPersonDialog(context),
         onGaveMoney: (p) => _showRecordMoneyDialog(context, p, isGiving: true),
@@ -1356,13 +1391,7 @@ class _UdharAppState extends State<UdharApp> {
     } else if (_selectedNav == 3) {
       page = _buildWorkspacePage(context, workspaces, wide);
     } else if (_selectedNav == 4) {
-      final auth = context.read<AuthSessionService>();
-      final syncEngine = context.read<SyncEngine>();
-      final activeWsId = workspaces
-              .where((w) => w.name == _activeWorkspaceName)
-              .firstOrNull
-              ?.id ??
-          'default-workspace';
+      final cloud = _readCloudSyncContext(context, workspaces);
       page = LedgerScreen(
         transactions: transactions,
         people: people,
@@ -1370,9 +1399,12 @@ class _UdharAppState extends State<UdharApp> {
         activeWorkspaceName: _activeWorkspaceName,
         onWorkspaceChanged: (name) =>
             setState(() => _activeWorkspaceName = name),
-        syncEngine: syncEngine,
-        isAuthenticated: auth.isAuthenticated,
-        activeWorkspaceId: activeWsId,
+        syncEngine: cloud.syncEngine,
+        isAuthenticated: cloud.auth.isAuthenticated,
+        isSigningIn: cloud.isSigningIn,
+        workspaceController: cloud.wsController,
+        wsClient: cloud.wsClient,
+        activeWorkspaceId: cloud.activeWorkspaceId,
         wide: wide,
         concealed: _hideBalances,
         onAddTransaction: () =>
@@ -1383,12 +1415,13 @@ class _UdharAppState extends State<UdharApp> {
             _showEditTransactionDialog(context, tx, people, workspaces),
       );
     } else if (_selectedNav == 5) {
-      final auth = context.read<AuthSessionService>();
-      final syncEngine = context.read<SyncEngine>();
+      final cloud = _readCloudSyncContext(context, workspaces);
+      final auth = cloud.auth;
+      final syncEngine = cloud.syncEngine;
       final selectedWs = workspaces
           .where((w) => w.name == _activeWorkspaceName)
           .firstOrNull;
-      final activeWsId = selectedWs?.id ?? 'default-workspace';
+      final activeWsId = cloud.activeWorkspaceId;
       final dueCount = reminders
           .where((r) => r.status == ReminderStatus.scheduled)
           .length;
@@ -1496,6 +1529,9 @@ class _UdharAppState extends State<UdharApp> {
           context,
           syncEngine: syncEngine,
           isAuthenticated: auth.isAuthenticated,
+          isSigningIn: cloud.isSigningIn,
+          workspaceController: cloud.wsController,
+          wsClient: cloud.wsClient,
           activeWorkspaceId: activeWsId,
         ),
         onExportBackup: isBackupIoSupported ? _exportBackup : null,
@@ -1548,13 +1584,10 @@ class _UdharAppState extends State<UdharApp> {
     List<Workspace> workspaces,
     List<ScheduledReminder> reminders,
   ) {
-    final auth = context.read<AuthSessionService>();
-    final syncEngine = context.read<SyncEngine>();
-    final activeWsId = workspaces
-            .where((w) => w.name == _activeWorkspaceName)
-            .firstOrNull
-            ?.id ??
-        'default-workspace';
+    final cloud = _readCloudSyncContext(context, workspaces);
+    final auth = cloud.auth;
+    final syncEngine = cloud.syncEngine;
+    final activeWsId = cloud.activeWorkspaceId;
 
     final allPersonIds = {
       ...people.map((p) => p.id),
@@ -1595,6 +1628,9 @@ class _UdharAppState extends State<UdharApp> {
           setState(() => _activeWorkspaceName = name),
       syncEngine: syncEngine,
       isAuthenticated: auth.isAuthenticated,
+      isSigningIn: cloud.isSigningIn,
+      workspaceController: cloud.wsController,
+      wsClient: cloud.wsClient,
       activeWorkspaceId: activeWsId,
       horizontalPadding: hPad,
       onAvatarTap: () {

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import '../../core/domain/entities.dart';
 import '../../core/sync/sync_engine.dart';
+import '../../core/sync/sync_websocket_client.dart';
+import '../../core/workspaces/active_workspace_controller.dart';
 import '../../theme/app_theme.dart';
 import '../widgets/sync_status_indicator.dart';
 
@@ -68,6 +70,9 @@ class SecondaryScreenHeader extends StatelessWidget {
     this.syncEngine,
     this.isAuthenticated = false,
     this.activeWorkspaceId,
+    this.isSigningIn = false,
+    this.workspaceController,
+    this.wsClient,
     this.trailing,
     this.horizontalPadding = 20,
     this.showSyncWhenNotable = true,
@@ -80,6 +85,9 @@ class SecondaryScreenHeader extends StatelessWidget {
   final SyncEngine? syncEngine;
   final bool isAuthenticated;
   final String? activeWorkspaceId;
+  final bool isSigningIn;
+  final ActiveWorkspaceController? workspaceController;
+  final SyncWebSocketClient? wsClient;
   final Widget? trailing;
   final double horizontalPadding;
   final bool showSyncWhenNotable;
@@ -190,6 +198,9 @@ class SecondaryScreenHeader extends StatelessWidget {
                       SyncStatusIndicator(
                         syncEngine: syncEngine!,
                         isAuthenticated: isAuthenticated,
+                        isSigningIn: isSigningIn,
+                        workspaceController: workspaceController,
+                        wsClient: wsClient,
                         activeWorkspaceId: activeWorkspaceId!,
                         compact: true,
                       ),

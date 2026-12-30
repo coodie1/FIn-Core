@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
 import '../../core/sync/sync_engine.dart';
+import '../../core/sync/sync_websocket_client.dart';
+import '../../core/workspaces/active_workspace_controller.dart';
 import '../../features/reminders/reminder_model.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
@@ -26,6 +28,9 @@ class HomeHeader extends StatelessWidget {
     required this.isAuthenticated,
     required this.activeWorkspaceId,
     required this.onAvatarTap,
+    this.isSigningIn = false,
+    this.workspaceController,
+    this.wsClient,
     this.now,
     this.horizontalPadding = 20,
   });
@@ -38,6 +43,9 @@ class HomeHeader extends StatelessWidget {
   final bool isAuthenticated;
   final String activeWorkspaceId;
   final VoidCallback onAvatarTap;
+  final bool isSigningIn;
+  final ActiveWorkspaceController? workspaceController;
+  final SyncWebSocketClient? wsClient;
   final DateTime? now;
   final double horizontalPadding;
 
@@ -159,6 +167,9 @@ class HomeHeader extends StatelessWidget {
                     SyncStatusIndicator(
                       syncEngine: syncEngine,
                       isAuthenticated: isAuthenticated,
+                      isSigningIn: isSigningIn,
+                      workspaceController: workspaceController,
+                      wsClient: wsClient,
                       activeWorkspaceId: activeWorkspaceId,
                       compact: true,
                     ),

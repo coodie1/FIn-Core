@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import '../../core/domain/entities.dart';
 import '../../core/domain/money.dart';
 import '../../core/sync/sync_engine.dart';
+import '../../core/sync/sync_websocket_client.dart';
+import '../../core/workspaces/active_workspace_controller.dart';
 import '../../data/services/contact_ledger_calculator.dart';
 import '../../theme/app_theme.dart';
 import 'floating_nav_bar.dart';
@@ -32,6 +34,9 @@ class PeopleScreen extends StatefulWidget {
     required this.syncEngine,
     required this.isAuthenticated,
     required this.activeWorkspaceId,
+    this.isSigningIn = false,
+    this.workspaceController,
+    this.wsClient,
     required this.wide,
     required this.onAddPerson,
     required this.onGaveMoney,
@@ -51,6 +56,9 @@ class PeopleScreen extends StatefulWidget {
   final SyncEngine syncEngine;
   final bool isAuthenticated;
   final String activeWorkspaceId;
+  final bool isSigningIn;
+  final ActiveWorkspaceController? workspaceController;
+  final SyncWebSocketClient? wsClient;
   final bool wide;
 
   final VoidCallback onAddPerson;
@@ -403,6 +411,9 @@ class _PeopleScreenState extends State<PeopleScreen> {
             syncEngine: widget.syncEngine,
             isAuthenticated: widget.isAuthenticated,
             activeWorkspaceId: widget.activeWorkspaceId,
+            isSigningIn: widget.isSigningIn,
+            workspaceController: widget.workspaceController,
+            wsClient: widget.wsClient,
             horizontalPadding: hPad,
             trailing: FilledButton.icon(
               onPressed: widget.onAddPerson,

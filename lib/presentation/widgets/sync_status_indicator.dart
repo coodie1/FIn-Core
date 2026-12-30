@@ -383,17 +383,26 @@ class SyncStatusIndicator extends StatelessWidget {
     required SyncEngine syncEngine,
     required bool isAuthenticated,
     required String activeWorkspaceId,
+    bool isSigningIn = false,
+    ActiveWorkspaceController? workspaceController,
+    SyncWebSocketClient? wsClient,
   }) {
     final status = syncEngine.status;
     final display = resolveDisplay(
       status,
       isAuthenticated: isAuthenticated,
       activeWorkspaceId: activeWorkspaceId,
+      isSigningIn: isSigningIn,
+      workspaceStatus: workspaceController?.status,
+      realtimeState: wsClient?.state,
     );
     SyncStatusIndicator(
       syncEngine: syncEngine,
       isAuthenticated: isAuthenticated,
       activeWorkspaceId: activeWorkspaceId,
+      isSigningIn: isSigningIn,
+      workspaceController: workspaceController,
+      wsClient: wsClient,
     )._showSyncDetails(context, status, display, isAuthenticated);
   }
 
