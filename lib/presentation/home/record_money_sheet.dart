@@ -666,12 +666,24 @@ class _RecordMoneySheetBodyState extends State<_RecordMoneySheetBody> {
 
     try {
       final participantMap = <String, Person>{};
+      final unnamedPattern = RegExp(r'^Person \d+$');
       for (final p in result.participants.where((x) => !x.isSelf)) {
-        var existing = _people
-            .where((e) => e.name.toLowerCase() == p.name.toLowerCase())
-            .firstOrNull;
+        final isUnnamedPlaceholder = unnamedPattern.hasMatch(p.name.trim());
+        // Never silently merge unnamed placeholders (e.g. "Person 3") from
+        // separate expenses onto an existing contact — keep each unresolved
+        // placeholder isolated with its own persistent Person ID.
+        Person? existing = isUnnamedPlaceholder
+            ? null
+            : _people
+                .where((e) => e.name.toLowerCase() == p.name.toLowerCase())
+                .firstOrNull;
         if (existing == null) {
-          existing = Person(name: p.name);
+          existing = Person(
+            name: p.name,
+            notes: isUnnamedPlaceholder
+                ? 'Unnamed participant from "${split.title}"'
+                : null,
+          );
           await pRepo.save(existing);
           _people = [..._people, existing];
         }
