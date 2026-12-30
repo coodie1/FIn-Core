@@ -381,7 +381,7 @@ class ParticipantBubbleChart extends StatelessWidget {
                               shape: BoxShape.circle,
                             ),
                             child: Text(
-                              p.isSelf ? 'Y' : avatarInitials(p.displayName),
+                              avatarInitials(p.avatarSourceName),
                               style: TextStyle(
                                 fontSize: avatarSize * 0.42,
                                 fontWeight: FontWeight.w600,
@@ -526,7 +526,7 @@ class ParticipantBalanceListView extends StatelessWidget {
               radius: 18,
               backgroundColor: accent.withValues(alpha: 0.16),
               child: Text(
-                p.isSelf ? 'Y' : avatarInitials(p.displayName),
+                avatarInitials(p.avatarSourceName),
                 style: TextStyle(
                   fontSize: 12.5,
                   fontWeight: FontWeight.w600,

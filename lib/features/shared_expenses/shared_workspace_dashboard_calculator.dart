@@ -425,6 +425,9 @@ class SharedWorkspaceDashboardCalculator {
       return WorkspaceParticipantSummary(
         personId: cum.personId,
         displayName: displayName,
+        avatarSourceName: cum.personName.trim().isNotEmpty
+            ? cum.personName.trim()
+            : displayName,
         isSelf: isSelf,
         isUnnamedPlaceholder: isUnnamedPlaceholder,
         helperNote: notes,
@@ -537,6 +540,7 @@ class WorkspaceParticipantSummary {
   const WorkspaceParticipantSummary({
     required this.personId,
     required this.displayName,
+    required this.avatarSourceName,
     required this.isSelf,
     required this.isUnnamedPlaceholder,
     required this.helperNote,
@@ -559,6 +563,7 @@ class WorkspaceParticipantSummary {
 
   final String personId;
   final String displayName;
+  final String avatarSourceName;
   final bool isSelf;
   final bool isUnnamedPlaceholder;
   final String? helperNote;

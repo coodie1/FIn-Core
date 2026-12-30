@@ -318,9 +318,7 @@ Future<void> showParticipantBalanceSheet(
                     radius: 23,
                     backgroundColor: accent.withValues(alpha: 0.18),
                     child: Text(
-                      participant.isSelf
-                          ? 'Y'
-                          : avatarInitials(participant.displayName),
+                      avatarInitials(participant.avatarSourceName),
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w600,

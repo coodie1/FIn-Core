@@ -837,7 +837,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('No expenses this month'), findsOneWidget);
       expect(find.byKey(SharedWorkspaceKeys.emptyAddExpenseButton), findsOneWidget);
-      expect(find.text('Settled'), findsWidgets);
+      // Clean empty state hides duplicate Add expense button, zero summary card & disabled Settle button.
+      expect(find.byKey(SharedWorkspaceKeys.addExpenseButton), findsNothing);
+      expect(find.byKey(SharedWorkspaceKeys.expenseSummaryCard), findsNothing);
+      expect(find.byKey(SharedWorkspaceKeys.settleUpButton), findsNothing);
     });
   });
 

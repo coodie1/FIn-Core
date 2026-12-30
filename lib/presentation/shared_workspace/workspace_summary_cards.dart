@@ -98,34 +98,65 @@ class WorkspaceExpenseSummary extends StatelessWidget {
           const SizedBox(height: 14),
           Divider(height: 1, color: Colors.white.withValues(alpha: 0.14)),
           const SizedBox(height: 14),
-          IntrinsicHeight(
-            child: Row(
-              children: [
-                Expanded(
-                  child: _SummaryMetric(
-                    label: 'Your share',
-                    value: data.userMonthShare.formatted,
-                    valueColor: t.receivable,
-                  ),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+              final stackMetrics =
+                  textScale >= 1.4 || constraints.maxWidth < 290;
+              if (stackMetrics) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    _StackedMetricRow(
+                      label: 'Your share',
+                      value: data.userMonthShare.formatted,
+                      valueColor: t.receivable,
+                    ),
+                    const SizedBox(height: 8),
+                    _StackedMetricRow(
+                      label: 'You paid',
+                      value: data.userMonthPaid.formatted,
+                      valueColor: t.receivable,
+                    ),
+                    const SizedBox(height: 8),
+                    _StackedMetricRow(
+                      label: thirdLabel,
+                      value: thirdValue.formatted,
+                      valueColor: thirdColor,
+                    ),
+                  ],
+                );
+              }
+              return IntrinsicHeight(
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _SummaryMetric(
+                        label: 'Your share',
+                        value: data.userMonthShare.formatted,
+                        valueColor: t.receivable,
+                      ),
+                    ),
+                    _VerticalDivider(),
+                    Expanded(
+                      child: _SummaryMetric(
+                        label: 'You paid',
+                        value: data.userMonthPaid.formatted,
+                        valueColor: t.receivable,
+                      ),
+                    ),
+                    _VerticalDivider(),
+                    Expanded(
+                      child: _SummaryMetric(
+                        label: thirdLabel,
+                        value: thirdValue.formatted,
+                        valueColor: thirdColor,
+                      ),
+                    ),
+                  ],
                 ),
-                _VerticalDivider(),
-                Expanded(
-                  child: _SummaryMetric(
-                    label: 'You paid',
-                    value: data.userMonthPaid.formatted,
-                    valueColor: t.receivable,
-                  ),
-                ),
-                _VerticalDivider(),
-                Expanded(
-                  child: _SummaryMetric(
-                    label: thirdLabel,
-                    value: thirdValue.formatted,
-                    valueColor: thirdColor,
-                  ),
-                ),
-              ],
-            ),
+              );
+            },
           ),
         ],
       ),
@@ -420,6 +451,49 @@ class _SummaryMetric extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _StackedMetricRow extends StatelessWidget {
+  const _StackedMetricRow({
+    required this.label,
+    required this.value,
+    required this.valueColor,
+  });
+
+  final String label;
+  final String value;
+  final Color valueColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = AppTheme.tokensOf(context);
+    return Row(
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: TextStyle(fontSize: 13, color: t.textSecondary),
+          ),
+        ),
+        const SizedBox(width: 10),
+        Flexible(
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerRight,
+            child: Text(
+              value,
+              style: TextStyle(
+                fontSize: 15.5,
+                fontWeight: FontWeight.w600,
+                color: valueColor,
+                fontFeatures: const [FontFeature.tabularFigures()],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

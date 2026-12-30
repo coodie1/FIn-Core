@@ -168,15 +168,17 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
     final animateNow = !_hasEntered;
     if (!_hasEntered) _hasEntered = true;
 
-    // Auto-prefer accessible list layout when participant groups are dense.
+    // Auto-prefer accessible list layout for dense groups or large text scale.
     final isDenseRoommates = _selectedTab == SharedWorkspaceTab.roommates &&
         _data.participants.length > 8;
-    final showList = _showListView || isDenseRoommates;
-    final showListToggle = (_selectedTab == SharedWorkspaceTab.expenses &&
-            _data.visibleCategories.length > 4) ||
-        (_selectedTab == SharedWorkspaceTab.roommates &&
-            _data.participants.length > 4) ||
-        textScale >= 1.35;
+    final preferListForTextScale = textScale >= 1.65;
+    final showList = _showListView || isDenseRoommates || preferListForTextScale;
+    final showListToggle = !_isTrulyEmpty &&
+        ((_selectedTab == SharedWorkspaceTab.expenses &&
+                _data.visibleCategories.length > 4) ||
+            (_selectedTab == SharedWorkspaceTab.roommates &&
+                _data.participants.length > 4) ||
+            textScale >= 1.35);
 
     final screenH = MediaQuery.sizeOf(context).height;
     final screenW = MediaQuery.sizeOf(context).width;
@@ -203,106 +205,155 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
             onAccountTap: widget.onAccountTap,
             horizontalPadding: hPad,
           ),
-          const SizedBox(height: 6),
-          WorkspaceViewSwitcher(
-            selected: _selectedTab,
-            horizontalPadding: hPad,
-            onChanged: (tab) {
-              if (tab == _selectedTab) return;
-              setState(() => _selectedTab = tab);
-            },
-          ),
+          if (!_isTrulyEmpty) ...[
+            const SizedBox(height: 6),
+            WorkspaceViewSwitcher(
+              selected: _selectedTab,
+              horizontalPadding: hPad,
+              onChanged: (tab) {
+                if (tab == _selectedTab) return;
+                setState(() => _selectedTab = tab);
+              },
+            ),
+          ],
           const SizedBox(height: 10),
           Padding(
             padding: EdgeInsets.symmetric(horizontal: hPad),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                AnimatedSwitcher(
-                  duration:
-                      reduceMotion ? Duration.zero : AppDurations.navigation,
-                  switchInCurve: AppCurves.enter,
-                  switchOutCurve: AppCurves.exit,
-                  child: Stack(
-                    key: ValueKey(
-                      '${_selectedTab.name}_${_selectedMonth.year}_${_selectedMonth.month}_$showList',
-                    ),
+            child: _isTrulyEmpty
+                ? _buildSingleEmptyState(t)
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _selectedTab == SharedWorkspaceTab.expenses
-                          ? _buildExpensesBody(
-                              key: ValueKey(
-                                'exp_${_selectedMonth.year}_${_selectedMonth.month}_$showList',
-                              ),
-                              showList: showList,
-                              chartHeight: chartHeight,
-                              animateEntrance: animateNow,
-                            )
-                          : _buildRoommatesBody(
-                              key: ValueKey('rm_$showList'),
-                              showList: showList,
-                              chartHeight: chartHeight,
-                              animateEntrance: animateNow,
-                            ),
                       if (showListToggle)
-                        Positioned(
-                          right: 0,
-                          top: 0,
-                          child: Material(
-                            color: Colors.transparent,
-                            child: InkWell(
-                              key: SharedWorkspaceKeys.bubbleListToggle,
-                              borderRadius: BorderRadius.circular(10),
-                              onTap: () => setState(
-                                () => _showListView = !_showListView,
-                              ),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 6,
-                                  vertical: 4,
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: Padding(
+                            padding: const EdgeInsets.only(bottom: 4),
+                            child: Material(
+                              color: Colors.transparent,
+                              child: InkWell(
+                                key: SharedWorkspaceKeys.bubbleListToggle,
+                                borderRadius: BorderRadius.circular(10),
+                                onTap: () => setState(
+                                  () => _showListView = !_showListView,
                                 ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      showList
-                                          ? Icons.bubble_chart_outlined
-                                          : Icons.format_list_bulleted_rounded,
-                                      size: 14,
-                                      color: t.lightBlue,
-                                    ),
-                                    const SizedBox(width: 4),
-                                    Text(
-                                      showList ? 'Bubbles' : 'List',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 4,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        showList
+                                            ? Icons.bubble_chart_outlined
+                                            : Icons.format_list_bulleted_rounded,
+                                        size: 14,
                                         color: t.lightBlue,
-                                        fontWeight: FontWeight.w500,
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        showList ? 'Bubbles' : 'List',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          color: t.lightBlue,
+                                          fontWeight: FontWeight.w500,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
                           ),
                         ),
+                      AnimatedSwitcher(
+                        duration: reduceMotion
+                            ? Duration.zero
+                            : AppDurations.navigation,
+                        switchInCurve: AppCurves.enter,
+                        switchOutCurve: AppCurves.exit,
+                        child: _selectedTab == SharedWorkspaceTab.expenses
+                            ? _buildExpensesBody(
+                                key: ValueKey(
+                                  'exp_${_selectedMonth.year}_${_selectedMonth.month}_$showList',
+                                ),
+                                showList: showList,
+                                chartHeight: chartHeight,
+                                animateEntrance: animateNow,
+                              )
+                            : _buildRoommatesBody(
+                                key: ValueKey('rm_$showList'),
+                                showList: showList,
+                                chartHeight: chartHeight,
+                                animateEntrance: animateNow,
+                              ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (_selectedTab == SharedWorkspaceTab.expenses)
+                        WorkspaceExpenseSummary(data: _data)
+                      else
+                        WorkspaceSettlementSummary(
+                          data: _data,
+                          onParticipantTap: _openParticipantSheet,
+                        ),
+                      const SizedBox(height: 12),
+                      _ActionBar(
+                        isSettled: _data.isFullySettled,
+                        onAddExpense: widget.onAddExpense,
+                        onSettleUp: _openSettleUp,
+                      ),
                     ],
                   ),
-                ),
-                const SizedBox(height: 12),
-                if (_selectedTab == SharedWorkspaceTab.expenses)
-                  WorkspaceExpenseSummary(data: _data)
-                else
-                  WorkspaceSettlementSummary(
-                    data: _data,
-                    onParticipantTap: _openParticipantSheet,
-                  ),
-                const SizedBox(height: 12),
-                _ActionBar(
-                  isSettled: _data.isFullySettled,
-                  onAddExpense: widget.onAddExpense,
-                  onSettleUp: _openSettleUp,
-                ),
-              ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  bool get _isTrulyEmpty =>
+      !_data.hasMonthExpenses && _data.isFullySettled && !_data.hasEarlierActivity;
+
+  Widget _buildSingleEmptyState(UdharThemeTokens t) {
+    return Container(
+      height: 300,
+      alignment: Alignment.center,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.receipt_long_outlined,
+            size: 36,
+            color: t.textMuted,
+          ),
+          const SizedBox(height: 12),
+          Text(
+            'No expenses this month',
+            style: TextStyle(
+              fontSize: 16,
+              fontWeight: FontWeight.w500,
+              color: t.textSecondary,
+            ),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            key: SharedWorkspaceKeys.emptyAddExpenseButton,
+            onPressed: widget.onAddExpense,
+            icon: const Icon(Icons.add_rounded, size: 19),
+            label: const Text('Add expense'),
+            style: FilledButton.styleFrom(
+              backgroundColor: t.primaryBlue,
+              foregroundColor: const Color(0xFF071321),
+              minimumSize: const Size(168, 48),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(14),
+              ),
+              textStyle: const TextStyle(
+                fontFamily: AppTheme.fontFamily,
+                fontSize: 14.5,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
