@@ -11,12 +11,20 @@ import '../../theme/app_theme.dart';
 import 'shared_expense_calc_engine.dart';
 import 'shared_expense_models.dart';
 
+/// Stable keys for explicit targeting in shared expense creation tests.
+abstract final class AddSharedExpenseKeys {
+  static const Key descField = Key('add_shared_expense_desc_field');
+  static const Key amountField = Key('add_shared_expense_amount_field');
+  static const Key submitButton = Key('add_shared_expense_submit_btn');
+}
+
 Future<void> showAddSharedExpenseDialog(
   BuildContext context, {
   required List<Person> people,
   required List<Workspace> workspaces,
   required String activeWorkspaceName,
   required VoidCallback onExpenseAdded,
+  DateTime? initialDate,
 }) async {
   if (people.isEmpty) {
     ScaffoldMessenger.of(context).showSnackBar(
@@ -32,6 +40,7 @@ Future<void> showAddSharedExpenseDialog(
       workspaces: workspaces,
       activeWorkspaceName: activeWorkspaceName,
       onExpenseAdded: onExpenseAdded,
+      initialDate: initialDate,
     ),
   );
 }
@@ -42,12 +51,14 @@ class _AddSharedExpenseDialogWidget extends StatefulWidget {
     required this.workspaces,
     required this.activeWorkspaceName,
     required this.onExpenseAdded,
+    this.initialDate,
   });
 
   final List<Person> people;
   final List<Workspace> workspaces;
   final String activeWorkspaceName;
   final VoidCallback onExpenseAdded;
+  final DateTime? initialDate;
 
   @override
   State<_AddSharedExpenseDialogWidget> createState() =>
@@ -58,7 +69,7 @@ class _AddSharedExpenseDialogWidgetState
     extends State<_AddSharedExpenseDialogWidget> {
   final _descController = TextEditingController(text: 'Group dinner');
   final _amountController = TextEditingController(text: '6000');
-  final DateTime _selectedDate = DateTime.now();
+  late final DateTime _selectedDate = widget.initialDate ?? DateTime.now();
 
   late String _selectedWorkspaceId;
   String _selectedCategory = 'Food & Dining';
@@ -425,13 +436,6 @@ class _AddSharedExpenseDialogWidgetState
                             color: Colors.white,
                           ),
                         ),
-                        Text(
-                          'Equal, unequal, %, or shares with exact paisa math',
-                          style: TextStyle(
-                            fontSize: 11,
-                            color: AppTheme.mutedLight,
-                          ),
-                        ),
                       ],
                     ),
                   ),
@@ -469,6 +473,7 @@ class _AddSharedExpenseDialogWidgetState
                             ),
                             const SizedBox(height: 6),
                             TextField(
+                              key: AddSharedExpenseKeys.descField,
                               controller: _descController,
                               style: const TextStyle(color: Colors.white, fontSize: 14),
                               decoration: InputDecoration(
@@ -506,6 +511,7 @@ class _AddSharedExpenseDialogWidgetState
                             ),
                             const SizedBox(height: 6),
                             TextField(
+                              key: AddSharedExpenseKeys.amountField,
                               controller: _amountController,
                               keyboardType: TextInputType.number,
                               onChanged: (_) => setState(() {}),
@@ -1068,11 +1074,13 @@ class _AddSharedExpenseDialogWidgetState
             // Modal Footer / Submit Button
             const Divider(height: 1, color: AppTheme.borderColor),
             Padding(
-              padding: const EdgeInsets.all(18),
-              child: Row(
-                children: [
-                  Column(
+              padding: const EdgeInsets.all(16),
+              child: LayoutBuilder(
+                builder: (context, footerConstraints) {
+                  final compactFooter = footerConstraints.maxWidth < 380;
+                  final totalWidget = Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
                       const Text(
                         'Total to Record',
@@ -1087,32 +1095,60 @@ class _AddSharedExpenseDialogWidgetState
                         ),
                       ),
                     ],
-                  ),
-                  const Spacer(),
-                  TextButton(
+                  );
+                  final cancelBtn = TextButton(
                     onPressed: _isSubmitting ? null : () => Navigator.pop(context),
                     child: const Text('Cancel', style: TextStyle(color: Colors.white70)),
-                  ),
-                  const SizedBox(width: 8),
-                  AppScaleTap(
-                    child: FilledButton.icon(
-                      onPressed: _isSubmitting ? null : _submitExpense,
-                      icon: const Icon(Icons.check_circle_rounded, size: 16),
-                      label: Text(_isSubmitting ? 'Saving…' : 'Record Expense'),
-                      style: FilledButton.styleFrom(
-                        backgroundColor: AppTheme.emerald,
-                        foregroundColor: const Color(0xFF06101B),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 20,
-                          vertical: 12,
-                        ),
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(12),
-                        ),
+                  );
+                  final submitBtn = FilledButton.icon(
+                    key: AddSharedExpenseKeys.submitButton,
+                    onPressed: _isSubmitting ? null : _submitExpense,
+                    icon: const Icon(Icons.check_circle_rounded, size: 16),
+                    label: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        _isSubmitting ? 'Saving…' : 'Record Expense',
+                        maxLines: 1,
                       ),
                     ),
-                  ),
-                ],
+                    style: FilledButton.styleFrom(
+                      backgroundColor: AppTheme.emerald,
+                      foregroundColor: const Color(0xFF06101B),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 16,
+                        vertical: 12,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                  );
+                  if (compactFooter) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        totalWidget,
+                        const SizedBox(height: 10),
+                        Row(
+                          children: [
+                            cancelBtn,
+                            const SizedBox(width: 8),
+                            Expanded(child: submitBtn),
+                          ],
+                        ),
+                      ],
+                    );
+                  }
+                  return Row(
+                    children: [
+                      totalWidget,
+                      const Spacer(),
+                      cancelBtn,
+                      const SizedBox(width: 8),
+                      submitBtn,
+                    ],
+                  );
+                },
               ),
             ),
           ],

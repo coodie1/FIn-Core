@@ -8,6 +8,14 @@ import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import 'shared_expense_calc_engine.dart';
 
+/// Stable keys for explicit targeting in settlement dialog tests.
+abstract final class SettleDebtKeys {
+  static const Key fullChip = Key('settle_debt_full_chip');
+  static const Key partialChip = Key('settle_debt_partial_chip');
+  static const Key amountField = Key('settle_debt_amount_field');
+  static const Key confirmButton = Key('settle_debt_confirm_btn');
+}
+
 /// Helper utilities for debt settlement input parsing, formatting, and guarded persistence.
 class SettleDebtDialogHelper {
   const SettleDebtDialogHelper._();
@@ -97,6 +105,7 @@ class SettleDebtDialogHelper {
     }
 
     final settlement = Settlement(
+      workspaceId: wsId,
       fromPersonId: transfer.fromPersonId,
       toPersonId: transfer.toPersonId,
       amount: amount,
@@ -209,7 +218,10 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
     return SettleDebtDialogHelper.parseRupeeInput(_amountController.text);
   }
 
+  bool _isSubmitting = false;
+
   Future<void> _recordSettlement() async {
+    if (_isSubmitting) return;
     final wsId = widget.workspaceId?.trim();
     if (wsId == null || wsId.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -249,6 +261,7 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
     final setRepo = context.read<ISettlementRepository>();
     final messenger = ScaffoldMessenger.of(context);
 
+    setState(() => _isSubmitting = true);
     try {
       await SettleDebtDialogHelper.recordGroupSettlement(
         transactionRepository: txRepo,
@@ -264,6 +277,7 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
       if (mounted) Navigator.pop(context);
     } catch (e) {
       if (!mounted) return;
+      setState(() => _isSubmitting = false);
       messenger.showSnackBar(
         SnackBar(content: Text('Could not record settlement: $e')),
       );
@@ -363,40 +377,47 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         // Payer
-                        Column(
-                          children: [
-                            CircleAvatar(
-                              radius: 18,
-                              backgroundColor: AppTheme.amber.withValues(alpha: 0.2),
-                              child: Text(
-                                widget.transfer.fromPersonName[0],
+                        Expanded(
+                          child: Column(
+                            children: [
+                              CircleAvatar(
+                                radius: 18,
+                                backgroundColor: AppTheme.amber.withValues(alpha: 0.2),
+                                child: Text(
+                                  widget.transfer.fromPersonName.trim().isEmpty
+                                      ? '?'
+                                      : widget.transfer.fromPersonName.trim()[0].toUpperCase(),
+                                  style: const TextStyle(
+                                    color: AppTheme.amber,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                widget.transfer.fromPersonName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
                                 style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              const Text(
+                                'PAYS',
+                                style: TextStyle(
                                   color: AppTheme.amber,
+                                  fontSize: 9,
                                   fontWeight: FontWeight.w800,
                                 ),
                               ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              widget.transfer.fromPersonName,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                            const Text(
-                              'PAYS',
-                              style: TextStyle(
-                                color: AppTheme.amber,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                         Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          padding: const EdgeInsets.symmetric(horizontal: 10),
                           child: Column(
                             children: [
                               const Icon(
@@ -405,49 +426,59 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
                                 size: 22,
                               ),
                               const SizedBox(height: 4),
-                              Text(
-                                widget.transfer.amount.formatted,
-                                style: const TextStyle(
-                                  fontSize: 14,
-                                  fontWeight: FontWeight.w800,
-                                  color: AppTheme.brightEmerald,
+                              FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(
+                                  widget.transfer.amount.formatted,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    fontWeight: FontWeight.w800,
+                                    color: AppTheme.brightEmerald,
+                                  ),
                                 ),
                               ),
                             ],
                           ),
                         ),
                         // Creditor
-                        Column(
-                          children: [
-                            CircleAvatar(
-                              radius: 18,
-                              backgroundColor: AppTheme.glassEmerald,
-                              child: Text(
-                                widget.transfer.toPersonName[0],
+                        Expanded(
+                          child: Column(
+                            children: [
+                              CircleAvatar(
+                                radius: 18,
+                                backgroundColor: AppTheme.glassEmerald,
+                                child: Text(
+                                  widget.transfer.toPersonName.trim().isEmpty
+                                      ? '?'
+                                      : widget.transfer.toPersonName.trim()[0].toUpperCase(),
+                                  style: const TextStyle(
+                                    color: AppTheme.brightEmerald,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                widget.transfer.toPersonName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
                                 style: const TextStyle(
+                                  color: Colors.white,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 13,
+                                ),
+                              ),
+                              const Text(
+                                'RECEIVES',
+                                style: TextStyle(
                                   color: AppTheme.brightEmerald,
+                                  fontSize: 9,
                                   fontWeight: FontWeight.w800,
                                 ),
                               ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              widget.transfer.toPersonName,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 13,
-                              ),
-                            ),
-                            const Text(
-                              'RECEIVES',
-                              style: TextStyle(
-                                color: AppTheme.brightEmerald,
-                                fontSize: 9,
-                                fontWeight: FontWeight.w800,
-                              ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ],
                     ),
@@ -483,7 +514,11 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
                       const SizedBox(width: 10),
                       Expanded(
                         child: ChoiceChip(
-                          label: const Text('Partial Repayment'),
+                          key: SettleDebtKeys.partialChip,
+                          label: const FittedBox(
+                            fit: BoxFit.scaleDown,
+                            child: Text('Partial Repayment', maxLines: 1),
+                          ),
                           selected: !_isFullAmount,
                           selectedColor: AppTheme.emerald,
                           backgroundColor: AppTheme.surfaceCard,
@@ -505,6 +540,7 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
 
                   if (!_isFullAmount) ...[
                     TextField(
+                      key: SettleDebtKeys.amountField,
                       controller: _amountController,
                       keyboardType: const TextInputType.numberWithOptions(decimal: true),
                       style: const TextStyle(
@@ -608,25 +644,31 @@ class _SettleDebtDialogWidgetState extends State<_SettleDebtDialogWidget> {
             // Footer
             const Divider(height: 1, color: AppTheme.borderColor),
             Padding(
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(16),
               child: Row(
                 children: [
                   TextButton(
-                    onPressed: () => Navigator.pop(context),
+                    onPressed: _isSubmitting ? null : () => Navigator.pop(context),
                     child: const Text('Cancel', style: TextStyle(color: Colors.white70)),
                   ),
-                  const Spacer(),
-                  AppScaleTap(
-                    onTap: _recordSettlement,
+                  const SizedBox(width: 8),
+                  Expanded(
                     child: FilledButton.icon(
-                      onPressed: _recordSettlement,
+                      key: SettleDebtKeys.confirmButton,
+                      onPressed: _isSubmitting ? null : _recordSettlement,
                       icon: const Icon(Icons.check_circle_rounded, size: 16),
-                      label: const Text('Confirm Settlement'),
+                      label: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          _isSubmitting ? 'Saving…' : 'Confirm Settlement',
+                          maxLines: 1,
+                        ),
+                      ),
                       style: FilledButton.styleFrom(
                         backgroundColor: AppTheme.emerald,
                         foregroundColor: const Color(0xFF06101B),
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 20,
+                          horizontal: 14,
                           vertical: 12,
                         ),
                         shape: RoundedRectangleBorder(
