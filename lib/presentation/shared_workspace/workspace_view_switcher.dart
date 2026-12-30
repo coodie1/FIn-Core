@@ -41,9 +41,10 @@ class WorkspaceViewSwitcher extends StatelessWidget {
             return Stack(
               children: [
                 AnimatedAlign(
-                  duration:
-                      reduceMotion ? Duration.zero : AppDurations.small,
-                  curve: AppCurves.enter,
+                  duration: reduceMotion
+                      ? Duration.zero
+                      : const Duration(milliseconds: 300),
+                  curve: AppCurves.liquid,
                   alignment: isExpenses
                       ? Alignment.centerLeft
                       : Alignment.centerRight,

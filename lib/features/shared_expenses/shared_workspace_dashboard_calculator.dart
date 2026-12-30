@@ -142,6 +142,12 @@ class SharedWorkspaceDashboardCalculator {
     return local.year == month.year && local.month == month.month;
   }
 
+  static bool _isStrictlyBeforeLocalMonth(DateTime d, DateTime month) {
+    final local = d.toLocal();
+    return local.year < month.year ||
+        (local.year == month.year && local.month < month.month);
+  }
+
   static SharedWorkspaceDashboardData compute({
     required Workspace workspace,
     required DateTime selectedMonth,
@@ -473,6 +479,31 @@ class SharedWorkspaceDashboardCalculator {
         .where((e) => !_isSameLocalMonth(e.date, normalizedMonth))
         .length;
 
+    // Prior-month carry-forward check: strictly expenses & settlements BEFORE
+    // selectedMonth (never future months, never current-month repayments!).
+    final priorExpenses = wsExpenses
+        .where((e) => _isStrictlyBeforeLocalMonth(e.date, normalizedMonth))
+        .toList();
+    final priorSettlements = wsSettlements
+        .where((s) => _isStrictlyBeforeLocalMonth(s.createdAt, normalizedMonth))
+        .toList();
+    final priorBalances = (wsPeople.isEmpty ||
+            (priorExpenses.isEmpty && priorSettlements.isEmpty))
+        ? const <GroupMemberBalance>[]
+        : SharedExpenseCalcEngine.computeGroupMemberBalances(
+            people: wsPeople,
+            sharedExpenses: priorExpenses,
+            settlements: priorSettlements,
+          );
+    final selfPriorBal = resolvedSelfId != null
+        ? priorBalances.where((b) => b.personId == resolvedSelfId).firstOrNull
+        : null;
+    final userPriorCarryForward = selfPriorBal?.netBalance ?? Money.fromPaisa(0);
+    final hasPriorCarryForward = resolvedSelfId != null
+        ? !userPriorCarryForward.isZero ||
+            priorBalances.any((b) => !b.netBalance.isZero)
+        : priorBalances.any((b) => !b.netBalance.isZero);
+
     return SharedWorkspaceDashboardData(
       workspace: workspace,
       selectedMonth: normalizedMonth,
@@ -483,6 +514,8 @@ class SharedWorkspaceDashboardCalculator {
       userMonthPaid: userMonthPaid,
       userMonthNet: userMonthNet,
       userCumulativeNet: selfCumBal?.netBalance ?? Money.fromPaisa(0),
+      userPriorCarryForward: userPriorCarryForward,
+      hasPriorCarryForward: hasPriorCarryForward,
       hasEarlierActivity: carriedOverTotalPaisa > 0,
       allCategories: allCategoryItems,
       visibleCategories: visibleCategories,
@@ -595,6 +628,8 @@ class SharedWorkspaceDashboardData {
     required this.userMonthPaid,
     required this.userMonthNet,
     required this.userCumulativeNet,
+    required this.userPriorCarryForward,
+    required this.hasPriorCarryForward,
     required this.hasEarlierActivity,
     required this.allCategories,
     required this.visibleCategories,
@@ -616,6 +651,13 @@ class SharedWorkspaceDashboardData {
   final Money userMonthPaid;
   final Money userMonthNet;
   final Money userCumulativeNet;
+  /// Net balance carried strictly from months prior to [selectedMonth].
+  /// Zero when prior months are completely settled (even if current month has
+  /// repayments or future months have expenses).
+  final Money userPriorCarryForward;
+  /// True ONLY when at least one participant still carries a non-zero balance
+  /// from expenses/settlements dated strictly before [selectedMonth].
+  final bool hasPriorCarryForward;
   final bool hasEarlierActivity;
   final List<ExpenseCategoryBucket> allCategories;
   final List<ExpenseCategoryBucket> visibleCategories;

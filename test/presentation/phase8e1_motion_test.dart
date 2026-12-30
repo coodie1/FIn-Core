@@ -3,6 +3,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:udhar_book/core/domain/entities.dart';
 import 'package:udhar_book/core/domain/money.dart';
 import 'package:udhar_book/features/shared_expenses/shared_expense_calc_engine.dart';
+import 'package:udhar_book/features/shared_expenses/shared_workspace_dashboard_calculator.dart';
+import 'package:udhar_book/presentation/home/floating_nav_bar.dart';
 import 'package:udhar_book/presentation/shared_workspace/animated_settlement_check.dart';
 import 'package:udhar_book/presentation/shared_workspace/bubble_layout_engine.dart';
 import 'package:udhar_book/presentation/shared_workspace/bubble_physics_engine.dart';
@@ -10,6 +12,7 @@ import 'package:udhar_book/presentation/shared_workspace/bubble_surface_painter.
 import 'package:udhar_book/presentation/shared_workspace/morphing_bubble_canvas.dart';
 import 'package:udhar_book/presentation/shared_workspace/shared_workspace_dashboard.dart';
 import 'package:udhar_book/presentation/shared_workspace/shared_workspace_keys.dart';
+import 'package:udhar_book/presentation/shared_workspace/synchronized_money_text.dart';
 import 'package:udhar_book/presentation/shared_workspace/workspace_view_switcher.dart';
 import 'package:udhar_book/theme/app_theme.dart';
 
@@ -443,10 +446,11 @@ void main() {
 
         // Switch to Roommates — SAME MorphingBubbleCanvas instance must persist!
         await tester.tap(find.byKey(SharedWorkspaceKeys.roommatesTabButton));
+        await tester.pump();
         await tester.pump(const Duration(milliseconds: 60));
         expect(tester.element(canvasFinder), same(canvasElement));
 
-        // Early cross-mode morph frame: incoming label Opacity must be 0 (no ghosting!).
+        // Early cross-mode morph frame (~60ms): outgoing label is progressively fading & scaling down (NOT blank!).
         final earlyOpacities = tester
             .widgetList<Opacity>(
               find.descendant(of: canvasFinder, matching: find.byType(Opacity)),
@@ -454,10 +458,13 @@ void main() {
             .map((w) => w.opacity)
             .toList();
         expect(earlyOpacities, isNotEmpty);
-        expect(earlyOpacities.every((o) => o == 0.0), isTrue);
+        expect(earlyOpacities.every((o) => o > 0.0 && o < 1.0), isTrue);
+        // Zero overlapping incoming Roommates labels while outgoing Expenses labels fade.
+        expect(find.descendant(of: canvasFinder, matching: find.text('Rent')), findsOneWidget);
+        expect(find.descendant(of: canvasFinder, matching: find.text('You')), findsNothing);
 
-        // Mid-flight (~260ms): labels fading in smoothly.
-        await tester.pump(const Duration(milliseconds: 220));
+        // Mid-flight (~210ms): incoming Roommates labels already emerging smoothly (NO prolonged blank screen!).
+        await tester.pump(const Duration(milliseconds: 150));
         final midOpacities = tester
             .widgetList<Opacity>(
               find.descendant(of: canvasFinder, matching: find.byType(Opacity)),
@@ -465,6 +472,8 @@ void main() {
             .map((w) => w.opacity)
             .toList();
         expect(midOpacities.every((o) => o > 0.0 && o < 1.0), isTrue);
+        expect(find.descendant(of: canvasFinder, matching: find.text('Rent')), findsNothing);
+        expect(find.descendant(of: canvasFinder, matching: find.text('You')), findsOneWidget);
 
         // Completed rest state.
         await tester.pumpAndSettle();
@@ -643,5 +652,278 @@ void main() {
         }
       }
     });
+
+    test('interpolateMoneyPaisa preserves whole rupees and exact fractional paisa', () {
+      expect(interpolateMoneyPaisa(1950000, 1550000, 0.0), 1950000);
+      expect(interpolateMoneyPaisa(1950000, 1550000, 1.0), 1550000);
+      for (final p in [0.13, 0.27, 0.49, 0.63, 0.88]) {
+        final v = interpolateMoneyPaisa(1950000, 1550000, p);
+        expect(v % 100, 0, reason: 'Whole-rupee animation must never flicker paisa');
+        expect(v, inInclusiveRange(1550000, 1950000));
+      }
+      // Fractional endpoints preserve exact integer paisa precision.
+      expect(interpolateMoneyPaisa(10050, 20050, 0.5), 15050);
+    });
+
+    testWidgets(
+      'synchronized financial timeline keeps bubble & summary values identical on every frame + interruption safe',
+      (tester) async {
+        final fx = _Fixture();
+        fx.addGroupDinner();
+        await tester.pumpWidget(
+          _wrapDashboard(fx, initialTab: SharedWorkspaceTab.roommates),
+        );
+        await tester.pumpAndSettle();
+
+        final youBubble = find.byKey(SharedWorkspaceKeys.roommateBubble('p-umair'));
+        final aliBubble = find.byKey(SharedWorkspaceKeys.roommateBubble('p-ali'));
+        final summaryCard = find.byKey(SharedWorkspaceKeys.roommatesSummaryCard);
+
+        String readRs(Finder scope) => tester
+            .widgetList<Text>(find.descendant(of: scope, matching: find.byType(Text)))
+            .map((t) => t.data ?? '')
+            .firstWhere((s) => s.startsWith('Rs '));
+
+        expect(readRs(youBubble), 'Rs 19,500');
+        expect(readRs(summaryCard), 'Rs 19,500');
+
+        // Trigger partial settlement Rs 4,000 (19,500 -> 15,500, Ali 11,500 -> 7,500).
+        fx.addSettlement('s-partial', 'p-ali', 'p-umair', 4000);
+        await tester.pumpWidget(
+          _wrapDashboard(fx, initialTab: SharedWorkspaceTab.roommates),
+        );
+
+        var sawIntermediate = false;
+        for (final dt in [60, 80, 80, 80]) {
+          await tester.pump(Duration(milliseconds: dt));
+          final youBubbleRs = readRs(youBubble);
+          final summaryHeadRs = readRs(summaryCard);
+          expect(youBubbleRs, summaryHeadRs,
+              reason: 'You bubble and summary card must match on every frame');
+          expect(youBubbleRs.contains('.'), isFalse,
+              reason: 'No artificial decimal flicker between whole rupees');
+          if (youBubbleRs != 'Rs 19,500' && youBubbleRs != 'Rs 15,500') {
+            sawIntermediate = true;
+          }
+
+          final aliBubbleRs = readRs(aliBubble);
+          expect(
+            find.descendant(of: summaryCard, matching: find.text(aliBubbleRs)),
+            findsWidgets,
+            reason: 'Ali bubble ($aliBubbleRs) must match summary entry on every frame',
+          );
+        }
+        expect(sawIntermediate, isTrue);
+
+        // Interrupt mid-flight at ~140ms into a fresh check with Bilal full settlement (15,500 -> 14,000).
+        await tester.pumpAndSettle();
+        fx.addSettlement('s-ali-more', 'p-ali', 'p-umair', 2000);
+        await tester.pumpWidget(
+          _wrapDashboard(fx, initialTab: SharedWorkspaceTab.roommates),
+        );
+        await tester.pump(const Duration(milliseconds: 100));
+        final midBeforeInterrupt = int.parse(
+          readRs(youBubble).replaceAll('Rs ', '').replaceAll(',', ''),
+        );
+        fx.addSettlement('s-bilal', 'p-bilal', 'p-umair', 1500);
+        await tester.pumpWidget(
+          _wrapDashboard(fx, initialTab: SharedWorkspaceTab.roommates),
+        );
+        await tester.pump(const Duration(milliseconds: 16));
+        final rightAfterInterrupt = int.parse(
+          readRs(youBubble).replaceAll('Rs ', '').replaceAll(',', ''),
+        );
+        expect(rightAfterInterrupt, lessThanOrEqualTo(midBeforeInterrupt));
+        await tester.pumpAndSettle();
+        expect(readRs(youBubble), 'Rs 12,000');
+        expect(readRs(summaryCard), 'Rs 12,000');
+      },
+    );
+
+    testWidgets(
+      'entire workspace fully settled disables Settle up with All settled summary',
+      (tester) async {
+        final fx = _Fixture();
+        fx.addSettlement('s-ali', 'p-ali', 'p-umair', 10000);
+        fx.addSettlement('s-sara', 'p-sara', 'p-umair', 5000);
+        await tester.pumpWidget(
+          _wrapDashboard(fx, initialTab: SharedWorkspaceTab.roommates),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('All settled'), findsOneWidget);
+        expect(find.text('Rs 0'), findsOneWidget);
+        final settleBtn = tester.widget<OutlinedButton>(
+          find.byKey(SharedWorkspaceKeys.settleUpButton),
+        );
+        expect(settleBtn.onPressed, isNull);
+      },
+    );
+
+    test('prior-month carry-forward distinguishes settled history, current repayments, unpaid carry-forward, and Settle up eligibility', () {
+      final fx = _Fixture();
+      // Add completely settled November 2026 expenses (52,000 total, 13,000 each paid).
+      final ids = fx.people.map((p) => p.id).toList();
+      final novShares = SharedExpenseCalcEngine.calculateEqualSplit(
+        total: Money.fromRupees(52000),
+        personIds: ids,
+      );
+      final novSettled = SharedExpense(
+        id: 'e-nov',
+        workspaceId: fx.workspace.id,
+        transactionId: 'tx-nov',
+        description: 'November bills',
+        totalAmount: Money.fromRupees(52000),
+        splitMethod: SplitMethod.equal,
+        date: DateTime(2026, 11, 10, 12),
+        participants: ids
+            .map((pid) => ExpenseParticipant(
+                  personId: pid,
+                  assignedShare: novShares[pid]!,
+                  actualContribution: Money.fromRupees(13000),
+                ))
+            .toList(),
+      );
+      fx.expenses = [...fx.expenses, novSettled];
+      // Add December partial repayment — must NOT falsely trigger prior-month carry-forward!
+      fx.addSettlement('s-dec-partial', 'p-ali', 'p-umair', 4000);
+
+      final decData = SharedWorkspaceDashboardCalculator.compute(
+        workspace: fx.workspace,
+        selectedMonth: DateTime(2026, 12),
+        people: fx.people,
+        sharedExpenses: fx.expenses,
+        transactions: fx.transactions,
+        settlements: fx.settlements,
+        currentUserPersonId: 'p-umair',
+      );
+      expect(decData.hasPriorCarryForward, isFalse);
+      expect(decData.userPriorCarryForward.isZero, isTrue);
+
+      // January 2027 DOES carry forward December's unpaid balances!
+      final janData = SharedWorkspaceDashboardCalculator.compute(
+        workspace: fx.workspace,
+        selectedMonth: DateTime(2027, 1),
+        people: fx.people,
+        sharedExpenses: fx.expenses,
+        transactions: fx.transactions,
+        settlements: fx.settlements,
+        currentUserPersonId: 'p-umair',
+      );
+      expect(janData.hasPriorCarryForward, isTrue);
+      expect(janData.userPriorCarryForward.paisa, 11000 * 100);
+
+      // Settle up remains enabled when current user has zero balance while others owe each other.
+      final ws2 = Workspace(id: 'ws-2', name: 'Flat', type: WorkspaceType.household);
+      final groupPeople = [
+        Person(id: 'p-you', name: 'You'),
+        Person(id: 'p-a', name: 'A'),
+        Person(id: 'p-b', name: 'B'),
+      ];
+      final thirdPartyOnly = SharedExpense(
+        id: 'e-ab',
+        workspaceId: ws2.id,
+        description: 'Bills',
+        totalAmount: Money.fromRupees(2000),
+        splitMethod: SplitMethod.unequal,
+        date: DateTime(2026, 12, 5),
+        participants: [
+          ExpenseParticipant(personId: 'p-a', assignedShare: Money.fromRupees(1000), actualContribution: Money.fromRupees(2000)),
+          ExpenseParticipant(personId: 'p-b', assignedShare: Money.fromRupees(1000), actualContribution: Money.fromRupees(0)),
+        ],
+      );
+      final zeroSelfData = SharedWorkspaceDashboardCalculator.compute(
+        workspace: ws2,
+        selectedMonth: DateTime(2026, 12),
+        people: groupPeople,
+        sharedExpenses: [thirdPartyOnly],
+        transactions: const [],
+        settlements: const [],
+        currentUserPersonId: 'p-you',
+      );
+      expect(zeroSelfData.userCumulativeNet.isZero, isTrue);
+      expect(zeroSelfData.isFullySettled, isFalse);
+    });
+
+    testWidgets(
+      '320x568 with floating bottom nav keeps summary and actions reachable at 1.0x and 2.0x',
+      (tester) async {
+        final fx = _Fixture();
+        tester.view.physicalSize = const Size(320, 568);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        for (final scale in [1.0, 2.0]) {
+          for (final tab in SharedWorkspaceTab.values) {
+            await tester.pumpWidget(
+              MaterialApp(
+                theme: AppTheme.darkTheme,
+                home: MediaQuery(
+                  data: MediaQueryData(
+                    size: const Size(320, 568),
+                    padding: const EdgeInsets.only(bottom: 16),
+                    textScaler: TextScaler.linear(scale),
+                    disableAnimations: true,
+                  ),
+                  child: Builder(
+                    builder: (ctx) => Scaffold(
+                      body: Stack(
+                        children: [
+                          SharedWorkspaceDashboard(
+                            workspace: fx.workspace,
+                            workspaces: [fx.workspace],
+                            people: fx.people,
+                            sharedExpenses: fx.expenses,
+                            transactions: fx.transactions,
+                            settlements: fx.settlements,
+                            currentUserPersonId: 'p-umair',
+                            initialMonth: DateTime(2026, 12),
+                            initialTab: tab,
+                            onWorkspaceChanged: (_) {},
+                            onAddExpense: () {},
+                            onSettleTransfer: (_) {},
+                            onExpenseTap: (_) {},
+                            onManageWorkspaces: () {},
+                            onAccountTap: () {},
+                            bottomPadding: FloatingNavigationBar.bottomClearance(ctx),
+                          ),
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 0,
+                            child: FloatingNavigationBar(
+                              selectedIndex: 0,
+                              onSelect: (_) {},
+                              onAddTap: () {},
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            await tester.drag(
+              find.byKey(SharedWorkspaceKeys.dashboard),
+              const Offset(0, -1400),
+            );
+            await tester.pumpAndSettle();
+            final settleBottom =
+                tester.getBottomRight(find.byKey(SharedWorkspaceKeys.settleUpButton)).dy;
+            final navTop =
+                tester.getTopLeft(find.byType(FloatingNavigationBar)).dy;
+            expect(
+              settleBottom,
+              lessThanOrEqualTo(navTop + 0.5),
+              reason: 'Settle button occluded at scale=$scale tab=$tab',
+            );
+            expect(tester.takeException(), isNull);
+          }
+        }
+      },
+    );
   });
 }

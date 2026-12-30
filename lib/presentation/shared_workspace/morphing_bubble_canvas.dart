@@ -5,7 +5,6 @@ import 'package:flutter/services.dart';
 
 import '../../core/domain/money.dart';
 import '../../features/shared_expenses/shared_workspace_dashboard_calculator.dart';
-import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import '../home/shared_ui.dart';
 import 'animated_settlement_check.dart';
@@ -14,6 +13,7 @@ import 'bubble_physics_engine.dart';
 import 'bubble_surface_painter.dart';
 import 'bubble_widgets.dart';
 import 'shared_workspace_keys.dart';
+import 'synchronized_money_text.dart';
 
 /// Unified domain-neutral display descriptor for one bubble in the morphing
 /// canvas. Domain identities remain strictly isolated by [id] (e.g. `cat:rent`
@@ -59,6 +59,8 @@ class _MorphSlot {
     required this.delayFrac,
     required this.isSurplus,
     this.targetItem,
+    this.outgoingItem,
+    this.outgoingStartOpacity = 1.0,
   });
 
   final String id;
@@ -73,6 +75,8 @@ class _MorphSlot {
   final double delayFrac;
   final bool isSurplus;
   final MorphBubbleItem? targetItem;
+  final MorphBubbleItem? outgoingItem;
+  final double outgoingStartOpacity;
 
   Offset centerAt(double t, bool isEntrance) {
     final ct = _slotCurve(t, isEntrance);
@@ -137,8 +141,9 @@ class MorphingBubbleCanvas extends StatefulWidget {
     required this.viewTag,
     required this.height,
     required this.onItemTap,
-    this.morphDuration = const Duration(milliseconds: 460),
-    this.entranceDuration = const Duration(milliseconds: 680),
+    this.moneyTimeline,
+    this.morphDuration = const Duration(milliseconds: 440),
+    this.entranceDuration = const Duration(milliseconds: 660),
   });
 
   final List<MorphBubbleItem> items;
@@ -150,6 +155,11 @@ class MorphingBubbleCanvas extends StatefulWidget {
 
   final double height;
   final ValueChanged<MorphBubbleItem> onItemTap;
+
+  /// Shared financial animation timeline ensuring bubbles and summary cards
+  /// display identical intermediate integer-paisa values on every frame.
+  final SharedFinancialTimeline? moneyTimeline;
+
   final Duration morphDuration;
   final Duration entranceDuration;
 
@@ -288,8 +298,9 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
     );
   }
 
-  /// Captures the exact currently displayed geometry (even mid-flight!) so
-  /// rapid repeated tab switches never snap back to the original origin.
+  /// Captures the exact currently displayed geometry AND currently visible
+  /// label (even mid-flight!) so rapid repeated tab switches never snap back
+  /// or pop outgoing labels.
   List<_RenderedSnapshot> _snapshotCurrent() {
     final t = _morphCtrl.value;
     final out = <_RenderedSnapshot>[];
@@ -298,6 +309,20 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
       if (s.isSurplus && t >= 0.99) continue;
       final physicsBody =
           (_physicsActive || _draggedId != null) ? bodyById[s.id] : null;
+      final MorphBubbleItem? visibleLabel;
+      final double visibleLabelAlpha;
+      if (_isMorphingCrossMode && t < 0.34) {
+        visibleLabel = s.outgoingItem;
+        visibleLabelAlpha = s.outgoingStartOpacity *
+            (1.0 - Curves.easeInCubic.transform((t / 0.30).clamp(0.0, 1.0)));
+      } else if (_isMorphingCrossMode) {
+        visibleLabel = s.targetItem;
+        visibleLabelAlpha = Curves.easeOutCubic
+            .transform(((t - 0.34) / 0.54).clamp(0.0, 1.0));
+      } else {
+        visibleLabel = s.targetItem ?? s.outgoingItem;
+        visibleLabelAlpha = s.opacityAt(t);
+      }
       out.add(
         _RenderedSnapshot(
           id: s.id,
@@ -305,6 +330,8 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
           radius: s.radiusAt(t, _isEntrance),
           style: s.styleAt(t),
           opacity: s.opacityAt(t),
+          visibleItem: visibleLabel,
+          visibleLabelOpacity: visibleLabelAlpha.clamp(0.0, 1.0),
         ),
       );
     }
@@ -465,6 +492,8 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
             delayFrac: 0.0,
             isSurplus: false,
             targetItem: item,
+            outgoingItem: isCrossMode ? best.visibleItem : null,
+            outgoingStartOpacity: best.visibleLabelOpacity,
           ),
         );
       } else {
@@ -505,6 +534,8 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
             targetOpacity: 0.0,
             delayFrac: 0.0,
             isSurplus: true,
+            outgoingItem: leftover.visibleItem,
+            outgoingStartOpacity: leftover.visibleLabelOpacity,
           ),
         );
       }
@@ -595,8 +626,12 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
               final mt = _morphCtrl.value;
               final bodyById = {for (final b in _physics.bodies) b.id: b};
 
-              // Outgoing cross-mode labels already faded out during morph;
-              // incoming labels emerge cleanly once mt >= 0.46 (zero ghosting!).
+              // Progressive, non-overlapping label choreography during cross-mode morph:
+              // - Outgoing label fades 1 -> 0 and scales 1.0 -> 0.84 over mt in [0.00, 0.30].
+              // - Incoming label fades 0 -> 1 and scales 0.86 -> 1.0 over mt in [0.34, 0.88].
+              // Zero text overlap AND only ~18 ms crossover breath (never prolonged blank bubbles!).
+              final showOutgoingPhase =
+                  _isMorphingCrossMode && !_reduceMotion && mt < 0.32;
               final incomingLabelAlpha = _reduceMotion
                   ? 1.0
                   : _isEntrance
@@ -604,8 +639,18 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
                           .transform(((mt - 0.14) / 0.55).clamp(0.0, 1.0))
                       : _isMorphingCrossMode
                           ? Curves.easeOutCubic
-                              .transform(((mt - 0.46) / 0.48).clamp(0.0, 1.0))
+                              .transform(((mt - 0.34) / 0.54).clamp(0.0, 1.0))
                           : 1.0;
+              final incomingLabelScale = _reduceMotion
+                  ? 1.0
+                  : _isEntrance
+                      ? uiLerpDouble(0.88, 1.0, incomingLabelAlpha)
+                      : _isMorphingCrossMode
+                          ? uiLerpDouble(0.86, 1.0, incomingLabelAlpha)
+                          : 1.0;
+              final outgoingProgress =
+                  Curves.easeInCubic.transform((mt / 0.30).clamp(0.0, 1.0));
+              final outgoingLabelScale = uiLerpDouble(1.0, 0.84, outgoingProgress);
 
               final renderables = <_SurfaceDrawItem>[];
               for (final s in _slots) {
@@ -615,12 +660,16 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
                 final baseR = s.radiusAt(mt, _isEntrance);
                 final pressed = _pressedId == s.id || _draggedId == s.id;
                 final scale = pressed && !_reduceMotion ? 0.96 : 1.0;
+                final rawOp = s.opacityAt(mt);
+                final effectiveOp = s.isSurplus
+                    ? (rawOp * ((baseR - 10.0) / 18.0).clamp(0.0, 1.0))
+                    : rawOp;
                 renderables.add(
                   _SurfaceDrawItem(
                     center: center,
                     radius: baseR * scale,
                     palette: s.styleAt(mt),
-                    opacity: s.opacityAt(mt),
+                    opacity: effectiveOp,
                     isPressed: pressed,
                     rimIntensity: pressed ? 1.28 : 1.0,
                   ),
@@ -667,7 +716,21 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
                         body: (_physicsActive || _draggedId != null)
                             ? bodyById[s.id]
                             : null,
-                        labelAlpha: incomingLabelAlpha,
+                        showOutgoing: showOutgoingPhase && s.outgoingItem != null,
+                        outgoingProgress: outgoingProgress,
+                        outgoingScale: outgoingLabelScale,
+                        incomingAlpha: incomingLabelAlpha,
+                        incomingScale: incomingLabelScale,
+                      )
+                    else if (s.isSurplus &&
+                        showOutgoingPhase &&
+                        s.outgoingItem != null)
+                      _buildSurplusOutgoingLabel(
+                        t: t,
+                        slot: s,
+                        mt: mt,
+                        outgoingProgress: outgoingProgress,
+                        outgoingScale: outgoingLabelScale,
                       ),
                 ],
               );
@@ -678,19 +741,19 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
     );
   }
 
-  Widget _buildInteractiveLabelSlot({
+  Widget _buildSurplusOutgoingLabel({
     required UdharThemeTokens t,
     required _MorphSlot slot,
     required double mt,
-    required BubblePhysicsBody? body,
-    required double labelAlpha,
+    required double outgoingProgress,
+    required double outgoingScale,
   }) {
-    final item = slot.targetItem!;
-    final center = body?.position ?? slot.centerAt(mt, _isEntrance);
-    final baseR = slot.radiusAt(mt, _isEntrance);
-    final pressed = _pressedId == slot.id || _draggedId == slot.id;
-    final d = baseR * 2 * (pressed && !_reduceMotion ? 0.96 : 1.0);
-    if (d <= 8) return const SizedBox.shrink();
+    final item = slot.outgoingItem!;
+    final center = slot.centerAt(mt, _isEntrance);
+    final d = slot.radiusAt(mt, _isEntrance) * 2;
+    final alpha = (slot.outgoingStartOpacity * (1.0 - outgoingProgress))
+        .clamp(0.0, 1.0);
+    if (d <= 8 || alpha <= 0.01) return const SizedBox.shrink();
 
     final content = item.isCategory
         ? _CategoryLabelContent(
@@ -702,7 +765,69 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
         : _ParticipantLabelContent(
             participant: item.participant!,
             diameter: d,
-            justSettled: item.justSettled,
+            justSettled: false,
+            moneyTimeline: widget.moneyTimeline,
+            t: t,
+          );
+
+    return Positioned(
+      left: center.dx - d / 2,
+      top: center.dy - d / 2,
+      width: d,
+      height: d,
+      child: IgnorePointer(
+        child: ExcludeSemantics(
+          child: Opacity(
+            opacity: alpha,
+            child: Transform.scale(
+              scale: outgoingScale,
+              child: Padding(
+                padding: EdgeInsets.all(math.max(5.0, d * 0.11)),
+                child: Center(child: content),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildInteractiveLabelSlot({
+    required UdharThemeTokens t,
+    required _MorphSlot slot,
+    required double mt,
+    required BubblePhysicsBody? body,
+    required bool showOutgoing,
+    required double outgoingProgress,
+    required double outgoingScale,
+    required double incomingAlpha,
+    required double incomingScale,
+  }) {
+    final item = slot.targetItem!;
+    final renderItem = showOutgoing ? slot.outgoingItem! : item;
+    final effectiveAlpha = showOutgoing
+        ? (slot.outgoingStartOpacity * (1.0 - outgoingProgress)).clamp(0.0, 1.0)
+        : incomingAlpha.clamp(0.0, 1.0);
+    final effectiveScale = showOutgoing ? outgoingScale : incomingScale;
+    final center = body?.position ?? slot.centerAt(mt, _isEntrance);
+    final baseR = slot.radiusAt(mt, _isEntrance);
+    final pressed = _pressedId == slot.id || _draggedId == slot.id;
+    final d = baseR * 2 * (pressed && !_reduceMotion ? 0.96 : 1.0);
+    if (d <= 8) return const SizedBox.shrink();
+
+    final content = renderItem.isCategory
+        ? _CategoryLabelContent(
+            category: renderItem.category!,
+            diameter: d,
+            previousPct:
+                _prevPctById[renderItem.id] ?? renderItem.category!.percentage,
+            t: t,
+          )
+        : _ParticipantLabelContent(
+            participant: renderItem.participant!,
+            diameter: d,
+            justSettled: !showOutgoing && renderItem.justSettled,
+            moneyTimeline: widget.moneyTimeline,
             t: t,
           );
 
@@ -793,10 +918,13 @@ class _MorphingBubbleCanvasState extends State<MorphingBubbleCanvas>
                   _startPhysicsTicker();
                 },
           child: Opacity(
-            opacity: labelAlpha.clamp(0.0, 1.0),
-            child: Padding(
-              padding: EdgeInsets.all(math.max(5.0, d * 0.11)),
-              child: Center(child: content),
+            opacity: effectiveAlpha,
+            child: Transform.scale(
+              scale: effectiveScale,
+              child: Padding(
+                padding: EdgeInsets.all(math.max(5.0, d * 0.11)),
+                child: Center(child: content),
+              ),
             ),
           ),
         ),
@@ -812,6 +940,8 @@ class _RenderedSnapshot {
     required this.radius,
     required this.style,
     required this.opacity,
+    this.visibleItem,
+    this.visibleLabelOpacity = 1.0,
   });
 
   final String id;
@@ -819,6 +949,8 @@ class _RenderedSnapshot {
   final double radius;
   final BubbleToneStyle style;
   final double opacity;
+  final MorphBubbleItem? visibleItem;
+  final double visibleLabelOpacity;
 }
 
 class _SurfaceDrawItem {
@@ -954,12 +1086,14 @@ class _ParticipantLabelContent extends StatelessWidget {
     required this.participant,
     required this.diameter,
     required this.justSettled,
+    required this.moneyTimeline,
     required this.t,
   });
 
   final WorkspaceParticipantSummary participant;
   final double diameter;
   final bool justSettled;
+  final SharedFinancialTimeline? moneyTimeline;
   final UdharThemeTokens t;
 
   @override
@@ -1054,10 +1188,10 @@ class _ParticipantLabelContent extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 1),
-            AnimatedMoneyText(
-              money: participant.displayAmount,
-              animateFromZeroOnMount: false,
-              duration: const Duration(milliseconds: 400),
+            SynchronizedMoneyText(
+              timeline: moneyTimeline,
+              balanceKey: 'balance:${participant.personId}',
+              target: participant.displayAmount,
               style: TextStyle(
                 fontSize: amountSize,
                 fontWeight: FontWeight.w600,

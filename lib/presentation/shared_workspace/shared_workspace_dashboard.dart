@@ -10,6 +10,7 @@ import 'morphing_bubble_canvas.dart';
 import 'shared_workspace_header.dart';
 import 'shared_workspace_keys.dart';
 import 'shared_workspace_sheets.dart';
+import 'synchronized_money_text.dart';
 import 'workspace_summary_cards.dart';
 import 'workspace_view_switcher.dart';
 
@@ -64,11 +65,14 @@ class SharedWorkspaceDashboard extends StatefulWidget {
       _SharedWorkspaceDashboardState();
 }
 
-class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
+class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard>
+    with SingleTickerProviderStateMixin {
   late SharedWorkspaceTab _selectedTab;
   late DateTime _selectedMonth;
   bool _showListView = false;
   late SharedWorkspaceDashboardData _data;
+  late final SharedFinancialTimeline _moneyTimeline;
+  bool _moneySeeded = false;
   Map<String, ParticipantStandingKind> _previousStandingById = {};
   Set<String> _newlySettledIds = const {};
 
@@ -78,7 +82,52 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
     _selectedTab = widget.initialTab;
     final base = widget.initialMonth ?? DateTime.now();
     _selectedMonth = DateTime(base.year, base.month);
+    _moneyTimeline = SharedFinancialTimeline(
+      vsync: this,
+      duration: const Duration(milliseconds: 420),
+      curve: Curves.easeOutCubic,
+    );
     _recompute(isInitial: true);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_moneySeeded) {
+      _moneySeeded = true;
+      _syncMoneyTimeline();
+    }
+  }
+
+  @override
+  void dispose() {
+    _moneyTimeline.dispose();
+    super.dispose();
+  }
+
+  Map<String, int> _buildMoneyTargets() {
+    final openTotal = _data.simplifiedTransfers
+        .fold<int>(0, (sum, tr) => sum + tr.amount.paisa);
+    return <String, int>{
+      'summary:monthTotal': _data.monthTotalExpenses.paisa,
+      'summary:userMonthShare': _data.userMonthShare.paisa,
+      'summary:userMonthPaid': _data.userMonthPaid.paisa,
+      'summary:userMonthNet':
+          _data.userMonthNet.isZero ? 0 : _data.userMonthNet.abs.paisa,
+      'summary:openBalances': openTotal,
+      for (final p in _data.participants)
+        'balance:${p.personId}': p.displayAmount.paisa,
+    };
+  }
+
+  void _syncMoneyTimeline() {
+    final reduceMotion =
+        (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+            (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
+    _moneyTimeline.updateTargets(
+      _buildMoneyTargets(),
+      reduceMotion: reduceMotion,
+    );
   }
 
   @override
@@ -91,6 +140,7 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
       _newlySettledIds = const {};
     }
     _recompute(isInitial: switchedWorkspace);
+    if (_moneySeeded) _syncMoneyTimeline();
   }
 
   void _recompute({bool isInitial = false}) {
@@ -146,6 +196,7 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
     setState(() {
       _selectedMonth = DateTime(picked.year, picked.month);
       _recompute();
+      if (_moneySeeded) _syncMoneyTimeline();
     });
   }
 
@@ -259,50 +310,72 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
                 : Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (showListToggle)
-                        Align(
-                          alignment: Alignment.centerRight,
-                          child: Padding(
-                            padding: const EdgeInsets.only(bottom: 4),
-                            child: Material(
-                              color: Colors.transparent,
-                              child: InkWell(
-                                key: SharedWorkspaceKeys.bubbleListToggle,
-                                borderRadius: BorderRadius.circular(10),
-                                onTap: () => setState(
-                                  () => _showListView = !_showListView,
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 4,
+                      // Smoothly animate vertical height when List/Bubbles toggle appears
+                      // or disappears between Expenses and Roommates (zero abrupt jump!).
+                      // Bypass AnimatedCrossFade entirely when reduceMotion is true to avoid
+                      // Duration.zero layout assertions.
+                      Builder(
+                        builder: (_) {
+                          final toggleRow = Align(
+                            alignment: Alignment.centerRight,
+                            child: Padding(
+                              padding: const EdgeInsets.only(bottom: 4),
+                              child: Material(
+                                color: Colors.transparent,
+                                child: InkWell(
+                                  key: SharedWorkspaceKeys.bubbleListToggle,
+                                  borderRadius: BorderRadius.circular(10),
+                                  onTap: () => setState(
+                                    () => _showListView = !_showListView,
                                   ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        showList
-                                            ? Icons.bubble_chart_outlined
-                                            : Icons.format_list_bulleted_rounded,
-                                        size: 14,
-                                        color: t.lightBlue,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        showList ? 'Bubbles' : 'List',
-                                        style: TextStyle(
-                                          fontSize: 12,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                      vertical: 4,
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          showList
+                                              ? Icons.bubble_chart_outlined
+                                              : Icons.format_list_bulleted_rounded,
+                                          size: 14,
                                           color: t.lightBlue,
-                                          fontWeight: FontWeight.w500,
                                         ),
-                                      ),
-                                    ],
+                                        const SizedBox(width: 4),
+                                        Text(
+                                          showList ? 'Bubbles' : 'List',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: t.lightBlue,
+                                            fontWeight: FontWeight.w500,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                        ),
+                          );
+                          const emptyRow = SizedBox(width: double.infinity, height: 0);
+                          if (reduceMotion) {
+                            return showListToggle ? toggleRow : emptyRow;
+                          }
+                          return AnimatedCrossFade(
+                            duration: const Duration(milliseconds: 280),
+                            sizeCurve: AppCurves.liquid,
+                            firstCurve: AppCurves.enter,
+                            secondCurve: AppCurves.exit,
+                            crossFadeState: showListToggle
+                                ? CrossFadeState.showFirst
+                                : CrossFadeState.showSecond,
+                            firstChild: toggleRow,
+                            secondChild: emptyRow,
+                          );
+                        },
+                      ),
                       if (canShowMorphCanvas)
                         _buildPersistentMorphCanvas(chartHeight: chartHeight)
                       else
@@ -325,12 +398,43 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
                                 ),
                         ),
                       const SizedBox(height: 12),
-                      if (_selectedTab == SharedWorkspaceTab.expenses)
-                        WorkspaceExpenseSummary(data: _data)
+                      if (reduceMotion)
+                        _selectedTab == SharedWorkspaceTab.expenses
+                            ? WorkspaceExpenseSummary(
+                                data: _data,
+                                moneyTimeline: _moneyTimeline,
+                              )
+                            : WorkspaceSettlementSummary(
+                                data: _data,
+                                moneyTimeline: _moneyTimeline,
+                                onParticipantTap: _openParticipantSheet,
+                              )
                       else
-                        WorkspaceSettlementSummary(
-                          data: _data,
-                          onParticipantTap: _openParticipantSheet,
+                        AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 260),
+                          switchInCurve: AppCurves.liquid,
+                          switchOutCurve: AppCurves.exit,
+                          transitionBuilder: (child, animation) =>
+                              FadeTransition(
+                            opacity: animation,
+                            child: SizeTransition(
+                              sizeFactor: animation,
+                              axisAlignment: -1.0,
+                              child: child,
+                            ),
+                          ),
+                          child: _selectedTab == SharedWorkspaceTab.expenses
+                              ? WorkspaceExpenseSummary(
+                                  key: const ValueKey(SharedWorkspaceTab.expenses),
+                                  data: _data,
+                                  moneyTimeline: _moneyTimeline,
+                                )
+                              : WorkspaceSettlementSummary(
+                                  key: const ValueKey(SharedWorkspaceTab.roommates),
+                                  data: _data,
+                                  moneyTimeline: _moneyTimeline,
+                                  onParticipantTap: _openParticipantSheet,
+                                ),
                         ),
                       const SizedBox(height: 12),
                       _ActionBar(
@@ -410,6 +514,7 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
       items: items,
       viewTag: viewTag,
       height: chartHeight,
+      moneyTimeline: _moneyTimeline,
       onItemTap: (item) {
         if (item.isCategory && item.category != null) {
           _openCategorySheet(item.category!);
