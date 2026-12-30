@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:intl/intl.dart';
 import '../../core/domain/money.dart';
 import '../../features/shared_expenses/shared_workspace_dashboard_calculator.dart';
 import '../../theme/app_theme.dart';
 import 'shared_workspace_keys.dart';
+import 'synchronized_money_text.dart';
+
+import 'package:intl/intl.dart';
 
 /// Shared midnight-blue gradient summary container matching both Phase 8E mockups.
 class _SummaryCardShell extends StatelessWidget {
@@ -44,9 +46,11 @@ class WorkspaceExpenseSummary extends StatelessWidget {
   const WorkspaceExpenseSummary({
     super.key,
     required this.data,
+    this.moneyTimeline,
   });
 
   final SharedWorkspaceDashboardData data;
+  final SharedFinancialTimeline? moneyTimeline;
 
   @override
   Widget build(BuildContext context) {
@@ -84,8 +88,10 @@ class WorkspaceExpenseSummary extends StatelessWidget {
           FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text(
-              data.monthTotalExpenses.formatted,
+            child: SynchronizedMoneyText(
+              timeline: moneyTimeline,
+              balanceKey: 'summary:monthTotal',
+              target: data.monthTotalExpenses,
               style: TextStyle(
                 fontSize: 32,
                 fontWeight: FontWeight.w600,
@@ -109,19 +115,25 @@ class WorkspaceExpenseSummary extends StatelessWidget {
                   children: [
                     _StackedMetricRow(
                       label: 'Your share',
-                      value: data.userMonthShare.formatted,
+                      balanceKey: 'summary:userMonthShare',
+                      money: data.userMonthShare,
+                      timeline: moneyTimeline,
                       valueColor: t.receivable,
                     ),
                     const SizedBox(height: 8),
                     _StackedMetricRow(
                       label: 'You paid',
-                      value: data.userMonthPaid.formatted,
+                      balanceKey: 'summary:userMonthPaid',
+                      money: data.userMonthPaid,
+                      timeline: moneyTimeline,
                       valueColor: t.receivable,
                     ),
                     const SizedBox(height: 8),
                     _StackedMetricRow(
                       label: thirdLabel,
-                      value: thirdValue.formatted,
+                      balanceKey: 'summary:userMonthNet',
+                      money: thirdValue,
+                      timeline: moneyTimeline,
                       valueColor: thirdColor,
                     ),
                   ],
@@ -133,7 +145,9 @@ class WorkspaceExpenseSummary extends StatelessWidget {
                     Expanded(
                       child: _SummaryMetric(
                         label: 'Your share',
-                        value: data.userMonthShare.formatted,
+                        balanceKey: 'summary:userMonthShare',
+                        money: data.userMonthShare,
+                        timeline: moneyTimeline,
                         valueColor: t.receivable,
                       ),
                     ),
@@ -141,7 +155,9 @@ class WorkspaceExpenseSummary extends StatelessWidget {
                     Expanded(
                       child: _SummaryMetric(
                         label: 'You paid',
-                        value: data.userMonthPaid.formatted,
+                        balanceKey: 'summary:userMonthPaid',
+                        money: data.userMonthPaid,
+                        timeline: moneyTimeline,
                         valueColor: t.receivable,
                       ),
                     ),
@@ -149,7 +165,9 @@ class WorkspaceExpenseSummary extends StatelessWidget {
                     Expanded(
                       child: _SummaryMetric(
                         label: thirdLabel,
-                        value: thirdValue.formatted,
+                        balanceKey: 'summary:userMonthNet',
+                        money: thirdValue,
+                        timeline: moneyTimeline,
                         valueColor: thirdColor,
                       ),
                     ),
@@ -171,10 +189,12 @@ class WorkspaceSettlementSummary extends StatefulWidget {
     super.key,
     required this.data,
     required this.onParticipantTap,
+    this.moneyTimeline,
   });
 
   final SharedWorkspaceDashboardData data;
   final ValueChanged<WorkspaceParticipantSummary> onParticipantTap;
+  final SharedFinancialTimeline? moneyTimeline;
 
   @override
   State<WorkspaceSettlementSummary> createState() =>
@@ -225,8 +245,12 @@ class _WorkspaceSettlementSummaryState
 
     final showViewAll = relevant.length > 2;
     final visible = _expanded ? relevant : relevant.take(2).toList();
-    final differsFromMonth = data.hasEarlierActivity &&
-        data.userCumulativeNet.paisa != data.userMonthNet.paisa;
+    // Show ONLY when a genuine unpaid balance carries forward from months
+    // strictly before selectedMonth (never from settled history or current-month repayments!).
+    final showPriorMonthIndicator = data.hasPriorCarryForward;
+    final headlineKey = data.currentUserPersonId != null
+        ? 'balance:${data.currentUserPersonId}'
+        : 'summary:openBalances';
 
     return _SummaryCardShell(
       key: SharedWorkspaceKeys.roommatesSummaryCard,
@@ -245,7 +269,7 @@ class _WorkspaceSettlementSummaryState
                   ),
                 ),
               ),
-              if (differsFromMonth)
+              if (showPriorMonthIndicator)
                 Text(
                   'Includes prior months',
                   style: TextStyle(
@@ -259,8 +283,10 @@ class _WorkspaceSettlementSummaryState
           FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text(
-              headlineAmount.formatted,
+            child: SynchronizedMoneyText(
+              timeline: widget.moneyTimeline,
+              balanceKey: headlineKey,
+              target: headlineAmount,
               style: TextStyle(
                 fontSize: 32,
                 fontWeight: FontWeight.w600,
@@ -282,7 +308,10 @@ class _WorkspaceSettlementSummaryState
                       child: InkWell(
                         onTap: () => widget.onParticipantTap(visible[0]),
                         borderRadius: BorderRadius.circular(8),
-                        child: _CounterpartyTile(participant: visible[0]),
+                        child: _CounterpartyTile(
+                          participant: visible[0],
+                          moneyTimeline: widget.moneyTimeline,
+                        ),
                       ),
                     ),
                     _VerticalDivider(),
@@ -292,7 +321,10 @@ class _WorkspaceSettlementSummaryState
                         child: InkWell(
                           onTap: () => widget.onParticipantTap(visible[1]),
                           borderRadius: BorderRadius.circular(8),
-                          child: _CounterpartyTile(participant: visible[1]),
+                          child: _CounterpartyTile(
+                            participant: visible[1],
+                            moneyTimeline: widget.moneyTimeline,
+                          ),
                         ),
                       ),
                     ),
@@ -321,8 +353,10 @@ class _WorkspaceSettlementSummaryState
                                 ),
                               ),
                             ),
-                            Text(
-                              p.displayAmount.formatted,
+                            SynchronizedMoneyText(
+                              timeline: widget.moneyTimeline,
+                              balanceKey: 'balance:${p.personId}',
+                              target: p.displayAmount,
                               style: TextStyle(
                                 fontSize: 14.5,
                                 fontWeight: FontWeight.w600,
@@ -364,9 +398,13 @@ class _WorkspaceSettlementSummaryState
 }
 
 class _CounterpartyTile extends StatelessWidget {
-  const _CounterpartyTile({required this.participant});
+  const _CounterpartyTile({
+    required this.participant,
+    this.moneyTimeline,
+  });
 
   final WorkspaceParticipantSummary participant;
+  final SharedFinancialTimeline? moneyTimeline;
 
   @override
   Widget build(BuildContext context) {
@@ -391,8 +429,10 @@ class _CounterpartyTile extends StatelessWidget {
         FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
-          child: Text(
-            participant.displayAmount.formatted,
+          child: SynchronizedMoneyText(
+            timeline: moneyTimeline,
+            balanceKey: 'balance:${participant.personId}',
+            target: participant.displayAmount,
             style: TextStyle(
               fontSize: 17,
               fontWeight: FontWeight.w600,
@@ -409,13 +449,17 @@ class _CounterpartyTile extends StatelessWidget {
 class _SummaryMetric extends StatelessWidget {
   const _SummaryMetric({
     required this.label,
-    required this.value,
+    required this.balanceKey,
+    required this.money,
     required this.valueColor,
+    this.timeline,
   });
 
   final String label;
-  final String value;
+  final String balanceKey;
+  final Money money;
   final Color valueColor;
+  final SharedFinancialTimeline? timeline;
 
   @override
   Widget build(BuildContext context) {
@@ -439,8 +483,10 @@ class _SummaryMetric extends StatelessWidget {
           FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text(
-              value,
+            child: SynchronizedMoneyText(
+              timeline: timeline,
+              balanceKey: balanceKey,
+              target: money,
               style: TextStyle(
                 fontSize: 15.5,
                 fontWeight: FontWeight.w600,
@@ -458,13 +504,17 @@ class _SummaryMetric extends StatelessWidget {
 class _StackedMetricRow extends StatelessWidget {
   const _StackedMetricRow({
     required this.label,
-    required this.value,
+    required this.balanceKey,
+    required this.money,
     required this.valueColor,
+    this.timeline,
   });
 
   final String label;
-  final String value;
+  final String balanceKey;
+  final Money money;
   final Color valueColor;
+  final SharedFinancialTimeline? timeline;
 
   @override
   Widget build(BuildContext context) {
@@ -482,8 +532,10 @@ class _StackedMetricRow extends StatelessWidget {
           child: FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerRight,
-            child: Text(
-              value,
+            child: SynchronizedMoneyText(
+              timeline: timeline,
+              balanceKey: balanceKey,
+              target: money,
               style: TextStyle(
                 fontSize: 15.5,
                 fontWeight: FontWeight.w600,
