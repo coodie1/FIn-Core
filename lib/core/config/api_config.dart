@@ -66,4 +66,53 @@ class ApiConfig {
 
     return raw.replaceAll(RegExp(r'/+$'), '');
   }
+
+  /// True when `--dart-define=API_BASE_URL=...` was explicitly supplied at
+  /// compile time (so debug builds can distinguish explicit targets from the
+  /// localhost developer fallback).
+  static bool get hasCompileTimeApiBaseUrl => _envApiBaseUrl.trim().isNotEmpty;
+
+  /// Returns a safe `scheme://host[:port]` label suitable for diagnostics
+  /// (never includes credentials, query strings, or fragments).
+  static String safeTargetLabel(String baseUrl) {
+    final uri = Uri.tryParse(baseUrl);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
+      return 'unconfigured';
+    }
+    final portSuffix = uri.hasPort ? ':${uri.port}' : '';
+    return '${uri.scheme.toLowerCase()}://${uri.host.toLowerCase()}$portSuffix';
+  }
+
+  /// Returns true when [baseUrl] points to a loopback address (`localhost`,
+  /// `127.0.0.1`, `::1`, or Android emulator host alias `10.0.2.2`).
+  static bool isLoopbackUrl(String baseUrl) {
+    final host = Uri.tryParse(baseUrl)?.host.toLowerCase() ?? '';
+    return host == 'localhost' ||
+        host == '127.0.0.1' ||
+        host == '::1' ||
+        host == '10.0.2.2';
+  }
+
+  /// Derives the `ws://` or `wss://` WebSocket URI for [path] strictly from a
+  /// validated [baseUrl] (`https://` → `wss://`, `http://` → `ws://`).
+  static Uri webSocketUri(
+    String baseUrl, {
+    String path = '/api/v1/sync/ws',
+    bool isReleaseMode = kReleaseMode,
+  }) {
+    final normalized = resolve(
+      overrideUrl: baseUrl,
+      isReleaseMode: isReleaseMode,
+    );
+    final uri = Uri.parse(normalized);
+    final wsScheme = uri.scheme.toLowerCase() == 'https' ? 'wss' : 'ws';
+    final normalizedPath = path.startsWith('/') ? path : '/$path';
+    final basePath = uri.path.replaceAll(RegExp(r'/+$'), '');
+    return Uri(
+      scheme: wsScheme,
+      host: uri.host,
+      port: uri.hasPort ? uri.port : null,
+      path: '$basePath$normalizedPath',
+    );
+  }
 }

@@ -69,12 +69,16 @@ class HttpSyncTransport implements ISyncTransport {
   final AuthenticatedRequestExecutor? authenticatedRequest;
   final http.Client _client;
   final bool _ownsClient;
+  final Duration pullTimeout;
+  final Duration pushTimeout;
 
   HttpSyncTransport({
     required this.baseUrl,
     this.getAuthToken,
     this.authenticatedRequest,
     http.Client? client,
+    this.pullTimeout = const Duration(seconds: 35),
+    this.pushTimeout = const Duration(seconds: 45),
   })  : _ownsClient = client == null,
         _client = client ?? http.Client();
 
@@ -126,7 +130,7 @@ class HttpSyncTransport implements ISyncTransport {
       res = await _execute(
         (token) => _client
             .get(uri, headers: _buildHeaders(tokenOverride: token))
-            .timeout(const Duration(seconds: 8)),
+            .timeout(pullTimeout),
         allowRetry: true,
       );
     } on TimeoutException catch (e) {
@@ -183,7 +187,7 @@ class HttpSyncTransport implements ISyncTransport {
               headers: _buildHeaders(tokenOverride: token),
               body: encodedBody,
             )
-            .timeout(const Duration(seconds: 10)),
+            .timeout(pushTimeout),
         allowRetry: true,
       );
     } on TimeoutException catch (e) {

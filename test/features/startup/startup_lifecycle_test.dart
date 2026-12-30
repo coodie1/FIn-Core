@@ -142,16 +142,19 @@ void main() {
       markerStore: markerStore,
     );
 
+    const testWorkspaceId = '11111111-1111-4111-8111-111111111111';
     people = HybridPersonRepository(
       localRepo: hivePeople,
       syncQueue: syncQueue,
       syncEngine: syncEngine,
+      activeWorkspaceId: testWorkspaceId,
       getUserId: () => authService.currentUser?.id,
     );
     transactions = HybridTransactionRepository(
       localRepo: hiveTransactions,
       syncQueue: syncQueue,
       syncEngine: syncEngine,
+      getActiveWorkspaceId: () => testWorkspaceId,
       getUserId: () => authService.currentUser?.id,
     );
     workspaces = HybridWorkspaceRepository(
@@ -164,30 +167,35 @@ void main() {
       localRepo: hiveExpenses,
       syncQueue: syncQueue,
       syncEngine: syncEngine,
+      getActiveWorkspaceId: () => testWorkspaceId,
       getUserId: () => authService.currentUser?.id,
     );
     settlements = HybridSettlementRepository(
       localRepo: hiveSettlements,
       syncQueue: syncQueue,
       syncEngine: syncEngine,
+      activeWorkspaceId: testWorkspaceId,
       getUserId: () => authService.currentUser?.id,
     );
     hybridReminders = HybridReminderRepository(
       localRepo: hiveReminders,
       syncQueue: syncQueue,
       syncEngine: syncEngine,
+      activeWorkspaceId: testWorkspaceId,
       getUserId: () => authService.currentUser?.id,
     );
     hybridBills = HybridRecurringBillRepository(
       localRepo: hiveBills,
       syncQueue: syncQueue,
       syncEngine: syncEngine,
+      getActiveWorkspaceId: () => testWorkspaceId,
       getUserId: () => authService.currentUser?.id,
     );
     hybridBudgets = HybridBudgetRepository(
       localRepo: hiveBudgets,
       syncQueue: syncQueue,
       syncEngine: syncEngine,
+      getActiveWorkspaceId: () => testWorkspaceId,
       getUserId: () => authService.currentUser?.id,
     );
   });
