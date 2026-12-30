@@ -127,56 +127,103 @@ class _AnimatedSuccessRingCheckState extends State<AnimatedSuccessRingCheck>
 
 OverlayEntry? _activeToastEntry;
 Timer? _activeToastTimer;
+VoidCallback? _activeToastExit;
 
 /// Dismisses any visible expense confirmation toast safely.
-void dismissExpenseRecordedToast() {
+///
+/// When [immediate] is `true`, removes the overlay immediately without an exit
+/// transition (used for replacement and widget-test teardown).
+void dismissExpenseRecordedToast({bool immediate = true}) {
   _activeToastTimer?.cancel();
   _activeToastTimer = null;
-  _activeToastEntry?.remove();
+  if (!immediate && _activeToastExit != null) {
+    final exit = _activeToastExit!;
+    _activeToastExit = null;
+    exit();
+    return;
+  }
+  _activeToastExit = null;
+  final entry = _activeToastEntry;
   _activeToastEntry = null;
+  if (entry != null && entry.mounted) {
+    entry.remove();
+  }
 }
 
-/// Displays Reference C's compact floating confirmation toast strictly AFTER
-/// authoritative local persistence succeeds, positioned safely above the
-/// floating bottom navigation bar.
+void _removeEntryIfCurrent(OverlayEntry entry) {
+  if (identical(_activeToastEntry, entry)) {
+    _activeToastTimer?.cancel();
+    _activeToastTimer = null;
+    _activeToastExit = null;
+    _activeToastEntry = null;
+  }
+  if (entry.mounted) {
+    entry.remove();
+  }
+}
+
+/// Displays a compact floating confirmation toast strictly AFTER authoritative
+/// local persistence succeeds, positioned near the top inside [SafeArea] so it
+/// never obstructs dashboard summary metrics, primary buttons, or bottom nav.
 void showExpenseRecordedToast(
   BuildContext context, {
   required String description,
   required Money amount,
   Duration displayDuration = const Duration(seconds: 4),
 }) {
-  dismissExpenseRecordedToast();
+  dismissExpenseRecordedToast(immediate: true);
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
 
-  final bottomClearance = MediaQuery.paddingOf(context).bottom + 102.0;
+  final topClearance = MediaQuery.paddingOf(context).top + 8.0;
 
-  final entry = OverlayEntry(
+  late final OverlayEntry entry;
+  entry = OverlayEntry(
     builder: (ctx) => _ExpenseRecordedToastOverlay(
       description: description,
       amount: amount,
-      bottomOffset: bottomClearance - 10,
-      onDismiss: dismissExpenseRecordedToast,
+      topOffset: topClearance,
+      onRegisterExit: (exitFn) {
+        if (identical(_activeToastEntry, entry)) {
+          _activeToastExit = exitFn;
+        }
+      },
+      onDismissImmediate: () => _removeEntryIfCurrent(entry),
+      onRequestDismiss: () {
+        if (identical(_activeToastEntry, entry)) {
+          dismissExpenseRecordedToast(immediate: false);
+        } else {
+          _removeEntryIfCurrent(entry);
+        }
+      },
     ),
   );
 
   _activeToastEntry = entry;
   overlay.insert(entry);
-  _activeToastTimer = Timer(displayDuration, dismissExpenseRecordedToast);
+  _activeToastTimer = Timer(displayDuration, () {
+    if (identical(_activeToastEntry, entry)) {
+      dismissExpenseRecordedToast(immediate: false);
+    }
+  });
 }
 
 class _ExpenseRecordedToastOverlay extends StatefulWidget {
   const _ExpenseRecordedToastOverlay({
     required this.description,
     required this.amount,
-    required this.bottomOffset,
-    required this.onDismiss,
+    required this.topOffset,
+    required this.onRegisterExit,
+    required this.onDismissImmediate,
+    required this.onRequestDismiss,
   });
 
   final String description;
   final Money amount;
-  final double bottomOffset;
-  final VoidCallback onDismiss;
+  final double topOffset;
+  final ValueChanged<VoidCallback> onRegisterExit;
+  final VoidCallback onDismissImmediate;
+  final VoidCallback onRequestDismiss;
 
   @override
   State<_ExpenseRecordedToastOverlay> createState() =>
@@ -188,6 +235,8 @@ class _ExpenseRecordedToastOverlayState
     with SingleTickerProviderStateMixin {
   late final AnimationController _ctrl;
   bool _started = false;
+  bool _exiting = false;
+  bool _reduceMotion = false;
 
   @override
   void initState() {
@@ -195,17 +244,34 @@ class _ExpenseRecordedToastOverlayState
     _ctrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 260),
+      reverseDuration: const Duration(milliseconds: 200),
     );
+    widget.onRegisterExit(_animateExit);
+  }
+
+  void _animateExit() {
+    if (!mounted || _exiting) {
+      widget.onDismissImmediate();
+      return;
+    }
+    _exiting = true;
+    if (_reduceMotion) {
+      widget.onDismissImmediate();
+      return;
+    }
+    _ctrl.reverse().whenComplete(() {
+      widget.onDismissImmediate();
+    });
   }
 
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _reduceMotion = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
+        (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
     if (_started) return;
     _started = true;
-    final reduce = (MediaQuery.maybeDisableAnimationsOf(context) ?? false) ||
-        (MediaQuery.maybeAccessibleNavigationOf(context) ?? false);
-    if (reduce) {
+    if (_reduceMotion) {
       _ctrl.value = 1.0;
     } else {
       _ctrl.forward(from: 0.0);
@@ -214,66 +280,77 @@ class _ExpenseRecordedToastOverlayState
 
   @override
   void dispose() {
+    _activeToastTimer?.cancel();
+    _activeToastTimer = null;
     _ctrl.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    final curve = CurvedAnimation(
+      parent: _ctrl,
+      curve: Curves.easeOutCubic,
+      reverseCurve: Curves.easeInCubic,
+    );
     return Positioned(
-      left: 18,
-      right: 18,
-      bottom: widget.bottomOffset,
+      left: 16,
+      right: 16,
+      top: widget.topOffset,
       child: Material(
         color: Colors.transparent,
         child: FadeTransition(
-          opacity: CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic),
+          opacity: curve,
           child: SlideTransition(
             position: Tween<Offset>(
-              begin: const Offset(0, 0.25),
+              begin: const Offset(0, -0.35),
               end: Offset.zero,
-            ).animate(CurvedAnimation(parent: _ctrl, curve: Curves.easeOutCubic)),
+            ).animate(curve),
             child: Semantics(
               liveRegion: true,
               label:
                   'Expense recorded: ${widget.description}, ${widget.amount.formatted}',
               child: Container(
-                padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+                padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
                 decoration: BoxDecoration(
-                  color: ExpenseSheetPalette.secondarySurface,
+                  color: ExpenseSheetPalette.secondarySurface
+                      .withValues(alpha: 0.97),
                   borderRadius: BorderRadius.circular(18),
                   border: Border.all(
-                    color: ExpenseSheetPalette.selectedBorder.withValues(alpha: 0.65),
+                    color: ExpenseSheetPalette.mintSuccess
+                        .withValues(alpha: 0.35),
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.45),
-                      blurRadius: 18,
-                      offset: const Offset(0, 6),
+                      color: Colors.black.withValues(alpha: 0.50),
+                      blurRadius: 20,
+                      offset: const Offset(0, 8),
                     ),
                   ],
                 ),
                 child: Row(
                   children: [
                     Container(
-                      width: 34,
-                      height: 34,
+                      width: 30,
+                      height: 30,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: ExpenseSheetPalette.mintSuccess.withValues(alpha: 0.12),
+                        color: ExpenseSheetPalette.mintSuccess
+                            .withValues(alpha: 0.14),
                         border: Border.all(
                           color: ExpenseSheetPalette.mintSuccess,
                           width: 1.6,
                         ),
                       ),
                       alignment: Alignment.center,
-                      child: const AnimatedSettlementCheck(
+                      child: AnimatedSettlementCheck(
                         color: ExpenseSheetPalette.mintSuccess,
-                        size: 16,
-                        duration: Duration(milliseconds: 260),
+                        size: 14,
+                        animate: !_reduceMotion,
+                        duration: const Duration(milliseconds: 260),
                       ),
                     ),
-                    const SizedBox(width: 12),
+                    const SizedBox(width: 10),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -282,18 +359,17 @@ class _ExpenseRecordedToastOverlayState
                           const Text(
                             'Expense recorded',
                             style: TextStyle(
-                              fontSize: 14,
+                              fontSize: 13.5,
                               fontWeight: FontWeight.w600,
                               color: ExpenseSheetPalette.primaryText,
                             ),
                           ),
-                          const SizedBox(height: 1),
                           Text(
                             '${widget.description} · ${widget.amount.formatted}',
-                            maxLines: 1,
+                            maxLines: 2,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                              fontSize: 12.5,
+                              fontSize: 12,
                               color: ExpenseSheetPalette.secondaryText,
                               fontFeatures: [FontFeature.tabularFigures()],
                             ),
@@ -303,7 +379,11 @@ class _ExpenseRecordedToastOverlayState
                     ),
                     IconButton(
                       tooltip: 'Dismiss confirmation',
-                      onPressed: widget.onDismiss,
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 48,
+                      ),
+                      onPressed: widget.onRequestDismiss,
                       icon: const Icon(
                         Icons.close_rounded,
                         size: 18,

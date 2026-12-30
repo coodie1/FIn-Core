@@ -10,6 +10,7 @@ import 'package:udhar_book/features/shared_expenses/shared_expense_calc_engine.d
 import 'package:udhar_book/features/shared_expenses/shared_expense_models.dart';
 import 'package:udhar_book/features/shared_expenses/widgets/animated_contribution_bar.dart';
 import 'package:udhar_book/features/shared_expenses/widgets/expense_draft_controller.dart';
+import 'package:udhar_book/features/shared_expenses/widgets/expense_sheet_palette.dart';
 import 'package:udhar_book/features/shared_expenses/widgets/pkr_currency_input.dart';
 import 'package:udhar_book/features/shared_expenses/widgets/success_feedback.dart';
 import 'package:udhar_book/theme/app_theme.dart';
@@ -335,8 +336,8 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.text('67%'), findsOneWidget);
-      expect(find.text('33%'), findsOneWidget);
+      expect(find.text('66.7%'), findsOneWidget);
+      expect(find.text('33.3%'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });
@@ -561,6 +562,464 @@ void main() {
       await tester.tap(find.byKey(SettleDebtKeys.doneButton));
       await tester.pumpAndSettle();
       expect(find.byKey(SettleDebtKeys.sheetRoot), findsNothing);
+    });
+  });
+
+  group('Phase 8E.2 Polish: Validation, Multiple Payers, Bar Precision & 12 Participants', () {
+    testWidgets('empty Add Expense form disables Record expense calmly and cannot mutate data', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final txRepo = _FakeTxRepo();
+      final expRepo = _FakeExpRepo();
+      final setRepo = _FakeSetRepo();
+      final people = _fourPeople();
+      final ws = _apt402();
+
+      await tester.pumpWidget(
+        _host(
+          txRepo: txRepo,
+          expRepo: expRepo,
+          setRepo: setRepo,
+          body: (ctx) => ElevatedButton(
+            onPressed: () => showAddSharedExpenseDialog(
+              ctx,
+              people: people,
+              workspaces: [ws],
+              activeWorkspaceName: ws.name,
+              currentUserPersonId: 'p-you',
+              onExpenseAdded: () {},
+            ),
+            child: const Text('OPEN'),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('OPEN'));
+      await tester.pumpAndSettle();
+
+      final submitBtn = tester.widget<FilledButton>(
+        find.byKey(AddSharedExpenseKeys.submitButton),
+      );
+      expect(submitBtn.onPressed, isNull);
+      expect(
+        find.text('Enter an amount and description to continue.'),
+        findsOneWidget,
+      );
+      // Tapping disabled button must not persist or display error toast.
+      await tester.tap(find.byKey(AddSharedExpenseKeys.submitButton), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(expRepo.items, isEmpty);
+      expect(txRepo.items, isEmpty);
+      expect(find.text('Expense recorded'), findsNothing);
+
+      // Amount alone without description remains disabled.
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.amountField), '6000');
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FilledButton>(find.byKey(AddSharedExpenseKeys.submitButton)).onPressed,
+        isNull,
+      );
+      expect(find.text('Please enter an expense description.'), findsOneWidget);
+
+      // Verify at least 3 complete participant rows are visible on 390x844
+      // above the fixed Record expense footer.
+      final footerTop = tester.getRect(find.byKey(AddSharedExpenseKeys.submitButton)).top;
+      final row3Bottom = tester.getRect(find.byKey(AddSharedExpenseKeys.participantRow('p-sara'))).bottom;
+      expect(row3Bottom, lessThanOrEqualTo(footerTop + 1));
+    });
+
+    testWidgets('unavailable/empty workspace ID disables Record expense', (tester) async {
+      final txRepo = _FakeTxRepo();
+      final expRepo = _FakeExpRepo();
+      final setRepo = _FakeSetRepo();
+      final brokenWs = Workspace(id: '   ', name: 'Broken', type: WorkspaceType.household);
+
+      await tester.pumpWidget(
+        _host(
+          txRepo: txRepo,
+          expRepo: expRepo,
+          setRepo: setRepo,
+          body: (ctx) => ElevatedButton(
+            onPressed: () => showAddSharedExpenseDialog(
+              ctx,
+              people: _fourPeople(),
+              workspaces: [brokenWs],
+              activeWorkspaceName: brokenWs.name,
+              currentUserPersonId: 'p-you',
+              onExpenseAdded: () {},
+            ),
+            child: const Text('OPEN'),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OPEN'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.amountField), '1000');
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.descField), 'Test');
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<FilledButton>(find.byKey(AddSharedExpenseKeys.submitButton)).onPressed,
+        isNull,
+      );
+      expect(find.text('Select a valid workspace before recording.'), findsOneWidget);
+      expect(expRepo.items, isEmpty);
+    });
+
+    testWidgets('multiple payer validation never shows red Remaining Rs 0 for missing payer amount', (tester) async {
+      final txRepo = _FakeTxRepo();
+      final expRepo = _FakeExpRepo();
+      final setRepo = _FakeSetRepo();
+
+      await tester.pumpWidget(
+        _host(
+          txRepo: txRepo,
+          expRepo: expRepo,
+          setRepo: setRepo,
+          body: (ctx) => ElevatedButton(
+            onPressed: () => showAddSharedExpenseDialog(
+              ctx,
+              people: _fourPeople(),
+              workspaces: [_apt402()],
+              activeWorkspaceName: 'Apartment 402',
+              currentUserPersonId: 'p-you',
+              onExpenseAdded: () {},
+            ),
+            child: const Text('OPEN'),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OPEN'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.amountField), '6000');
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.descField), 'Group dinner');
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(AddSharedExpenseKeys.paidByRow));
+      await tester.tap(find.byKey(AddSharedExpenseKeys.paidByRow));
+      await tester.pumpAndSettle();
+
+      // Switch to Multiple -> single payer auto-seeded with Rs 6,000 is valid in domain.
+      await tester.tap(find.byKey(AddSharedExpenseKeys.payerMultipleTab));
+      await tester.pumpAndSettle();
+      expect(find.text('Paid in full'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(find.byKey(AddSharedExpenseKeys.payerDoneButton)).onPressed,
+        isNotNull,
+      );
+
+      // Select Ali without entering an amount: must NOT show "Remaining" + "Rs 0"!
+      await tester.tap(find.byKey(AddSharedExpenseKeys.payerRow('p-ali')));
+      await tester.pumpAndSettle();
+      expect(find.text('Enter an amount for each selected payer'), findsOneWidget);
+      expect(find.text('Remaining'), findsNothing);
+      expect(
+        tester.widget<FilledButton>(find.byKey(AddSharedExpenseKeys.payerDoneButton)).onPressed,
+        isNull,
+      );
+
+      // Incomplete contribution: You 3,000 + Ali 1,000 => Remaining Rs 2,000, Done disabled.
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.payerAmountField('p-you')), '3000');
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.payerAmountField('p-ali')), '1000');
+      await tester.pumpAndSettle();
+      expect(find.text('Remaining'), findsOneWidget);
+      expect(find.text('Rs 2,000'), findsWidgets);
+      expect(
+        tester.widget<FilledButton>(find.byKey(AddSharedExpenseKeys.payerDoneButton)).onPressed,
+        isNull,
+      );
+
+      // Rapid Single <-> Multiple switching preserves edited payer draft.
+      await tester.tap(find.byKey(AddSharedExpenseKeys.payerSingleTab));
+      await tester.pump(const Duration(milliseconds: 80));
+      await tester.tap(find.byKey(AddSharedExpenseKeys.payerMultipleTab));
+      await tester.pumpAndSettle();
+      expect(find.text('3,000'), findsOneWidget);
+      expect(find.text('1,000'), findsOneWidget);
+
+      // Overpaid: You 4,500 + Ali 2,500 => Overpaid Rs 1,000, Done disabled.
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.payerAmountField('p-you')), '4500');
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.payerAmountField('p-ali')), '2500');
+      await tester.pumpAndSettle();
+      expect(find.text('Overpaid'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(find.byKey(AddSharedExpenseKeys.payerDoneButton)).onPressed,
+        isNull,
+      );
+
+      // Deselect all payers -> clear prompt, Done disabled.
+      await tester.tap(find.byKey(AddSharedExpenseKeys.payerRow('p-you')));
+      await tester.tap(find.byKey(AddSharedExpenseKeys.payerRow('p-ali')));
+      await tester.pumpAndSettle();
+      expect(find.text('Select at least one payer'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(find.byKey(AddSharedExpenseKeys.payerDoneButton)).onPressed,
+        isNull,
+      );
+
+      // Cancel restores previous Single payer draft (no mutation).
+      await tester.tap(find.byKey(AddSharedExpenseKeys.closeButton));
+      await tester.pumpAndSettle();
+      expect(find.text('You'), findsWidgets);
+      expect(expRepo.items, isEmpty);
+    });
+
+    testWidgets('invalid split disables Apply split, Cancel restores, and custom values persist across tabs', (tester) async {
+      final txRepo = _FakeTxRepo();
+      final expRepo = _FakeExpRepo();
+      final setRepo = _FakeSetRepo();
+
+      await tester.pumpWidget(
+        _host(
+          txRepo: txRepo,
+          expRepo: expRepo,
+          setRepo: setRepo,
+          body: (ctx) => ElevatedButton(
+            onPressed: () => showAddSharedExpenseDialog(
+              ctx,
+              people: _fourPeople(),
+              workspaces: [_apt402()],
+              activeWorkspaceName: 'Apartment 402',
+              currentUserPersonId: 'p-you',
+              onExpenseAdded: () {},
+            ),
+            child: const Text('OPEN'),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OPEN'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.amountField), '6000');
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.descField), 'Bills');
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(AddSharedExpenseKeys.openSplitButton));
+      await tester.tap(find.byKey(AddSharedExpenseKeys.openSplitButton));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byKey(AddSharedExpenseKeys.splitTab(AdvancedSplitType.unequal)));
+      await tester.pumpAndSettle();
+
+      // Incomplete unequal split disables Apply split.
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.unequalField('p-bilal')), '100');
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FilledButton>(find.byKey(AddSharedExpenseKeys.splitApplyButton)).onPressed,
+        isNull,
+      );
+
+      // Over-allocated unequal split disables Apply split.
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.unequalField('p-bilal')), '2500');
+      await tester.pumpAndSettle();
+      expect(find.text('Over-allocated'), findsOneWidget);
+      expect(
+        tester.widget<FilledButton>(find.byKey(AddSharedExpenseKeys.splitApplyButton)).onPressed,
+        isNull,
+      );
+
+      // Switching tabs preserves custom unequal value.
+      await tester.tap(find.byKey(AddSharedExpenseKeys.splitTab(AdvancedSplitType.shares)));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(AddSharedExpenseKeys.splitTab(AdvancedSplitType.unequal)));
+      await tester.pumpAndSettle();
+      expect(find.text('2,500'), findsWidgets);
+
+      // Cancel restores Equal split draft.
+      await tester.tap(find.byKey(AddSharedExpenseKeys.closeButton));
+      await tester.pumpAndSettle();
+      expect(find.text('Rs 1,500'), findsNWidgets(4));
+    });
+
+    testWidgets('AnimatedContributionBar shows 33.3% for equal thirds and keeps pure blue segments on over-allocation', (tester) async {
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                SizedBox(
+                  width: 300,
+                  child: AnimatedContributionBar(
+                    totalPaisa: 10000,
+                    segments: [
+                      ContributionSegment(id: 'a', label: 'A', amountPaisa: 3334, color: Color(0xFF79B9FA)),
+                      ContributionSegment(id: 'b', label: 'B', amountPaisa: 3333, color: Color(0xFF4F93D6)),
+                      ContributionSegment(id: 'c', label: 'C', amountPaisa: 3333, color: Color(0xFF316BA6)),
+                    ],
+                  ),
+                ),
+                SizedBox(
+                  width: 300,
+                  child: AnimatedContributionBar(
+                    totalPaisa: 600000,
+                    segments: [
+                      ContributionSegment(id: 'x', label: 'X', amountPaisa: 400000, color: Color(0xFF79B9FA)),
+                      ContributionSegment(id: 'y', label: 'Y', amountPaisa: 300000, color: Color(0xFF4F93D6)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Equal thirds show 33.3% instead of three 33% labels.
+      expect(find.text('33.3%'), findsNWidgets(3));
+
+      // Pure blue palette preserved on over-allocation (zero lavender/purple lerp).
+      final boxColors = tester
+          .widgetList<Container>(find.byType(Container))
+          .map((c) => c.decoration)
+          .whereType<BoxDecoration>()
+          .map((d) => d.color)
+          .whereType<Color>()
+          .toList();
+      final coloredBoxColors = tester
+          .widgetList<ColoredBox>(find.byType(ColoredBox))
+          .map((c) => c.color)
+          .toList();
+      final allColors = [...boxColors, ...coloredBoxColors];
+      expect(allColors, contains(ExpenseSheetPalette.contributionBlues[0]));
+      expect(allColors, contains(ExpenseSheetPalette.contributionBlues[1]));
+      expect(allColors, contains(ExpenseSheetPalette.coralDebt));
+    });
+
+    testWidgets('genuine 12-participant fixture scrolls to final participant and toggles cleanly', (tester) async {
+      final txRepo = _FakeTxRepo();
+      final expRepo = _FakeExpRepo();
+      final setRepo = _FakeSetRepo();
+      final twelve = [
+        Person(id: 'p-1', name: 'Umair Arif'),
+        Person(id: 'p-2', name: 'Ali Raza Qureshi'),
+        Person(id: 'p-3', name: 'Sara Khan Siddiqui'),
+        Person(id: 'p-4', name: 'Bilal Ahmed Malik'),
+        Person(id: 'p-5', name: 'Hamza Tariq Mahmood'),
+        Person(id: 'p-6', name: 'Ayesha Fatima Noor'),
+        Person(id: 'p-7', name: 'Zainab Hussain Shah'),
+        Person(id: 'p-8', name: 'Usman Farooq Chaudhry'),
+        Person(id: 'p-9', name: 'Hassan Raza Bokhari'),
+        Person(id: 'p-10', name: 'Maryam Nawaz Gondal'),
+        Person(id: 'p-11', name: 'Faisal Iqbal Dar'),
+        Person(id: 'p-12', name: 'Muhammad Abdul Rahman'),
+      ];
+
+      await tester.pumpWidget(
+        _host(
+          txRepo: txRepo,
+          expRepo: expRepo,
+          setRepo: setRepo,
+          size: const Size(390, 844),
+          body: (ctx) => ElevatedButton(
+            onPressed: () => showAddSharedExpenseDialog(
+              ctx,
+              people: twelve,
+              workspaces: [_apt402()],
+              activeWorkspaceName: 'Apartment 402',
+              currentUserPersonId: 'p-1',
+              onExpenseAdded: () {},
+            ),
+            child: const Text('OPEN'),
+          ),
+        ),
+      );
+      await tester.tap(find.text('OPEN'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.amountField), '12000');
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.descField), 'House Retreat');
+      await tester.pumpAndSettle();
+
+      // Scroll to final participant #12 and ensure reachable above fixed footer.
+      final lastRow = find.byKey(AddSharedExpenseKeys.participantRow('p-12'));
+      await tester.ensureVisible(lastRow);
+      await tester.pumpAndSettle();
+      final lastRect = tester.getRect(lastRow);
+      final footerTop = tester.getRect(find.byKey(AddSharedExpenseKeys.submitButton)).top;
+      expect(lastRect.bottom, lessThanOrEqualTo(footerTop + 2));
+
+      // Select participant #12 -> count increases from 4 to 5, then unselect back to 4.
+      await tester.tap(lastRow);
+      await tester.pumpAndSettle();
+      expect(find.text('5 selected'), findsOneWidget);
+      await tester.tap(lastRow);
+      await tester.pumpAndSettle();
+      expect(find.text('4 selected'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('expense success toast appears in unobstructed top SafeArea zone and disposes cleanly', (tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme,
+          home: Scaffold(
+            body: Builder(
+              builder: (ctx) => ElevatedButton(
+                onPressed: () => showExpenseRecordedToast(
+                  ctx,
+                  description: 'Very long shared household grocery and dinner expense',
+                  amount: Money.fromRupees(6000),
+                ),
+                child: const Text('SHOW_TOAST'),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('SHOW_TOAST'));
+      await tester.pumpAndSettle();
+
+      final toastRect = tester.getRect(find.text('Expense recorded'));
+      // Strictly inside top region — clear of dashboard summary card & bottom nav.
+      expect(toastRect.top, lessThan(120));
+      expect(toastRect.bottom, lessThan(160));
+
+      // Dismiss smoothly via accessible button (exit animation finishes & timer cleared).
+      await tester.tap(find.byTooltip('Dismiss confirmation'));
+      await tester.pumpAndSettle();
+      expect(find.text('Expense recorded'), findsNothing);
+    });
+
+    testWidgets('settlement rejects zero balance and identical sender/recipient with disabled Confirm', (tester) async {
+      final txRepo = _FakeTxRepo();
+      final expRepo = _FakeExpRepo();
+      final setRepo = _FakeSetRepo();
+      final invalidTransfer = SimplifiedDebtTransfer(
+        fromPersonId: 'p-ali',
+        fromPersonName: 'Ali',
+        toPersonId: 'p-ali',
+        toPersonName: 'Ali',
+        amount: Money.fromRupees(500),
+      );
+
+      await tester.pumpWidget(
+        _host(
+          txRepo: txRepo,
+          expRepo: expRepo,
+          setRepo: setRepo,
+          body: (ctx) => ElevatedButton(
+            onPressed: () => showSettleDebtDialog(
+              ctx,
+              transfer: invalidTransfer,
+              workspaceId: 'ws-402',
+              onSettled: () {},
+            ),
+            child: const Text('SETTLE'),
+          ),
+        ),
+      );
+      await tester.tap(find.text('SETTLE'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<FilledButton>(find.byKey(SettleDebtKeys.confirmButton)).onPressed,
+        isNull,
+      );
+      await tester.tap(find.byKey(SettleDebtKeys.confirmButton), warnIfMissed: false);
+      await tester.pumpAndSettle();
+      expect(setRepo.items, isEmpty);
+      expect(txRepo.items, isEmpty);
     });
   });
 }

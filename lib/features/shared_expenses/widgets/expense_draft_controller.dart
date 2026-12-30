@@ -179,22 +179,34 @@ class ExpenseDraftState {
         (s, id) => s + ((payerAmountsPaisa[id] ?? 0) > 0 ? (payerAmountsPaisa[id] ?? 0) : 0),
       );
 
+  /// Returns selected payer IDs that still have a missing or zero contribution.
+  List<String> missingPayerIds(List<Person> people) => [
+        for (final p in people)
+          if (selectedPayerIds.contains(p.id) &&
+              (payerAmountsPaisa[p.id] ?? 0) <= 0)
+            p.id,
+      ];
+
   /// Validates payer state for Multiple Payers mode.
+  ///
+  /// The UdharBook domain permits one or more positive contributors as long as
+  /// every selected payer contributes a positive amount and total contributions
+  /// reconcile exactly to [amountPaisa].
   String? validatePayers() {
     if (!isMultiplePayers) return null;
+    if (amountPaisa <= 0) {
+      return 'Enter a positive expense amount first.';
+    }
     if (selectedPayerIds.isEmpty) {
       return 'Select at least one payer.';
     }
     for (final id in selectedPayerIds) {
       final v = payerAmountsPaisa[id] ?? 0;
       if (v <= 0) {
-        return 'Each selected payer must have a positive amount.';
+        return 'Enter an amount for each selected payer.';
       }
     }
     final sum = multiplePayerSumPaisa;
-    if (amountPaisa <= 0) {
-      return 'Enter a positive expense amount first.';
-    }
     if (sum != amountPaisa) {
       final diff = amountPaisa - sum;
       if (diff > 0) {

@@ -664,19 +664,27 @@ void main() {
 
       final textFieldFinder = find.byKey(SettleDebtKeys.amountField);
 
-      // 1. Enter zero
+      // 1. Enter zero -> Confirm settlement must be disabled and show inline error
       await tester.enterText(textFieldFinder, '0.00');
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(SettleDebtKeys.confirmButton));
+      expect(
+        tester.widget<FilledButton>(find.byKey(SettleDebtKeys.confirmButton)).onPressed,
+        isNull,
+      );
+      await tester.tap(find.byKey(SettleDebtKeys.confirmButton), warnIfMissed: false);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('valid positive repayment amount'), findsOneWidget);
       expect(setRepo.rows, isEmpty);
 
-      // 2. Enter oversized amount (50.00 > 33.33)
+      // 2. Enter oversized amount (50.00 > 33.33) -> disabled and rejected
       await tester.enterText(textFieldFinder, '50.00');
       await tester.pumpAndSettle();
-      await tester.tap(find.byKey(SettleDebtKeys.confirmButton));
+      expect(
+        tester.widget<FilledButton>(find.byKey(SettleDebtKeys.confirmButton)).onPressed,
+        isNull,
+      );
+      await tester.tap(find.byKey(SettleDebtKeys.confirmButton), warnIfMissed: false);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
       expect(find.textContaining('cannot exceed Rs 33.33'), findsOneWidget);

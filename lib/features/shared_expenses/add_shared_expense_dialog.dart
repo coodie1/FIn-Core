@@ -10,6 +10,7 @@ import '../../data/repositories/hybrid_repositories.dart';
 import '../../domain/repositories/repositories.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
+import 'shared_expense_calc_engine.dart';
 import 'shared_expense_models.dart';
 import 'widgets/animated_contribution_bar.dart';
 import 'widgets/expense_draft_controller.dart';
@@ -154,8 +155,23 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
 
   bool _isSubmitting = false;
   bool _amountError = false;
+  bool _interactedAmount = false;
+  bool _interactedDesc = false;
+  bool _interactedPayers = false;
+  bool _interactedSplit = false;
   String? _inlineError;
   int _shakeTrigger = 0;
+
+  bool get _isWorkspaceValid => widget.workspaces.any(
+        (w) => w.id == _draft.workspaceId && w.id.trim().isNotEmpty,
+      );
+
+  String? get _mainValidationError {
+    if (!_isWorkspaceValid) {
+      return 'Select a valid workspace before recording.';
+    }
+    return _draft.validateAll(widget.people);
+  }
 
   @override
   void initState() {
@@ -319,7 +335,10 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
     if (_draft.splitType == AdvancedSplitType.unequal &&
         _draft.unequalSumPaisa(widget.people) == 0 &&
         _draft.amountPaisa > 0) {
-      final equal = _draft.computeAllocations(widget.people);
+      final equal = SharedExpenseCalcEngine.calculateEqualSplit(
+        total: _draft.totalMoney,
+        personIds: [for (final p in included) p.id],
+      );
       for (final p in included) {
         _draft.unequalPaisa[p.id] = equal[p.id]?.paisa ?? 0;
       }
@@ -618,9 +637,11 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
     if (_isSubmitting) return;
     _draft.description = _descCtrl.text;
 
-    final err = _draft.validateAll(widget.people);
+    final err = _mainValidationError;
     if (err != null) {
       setState(() {
+        _interactedAmount = true;
+        _interactedDesc = true;
         _amountError = _draft.amountPaisa <= 0;
         _inlineError = err;
         _shakeTrigger++;
@@ -813,8 +834,27 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
     final ordered = _orderedPeople;
     final allocations = _draft.computeAllocations(widget.people);
     final selectedCount = _draft.includedPersonIds.length;
+    final mq = MediaQuery.of(context);
+    final isLargeText = mq.textScaler.scale(1.0) >= 1.4;
+    final stackCategoryDate = isLargeText || mq.size.width < 350;
     final dateStr = DateFormat('MMM d, yyyy').format(_draft.date);
-    final isLargeText = MediaQuery.textScalerOf(context).scale(1.0) >= 1.4;
+    final mainErr = _mainValidationError;
+    final canSubmit = mainErr == null && !_isSubmitting;
+
+    final String? footerHelper;
+    if (_inlineError != null) {
+      footerHelper = null;
+    } else if (_isSubmitting) {
+      footerHelper = null;
+    } else if (mainErr != null) {
+      if (_interactedAmount || _interactedDesc || _interactedPayers || _interactedSplit) {
+        footerHelper = mainErr;
+      } else {
+        footerHelper = 'Enter an amount and description to continue.';
+      }
+    } else {
+      footerHelper = null;
+    }
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -822,7 +862,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
         _buildSheetHeader(title: 'Add expense', onClose: _requestDismiss),
         Flexible(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 6, 20, 12),
+            padding: const EdgeInsets.fromLTRB(18, 2, 18, 10),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -837,6 +877,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                       final parsed =
                           PkrCurrencyInputFormatter.parseFormatted(raw);
                       setState(() {
+                        _interactedAmount = true;
                         _draft.amountPaisa = parsed?.paisa ?? 0;
                         if (_draft.amountPaisa > 0) _amountError = false;
                         _inlineError = null;
@@ -844,7 +885,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                     },
                   ),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 8),
 
                 // Description field with dynamic category icon
                 Container(
@@ -881,22 +922,23 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                       focusedBorder: InputBorder.none,
                       filled: false,
                       contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 14,
+                        horizontal: 12,
+                        vertical: 11,
                       ),
                     ),
                     onChanged: (v) {
-                      _draft.description = v;
-                      if (_inlineError != null) {
-                        setState(() => _inlineError = null);
-                      }
+                      setState(() {
+                        _interactedDesc = true;
+                        _draft.description = v;
+                        _inlineError = null;
+                      });
                     },
                   ),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
 
                 // Compact Category & Date controls
-                if (isLargeText) ...[
+                if (stackCategoryDate) ...[
                   _compactPickerTile(
                     key: AddSharedExpenseKeys.categoryButton,
                     icon: Icons.label_outline_rounded,
@@ -921,7 +963,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                           onTap: _pickCategory,
                         ),
                       ),
-                      const SizedBox(width: 10),
+                      const SizedBox(width: 8),
                       Expanded(
                         child: _compactPickerTile(
                           key: AddSharedExpenseKeys.dateButton,
@@ -934,7 +976,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                   ),
 
                 if (widget.workspaces.length > 1) ...[
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   _compactNavRow(
                     key: AddSharedExpenseKeys.workspaceButton,
                     icon: Icons.apartment_rounded,
@@ -943,7 +985,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                     onTap: _pickWorkspace,
                   ),
                 ],
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
 
                 // Paid by summary row -> opens Who paid? subview
                 _compactNavRow(
@@ -953,7 +995,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                   value: _payerSummary,
                   onTap: _openWhoPaid,
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
 
                 // Split method header + liquid segmented control
                 Row(
@@ -974,6 +1016,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                       style: TextButton.styleFrom(
                         foregroundColor: ExpenseSheetPalette.primaryAction,
                         visualDensity: VisualDensity.compact,
+                        minimumSize: const Size(48, 36),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                       ),
                       child: const Text(
@@ -986,13 +1029,14 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 6),
+                const SizedBox(height: 4),
                 LiquidSegmentedControl<AdvancedSplitType>(
-                  height: 44,
+                  height: 42,
                   selectedValue: _draft.splitType,
                   onChanged: (next) {
                     HapticFeedback.selectionClick();
                     setState(() {
+                      _interactedSplit = true;
                       _draft.splitType = next;
                       _inlineError = null;
                     });
@@ -1023,7 +1067,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
 
                 // Split between header + animated participant rows
                 Row(
@@ -1048,7 +1092,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 4),
                 for (final p in ordered)
                   _MainParticipantRow(
                     key: AddSharedExpenseKeys.participantRow(p.id),
@@ -1061,6 +1105,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                     onTap: () {
                       HapticFeedback.selectionClick();
                       setState(() {
+                        _interactedSplit = true;
                         if (_draft.includedPersonIds.contains(p.id)) {
                           if (_draft.includedPersonIds.length > 1) {
                             _draft.includedPersonIds.remove(p.id);
@@ -1076,13 +1121,19 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                     },
                   ),
 
-                if (_inlineError != null) ...[
-                  const SizedBox(height: 10),
-                  ValidationShake(
-                    triggerCount: _shakeTrigger,
-                    child: _ErrorBanner(message: _inlineError!),
-                  ),
-                ],
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  child: _inlineError != null
+                      ? Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: ValidationShake(
+                            triggerCount: _shakeTrigger,
+                            child: _ErrorBanner(message: _inlineError!),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
               ],
             ),
           ),
@@ -1091,7 +1142,8 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
           buttonKey: AddSharedExpenseKeys.submitButton,
           label: _isSubmitting ? 'Saving…' : 'Record expense',
           isLoading: _isSubmitting,
-          onPressed: _isSubmitting ? null : _submitExpense,
+          helperText: footerHelper,
+          onPressed: canSubmit ? _submitExpense : null,
         ),
       ],
     );
@@ -1100,11 +1152,79 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
   // ---------------------------------------------------------------------------
   // VIEW 1 — WHO PAID? (Reference A, center & right screens)
   // ---------------------------------------------------------------------------
+  ({bool isValid, String title, String? subtitle, String trailing})
+      _payerStatusSummary(Money total) {
+    final sumPaid = _draft.multiplePayerSumPaisa;
+    if (_draft.amountPaisa <= 0) {
+      return (
+        isValid: false,
+        title: 'Enter expense amount first',
+        subtitle: 'Set a positive total on the previous screen',
+        trailing: 'Rs 0',
+      );
+    }
+    if (_draft.selectedPayerIds.isEmpty) {
+      return (
+        isValid: false,
+        title: 'Select at least one payer',
+        subtitle: 'Choose who paid ${total.formatted}',
+        trailing: total.formatted,
+      );
+    }
+    final missingIds = _draft.missingPayerIds(widget.people);
+    if (missingIds.isNotEmpty) {
+      final missingNames = widget.people
+          .where((p) => missingIds.contains(p.id))
+          .map(_displayNameFor)
+          .join(', ');
+      final diff = _draft.amountPaisa - sumPaid;
+      final trailing = diff > 0
+          ? '${Money.fromPaisa(diff).formatted} left'
+          : diff < 0
+              ? 'Over ${Money.fromPaisa(-diff).formatted}'
+              : 'Needs amount';
+      return (
+        isValid: false,
+        title: 'Enter an amount for each selected payer',
+        subtitle: missingNames,
+        trailing: trailing,
+      );
+    }
+    if (sumPaid != _draft.amountPaisa) {
+      final diff = _draft.amountPaisa - sumPaid;
+      if (diff > 0) {
+        return (
+          isValid: false,
+          title: 'Remaining',
+          subtitle:
+              '${Money.fromPaisa(sumPaid).formatted} of ${total.formatted} paid',
+          trailing: Money.fromPaisa(diff).formatted,
+        );
+      }
+      return (
+        isValid: false,
+        title: 'Overpaid',
+        subtitle:
+            'Reduce contributions by ${Money.fromPaisa(-diff).formatted}',
+        trailing: Money.fromPaisa(-diff).formatted,
+      );
+    }
+    return (
+      isValid: true,
+      title: 'Paid in full',
+      subtitle: _draft.selectedPayerIds.length == 1
+          ? '1 payer covering full amount'
+          : '${_draft.selectedPayerIds.length} payers reconciled',
+      trailing: total.formatted,
+    );
+  }
+
   Widget _buildWhoPaidView() {
     final ordered = _orderedPeople;
     final payerErr = _draft.validatePayers();
     final total = _draft.totalMoney;
     final sumPaid = _draft.multiplePayerSumPaisa;
+    final status = _payerStatusSummary(total);
     final barSegments = <ContributionSegment>[
       for (var i = 0; i < ordered.length; i++)
         if (_draft.selectedPayerIds.contains(ordered[i].id) &&
@@ -1127,7 +1247,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
         ),
         Flexible(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 6, 20, 14),
+            padding: const EdgeInsets.fromLTRB(18, 4, 18, 12),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -1137,25 +1257,31 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                       ? _draft.category
                       : _descCtrl.text.trim(),
                 ),
-                const SizedBox(height: 14),
+                const SizedBox(height: 12),
                 LiquidSegmentedControl<bool>(
-                  height: 46,
+                  height: 44,
                   selectedValue: _draft.isMultiplePayers,
                   onChanged: (isMulti) {
                     HapticFeedback.selectionClick();
                     setState(() {
+                      _interactedPayers = true;
                       _draft.isMultiplePayers = isMulti;
                       if (isMulti && _draft.selectedPayerIds.isEmpty) {
                         _draft.selectedPayerIds.add(_draft.singlePayerId);
                       }
                       if (isMulti &&
                           _draft.selectedPayerIds.length == 1 &&
-                          (_draft.payerAmountsPaisa[_draft.selectedPayerIds.first] ?? 0) == 0 &&
+                          (_draft.payerAmountsPaisa[
+                                      _draft.selectedPayerIds.first] ??
+                                  0) ==
+                              0 &&
                           _draft.amountPaisa > 0) {
                         final id = _draft.selectedPayerIds.first;
                         _draft.payerAmountsPaisa[id] = _draft.amountPaisa;
                         _payerCtrls[id]!.text =
-                            PkrCurrencyInputFormatter.formatPaisa(_draft.amountPaisa);
+                            PkrCurrencyInputFormatter.formatPaisa(
+                          _draft.amountPaisa,
+                        );
                       }
                       _inlineError = null;
                     });
@@ -1173,13 +1299,13 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 12),
                 for (final p in ordered)
                   _draft.isMultiplePayers
                       ? _buildMultiPayerRow(p)
                       : _buildSinglePayerRow(p),
                 if (_draft.isMultiplePayers) ...[
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 12),
                   AnimatedContributionBar(
                     segments: barSegments,
                     totalPaisa: _draft.amountPaisa,
@@ -1187,27 +1313,27 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
                     semanticSummary:
                         'Paid ${Money.fromPaisa(sumPaid).formatted} of ${total.formatted}',
                   ),
-                  const SizedBox(height: 12),
-                  _StatusSummaryRow(
-                    isValid: payerErr == null && _draft.amountPaisa > 0,
-                    title: payerErr == null && _draft.amountPaisa > 0
-                        ? 'Paid in full'
-                        : sumPaid > _draft.amountPaisa
-                            ? 'Overpaid'
-                            : 'Remaining',
-                    trailing: payerErr == null && _draft.amountPaisa > 0
-                        ? total.formatted
-                        : Money.fromPaisa((_draft.amountPaisa - sumPaid).abs())
-                            .formatted,
-                  ),
-                ],
-                if (_inlineError != null) ...[
                   const SizedBox(height: 10),
-                  ValidationShake(
-                    triggerCount: _shakeTrigger,
-                    child: _ErrorBanner(message: _inlineError!),
+                  _StatusSummaryRow(
+                    isValid: status.isValid,
+                    title: status.title,
+                    subtitle: status.subtitle,
+                    trailing: status.trailing,
                   ),
                 ],
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  child: _inlineError != null
+                      ? Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: ValidationShake(
+                            triggerCount: _shakeTrigger,
+                            child: _ErrorBanner(message: _inlineError!),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
               ],
             ),
           ),
@@ -1215,7 +1341,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
         _buildPrimaryFooter(
           buttonKey: AddSharedExpenseKeys.payerDoneButton,
           label: 'Done',
-          onPressed: _commitWhoPaid,
+          onPressed: payerErr == null ? _commitWhoPaid : null,
         ),
       ],
     );
@@ -1299,6 +1425,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
             onTap: () {
               HapticFeedback.selectionClick();
               setState(() {
+                _interactedPayers = true;
                 if (selected) {
                   _draft.selectedPayerIds.remove(p.id);
                 } else {
@@ -1469,7 +1596,7 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
         _buildPrimaryFooter(
           buttonKey: AddSharedExpenseKeys.splitApplyButton,
           label: 'Apply split',
-          onPressed: _commitSplit,
+          onPressed: splitErr == null ? _commitSplit : null,
         ),
       ],
     );
@@ -1585,113 +1712,135 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
             ),
           ),
           if (included)
-            switch (_draft.splitType) {
-              AdvancedSplitType.equal => Text(
-                  allocation.formatted,
-                  style: const TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w600,
-                    color: ExpenseSheetPalette.primaryText,
-                    fontFeatures: [FontFeature.tabularFigures()],
-                  ),
-                ),
-              AdvancedSplitType.unequal => Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 122,
-                      child: _InlineAmountField(
-                        fieldKey: AddSharedExpenseKeys.unequalField(p.id),
-                        controller: _unequalCtrls[p.id]!,
-                        prefixText: 'Rs ',
-                        onChanged: (raw) {
-                          final m = PkrCurrencyInputFormatter.parseFormatted(raw);
-                          setState(() {
-                            _draft.unequalPaisa[p.id] = m?.paisa ?? 0;
-                            _inlineError = null;
-                          });
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 3),
-                    Text(
-                      '$pctEquiv · ${allocation.formatted}',
+            AnimatedSwitcher(
+              duration: (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
+                  ? Duration.zero
+                  : const Duration(milliseconds: 180),
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: child,
+              ),
+              child: KeyedSubtree(
+                key: ValueKey('split_ctrl_${p.id}_${_draft.splitType.name}'),
+                child: switch (_draft.splitType) {
+                  AdvancedSplitType.equal => AnimatedMoneyText(
+                      money: allocation,
+                      animateFromZeroOnMount: false,
+                      duration: const Duration(milliseconds: 220),
                       style: const TextStyle(
-                        fontSize: 11,
-                        color: ExpenseSheetPalette.secondaryText,
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: ExpenseSheetPalette.primaryText,
                         fontFeatures: [FontFeature.tabularFigures()],
                       ),
                     ),
-                  ],
-                ),
-              AdvancedSplitType.percentage => Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    SizedBox(
-                      width: 96,
-                      child: _InlinePercentField(
-                        fieldKey: AddSharedExpenseKeys.percentField(p.id),
-                        controller: _percentCtrls[p.id]!,
-                        onChanged: (raw) {
-                          final bps =
-                              ExpenseDraftState.parsePercentToBasisPoints(raw);
-                          if (bps != null) {
-                            setState(() {
-                              _draft.percentBasisPoints[p.id] = bps;
-                              _inlineError = null;
-                            });
-                          }
-                        },
-                      ),
+                  AdvancedSplitType.unequal => Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 122,
+                          child: _InlineAmountField(
+                            fieldKey: AddSharedExpenseKeys.unequalField(p.id),
+                            controller: _unequalCtrls[p.id]!,
+                            prefixText: 'Rs ',
+                            onChanged: (raw) {
+                              final m = PkrCurrencyInputFormatter.parseFormatted(raw);
+                              setState(() {
+                                _interactedSplit = true;
+                                _draft.unequalPaisa[p.id] = m?.paisa ?? 0;
+                                _inlineError = null;
+                              });
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '$pctEquiv · ${allocation.formatted}',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: ExpenseSheetPalette.secondaryText,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      allocation.formatted,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: ExpenseSheetPalette.secondaryText,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
+                  AdvancedSplitType.percentage => Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 96,
+                          child: _InlinePercentField(
+                            fieldKey: AddSharedExpenseKeys.percentField(p.id),
+                            controller: _percentCtrls[p.id]!,
+                            onChanged: (raw) {
+                              final bps =
+                                  ExpenseDraftState.parsePercentToBasisPoints(raw);
+                              if (bps != null) {
+                                setState(() {
+                                  _interactedSplit = true;
+                                  _draft.percentBasisPoints[p.id] = bps;
+                                  _inlineError = null;
+                                });
+                              }
+                            },
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          allocation.formatted,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            color: ExpenseSheetPalette.secondaryText,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
-              AdvancedSplitType.shares => Column(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _ShareStepper(
-                      count: _draft.shares[p.id] ?? 1,
-                      minusKey: AddSharedExpenseKeys.shareMinus(p.id),
-                      plusKey: AddSharedExpenseKeys.sharePlus(p.id),
-                      onDecrement: () {
-                        final cur = _draft.shares[p.id] ?? 1;
-                        if (cur > 1) {
-                          HapticFeedback.selectionClick();
-                          setState(() => _draft.shares[p.id] = cur - 1);
-                        }
-                      },
-                      onIncrement: () {
-                        final cur = _draft.shares[p.id] ?? 1;
-                        if (cur < 100) {
-                          HapticFeedback.selectionClick();
-                          setState(() => _draft.shares[p.id] = cur + 1);
-                        }
-                      },
+                  AdvancedSplitType.shares => Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _ShareStepper(
+                          count: _draft.shares[p.id] ?? 1,
+                          minusKey: AddSharedExpenseKeys.shareMinus(p.id),
+                          plusKey: AddSharedExpenseKeys.sharePlus(p.id),
+                          onDecrement: () {
+                            final cur = _draft.shares[p.id] ?? 1;
+                            if (cur > 1) {
+                              HapticFeedback.selectionClick();
+                              setState(() {
+                                _interactedSplit = true;
+                                _draft.shares[p.id] = cur - 1;
+                              });
+                            }
+                          },
+                          onIncrement: () {
+                            final cur = _draft.shares[p.id] ?? 1;
+                            if (cur < 100) {
+                              HapticFeedback.selectionClick();
+                              setState(() {
+                                _interactedSplit = true;
+                                _draft.shares[p.id] = cur + 1;
+                              });
+                            }
+                          },
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          allocation.formatted,
+                          style: const TextStyle(
+                            fontSize: 11.5,
+                            color: ExpenseSheetPalette.secondaryText,
+                            fontFeatures: [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 3),
-                    Text(
-                      allocation.formatted,
-                      style: const TextStyle(
-                        fontSize: 11.5,
-                        color: ExpenseSheetPalette.secondaryText,
-                        fontFeatures: [FontFeature.tabularFigures()],
-                      ),
-                    ),
-                  ],
-                ),
-            },
+                },
+              ),
+            ),
         ],
       ),
     );
@@ -1717,50 +1866,63 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
     required VoidCallback onClose,
   }) =>
       Padding(
-        padding: const EdgeInsets.fromLTRB(12, 10, 8, 4),
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 2),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             _sheetHandle(),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                if (onBack != null)
+            const SizedBox(height: 6),
+            ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 42),
+              child: Row(
+                children: [
+                  if (onBack != null)
+                    IconButton(
+                      tooltip: 'Back',
+                      onPressed: onBack,
+                      constraints: const BoxConstraints(
+                        minWidth: 48,
+                        minHeight: 44,
+                      ),
+                      padding: EdgeInsets.zero,
+                      icon: const Icon(
+                        Icons.arrow_back_rounded,
+                        color: ExpenseSheetPalette.primaryText,
+                        size: 21,
+                      ),
+                    )
+                  else
+                    const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 19,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.3,
+                        color: ExpenseSheetPalette.primaryText,
+                      ),
+                    ),
+                  ),
                   IconButton(
-                    tooltip: 'Back',
-                    onPressed: onBack,
+                    key: AddSharedExpenseKeys.closeButton,
+                    tooltip: 'Close',
+                    onPressed: onClose,
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 44,
+                    ),
+                    padding: EdgeInsets.zero,
                     icon: const Icon(
-                      Icons.arrow_back_rounded,
-                      color: ExpenseSheetPalette.primaryText,
-                      size: 21,
-                    ),
-                  )
-                else
-                  const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 20,
-                      fontWeight: FontWeight.w600,
-                      letterSpacing: -0.3,
-                      color: ExpenseSheetPalette.primaryText,
+                      Icons.close_rounded,
+                      color: ExpenseSheetPalette.secondaryText,
+                      size: 22,
                     ),
                   ),
-                ),
-                IconButton(
-                  key: AddSharedExpenseKeys.closeButton,
-                  tooltip: 'Close',
-                  onPressed: onClose,
-                  icon: const Icon(
-                    Icons.close_rounded,
-                    color: ExpenseSheetPalette.secondaryText,
-                    size: 22,
-                  ),
-                ),
-              ],
+                ],
+              ),
             ),
           ],
         ),
@@ -1899,48 +2061,97 @@ class _AddSharedExpenseSheetState extends State<_AddSharedExpenseSheet> {
     required Key buttonKey,
     required String label,
     required VoidCallback? onPressed,
+    String? helperText,
     bool isLoading = false,
-  }) =>
-      Padding(
-        padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-        child: PressableScale(
-          enableHaptics: false,
-          child: SizedBox(
-            width: double.infinity,
-            height: 54,
-            child: FilledButton(
-              key: buttonKey,
-              onPressed: onPressed,
-              style: FilledButton.styleFrom(
-                backgroundColor: ExpenseSheetPalette.primaryAction,
-                foregroundColor: ExpenseSheetPalette.primaryActionInk,
-                disabledBackgroundColor:
-                    ExpenseSheetPalette.primaryAction.withValues(alpha: 0.45),
-                disabledForegroundColor:
-                    ExpenseSheetPalette.primaryActionInk.withValues(alpha: 0.7),
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                textStyle: const TextStyle(
-                  fontFamily: AppTheme.fontFamily,
-                  fontSize: 16,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              child: isLoading
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2.2,
-                        color: ExpenseSheetPalette.primaryActionInk,
-                      ),
-                    )
-                  : Text(label),
-            ),
+  }) {
+    final isDisabled = onPressed == null;
+    final button = SizedBox(
+      width: double.infinity,
+      height: 52,
+      child: FilledButton(
+        key: buttonKey,
+        onPressed: onPressed,
+        style: FilledButton.styleFrom(
+          backgroundColor: ExpenseSheetPalette.primaryAction,
+          foregroundColor: ExpenseSheetPalette.primaryActionInk,
+          disabledBackgroundColor: ExpenseSheetPalette.disabledActionFill,
+          disabledForegroundColor: ExpenseSheetPalette.disabledActionText,
+          side: isDisabled && !isLoading
+              ? const BorderSide(
+                  color: ExpenseSheetPalette.disabledActionBorder,
+                  width: 0.9,
+                )
+              : BorderSide.none,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(16),
+          ),
+          textStyle: const TextStyle(
+            fontFamily: AppTheme.fontFamily,
+            fontSize: 15.5,
+            fontWeight: FontWeight.w600,
           ),
         ),
-      );
+        child: isLoading
+            ? const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2.2,
+                  color: ExpenseSheetPalette.disabledActionText,
+                ),
+              )
+            : Text(label),
+      ),
+    );
+
+    return Container(
+      decoration: const BoxDecoration(
+        color: ExpenseSheetPalette.sheetBackground,
+        border: Border(
+          top: BorderSide(color: ExpenseSheetPalette.subtleBorder, width: 1),
+        ),
+      ),
+      padding: const EdgeInsets.fromLTRB(18, 8, 18, 12),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedSize(
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOutCubic,
+            child: helperText != null && helperText.isNotEmpty
+                ? Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        helperText,
+                        textAlign: TextAlign.center,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: ExpenseSheetPalette.secondaryText,
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                  )
+                : const SizedBox.shrink(),
+          ),
+          Semantics(
+            enabled: !isDisabled,
+            button: true,
+            child: isDisabled
+                ? button
+                : PressableScale(
+                    enableHaptics: false,
+                    child: button,
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 class _MainParticipantRow extends StatelessWidget {
@@ -1966,67 +2177,80 @@ class _MainParticipantRow extends StatelessWidget {
     return InkWell(
       borderRadius: BorderRadius.circular(14),
       onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 7, horizontal: 2),
-        child: Row(
-          children: [
-            _NavyAvatar(name: avatarName, highlighted: selected),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(
-                name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
-                  color: selected
-                      ? ExpenseSheetPalette.primaryText
-                      : ExpenseSheetPalette.mutedText,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+          child: Row(
+            children: [
+              _NavyAvatar(name: avatarName, highlighted: selected),
+              const SizedBox(width: 11),
+              Expanded(
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: selected ? FontWeight.w500 : FontWeight.w400,
+                    color: selected
+                        ? ExpenseSheetPalette.primaryText
+                        : ExpenseSheetPalette.mutedText,
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 8),
-            AnimatedOpacity(
-              duration: reduce ? Duration.zero : const Duration(milliseconds: 180),
-              opacity: selected ? 1.0 : 0.35,
-              child: Text(
-                amount.formatted,
-                style: const TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w600,
-                  color: ExpenseSheetPalette.primaryText,
-                  fontFeatures: [FontFeature.tabularFigures()],
+              const SizedBox(width: 8),
+              AnimatedOpacity(
+                duration:
+                    reduce ? Duration.zero : const Duration(milliseconds: 180),
+                opacity: selected ? 1.0 : 0.35,
+                child: AnimatedMoneyText(
+                  money: amount,
+                  animateFromZeroOnMount: false,
+                  duration: reduce
+                      ? Duration.zero
+                      : const Duration(milliseconds: 220),
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: ExpenseSheetPalette.primaryText,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
-            ),
-            const SizedBox(width: 10),
-            AnimatedContainer(
-              duration: reduce ? Duration.zero : const Duration(milliseconds: 180),
-              width: 24,
-              height: 24,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: selected
-                    ? ExpenseSheetPalette.primaryAction
-                    : Colors.transparent,
-                border: Border.all(
+              const SizedBox(width: 10),
+              AnimatedContainer(
+                duration:
+                    reduce ? Duration.zero : const Duration(milliseconds: 180),
+                width: 24,
+                height: 24,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
                   color: selected
                       ? ExpenseSheetPalette.primaryAction
-                      : ExpenseSheetPalette.mutedText,
-                  width: 1.6,
+                      : Colors.transparent,
+                  border: Border.all(
+                    color: selected
+                        ? ExpenseSheetPalette.primaryAction
+                        : ExpenseSheetPalette.mutedText,
+                    width: 1.6,
+                  ),
+                ),
+                alignment: Alignment.center,
+                child: AnimatedScale(
+                  scale: selected ? 1.0 : 0.0,
+                  duration:
+                      reduce ? Duration.zero : const Duration(milliseconds: 180),
+                  curve: Curves.easeOutBack,
+                  child: const Icon(
+                    Icons.check_rounded,
+                    size: 15,
+                    color: ExpenseSheetPalette.primaryActionInk,
+                  ),
                 ),
               ),
-              alignment: Alignment.center,
-              child: selected
-                  ? const Icon(
-                      Icons.check_rounded,
-                      size: 15,
-                      color: ExpenseSheetPalette.primaryActionInk,
-                    )
-                  : null,
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -2105,13 +2329,19 @@ class _AnimatedCheckSquare extends StatelessWidget {
                   ),
                 ),
                 alignment: Alignment.center,
-                child: checked
-                    ? const Icon(
-                        Icons.check_rounded,
-                        size: 15,
-                        color: ExpenseSheetPalette.primaryActionInk,
-                      )
-                    : null,
+                child: AnimatedScale(
+                  scale: checked ? 1.0 : 0.0,
+                  duration:
+                      (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
+                          ? Duration.zero
+                          : const Duration(milliseconds: 180),
+                  curve: Curves.easeOutBack,
+                  child: const Icon(
+                    Icons.check_rounded,
+                    size: 15,
+                    color: ExpenseSheetPalette.primaryActionInk,
+                  ),
+                ),
               ),
             ),
           ),
@@ -2276,14 +2506,25 @@ class _ShareStepper extends StatelessWidget {
             ),
             SizedBox(
               width: 30,
-              child: Text(
-                '$count',
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w600,
-                  color: ExpenseSheetPalette.primaryText,
-                  fontFeatures: [FontFeature.tabularFigures()],
+              child: AnimatedSwitcher(
+                duration:
+                    (MediaQuery.maybeDisableAnimationsOf(context) ?? false)
+                        ? Duration.zero
+                        : const Duration(milliseconds: 140),
+                transitionBuilder: (child, anim) => ScaleTransition(
+                  scale: Tween<double>(begin: 0.85, end: 1.0).animate(anim),
+                  child: FadeTransition(opacity: anim, child: child),
+                ),
+                child: Text(
+                  '$count',
+                  key: ValueKey('share_cnt_$count'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w600,
+                    color: ExpenseSheetPalette.primaryText,
+                    fontFeatures: [FontFeature.tabularFigures()],
+                  ),
                 ),
               ),
             ),

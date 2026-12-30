@@ -378,24 +378,39 @@ class _SettleDebtSheetState extends State<_SettleDebtSheet>
     }
   }
 
-  Future<void> _recordSettlement() async {
-    if (_isSubmitting) return;
+  String? get _validationError {
+    if (widget.workspaceId.trim().isEmpty) {
+      return 'Select a valid workspace before settling.';
+    }
+    if (widget.transfer.fromPersonId.trim().isEmpty ||
+        widget.transfer.toPersonId.trim().isEmpty ||
+        widget.transfer.fromPersonId == widget.transfer.toPersonId) {
+      return 'Settlement payment direction is invalid.';
+    }
+    if (widget.transfer.amount.paisa <= 0) {
+      return 'This balance is already settled.';
+    }
     final amount = _enteredAmount;
     if (amount == null || amount.isZero || amount.isNegative) {
-      setState(() {
-        _inlineError = 'Enter a valid positive repayment amount.';
-        _shakeTrigger++;
-      });
-      return;
+      return 'Enter a valid positive repayment amount.';
     }
     if (amount.paisa > widget.transfer.amount.paisa) {
+      return 'Repayment cannot exceed ${widget.transfer.amount.formatted}.';
+    }
+    return null;
+  }
+
+  Future<void> _recordSettlement() async {
+    if (_isSubmitting) return;
+    final err = _validationError;
+    if (err != null) {
       setState(() {
-        _inlineError =
-            'Repayment cannot exceed ${widget.transfer.amount.formatted}.';
+        _inlineError = err;
         _shakeTrigger++;
       });
       return;
     }
+    final amount = _enteredAmount!;
 
     final txRepo = context.read<ITransactionRepository>();
     final setRepo = context.read<ISettlementRepository>();
@@ -487,6 +502,9 @@ class _SettleDebtSheetState extends State<_SettleDebtSheet>
       widget.transfer.toPersonName,
     );
     final remainingMoney = Money.fromPaisa(_remainingPaisa);
+    final liveError = _validationError;
+    final visibleError = _inlineError ?? (!_isFullAmount ? liveError : null);
+    final canConfirm = liveError == null && !_isSubmitting;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -741,18 +759,33 @@ class _SettleDebtSheetState extends State<_SettleDebtSheet>
                         ),
                       ),
                     ),
-                    SynchronizedMoneyText(
-                      timeline: _remainingTimeline,
-                      balanceKey: 'settle:remaining',
-                      target: remainingMoney,
-                      style: TextStyle(
-                        fontSize: 14.5,
-                        fontWeight: FontWeight.w600,
-                        color: remainingMoney.isZero
-                            ? ExpenseSheetPalette.mintSuccess
-                            : ExpenseSheetPalette.primaryText,
+                    if (!_isFullAmount &&
+                        _enteredAmount != null &&
+                        _enteredAmount!.paisa > widget.transfer.amount.paisa)
+                      Text(
+                        'Exceeds by ${Money.fromPaisa(_enteredAmount!.paisa - widget.transfer.amount.paisa).formatted}',
+                        style: const TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                          color: ExpenseSheetPalette.coralDebt,
+                          fontFeatures: [FontFeature.tabularFigures()],
+                        ),
+                      )
+                    else
+                      SynchronizedMoneyText(
+                        timeline: _remainingTimeline,
+                        balanceKey: 'settle:remaining',
+                        target: remainingMoney,
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: liveError != null
+                              ? ExpenseSheetPalette.secondaryText
+                              : remainingMoney.isZero
+                                  ? ExpenseSheetPalette.mintSuccess
+                                  : ExpenseSheetPalette.primaryText,
+                        ),
                       ),
-                    ),
                   ],
                 ),
                 const SizedBox(height: 14),
@@ -855,40 +888,78 @@ class _SettleDebtSheetState extends State<_SettleDebtSheet>
                   ),
                 ),
 
-                if (_inlineError != null) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    _inlineError!,
-                    style: const TextStyle(
-                      fontSize: 12.5,
-                      color: ExpenseSheetPalette.errorRed,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 160),
+                  curve: Curves.easeOutCubic,
+                  child: visibleError != null
+                      ? Padding(
+                          padding: const EdgeInsets.only(top: 10),
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Row(
+                              children: [
+                                const Icon(
+                                  Icons.error_outline_rounded,
+                                  size: 16,
+                                  color: ExpenseSheetPalette.coralDebt,
+                                ),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    visibleError,
+                                    style: const TextStyle(
+                                      fontSize: 12.5,
+                                      color: ExpenseSheetPalette.coralDebt,
+                                      fontWeight: FontWeight.w500,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
               ],
             ),
           ),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 8, 20, 16),
-          child: PressableScale(
-            enableHaptics: false,
+        Container(
+          decoration: const BoxDecoration(
+            color: ExpenseSheetPalette.sheetBackground,
+            border: Border(
+              top: BorderSide(color: ExpenseSheetPalette.subtleBorder, width: 1),
+            ),
+          ),
+          padding: const EdgeInsets.fromLTRB(20, 10, 20, 14),
+          child: Semantics(
+            enabled: canConfirm,
+            button: true,
             child: SizedBox(
               width: double.infinity,
-              height: 54,
+              height: 52,
               child: FilledButton(
                 key: SettleDebtKeys.confirmButton,
-                onPressed: _isSubmitting ? null : _recordSettlement,
+                onPressed: canConfirm ? _recordSettlement : null,
                 style: FilledButton.styleFrom(
                   backgroundColor: ExpenseSheetPalette.primaryAction,
                   foregroundColor: ExpenseSheetPalette.primaryActionInk,
+                  disabledBackgroundColor:
+                      ExpenseSheetPalette.disabledActionFill,
+                  disabledForegroundColor:
+                      ExpenseSheetPalette.disabledActionText,
+                  side: !canConfirm && !_isSubmitting
+                      ? const BorderSide(
+                          color: ExpenseSheetPalette.disabledActionBorder,
+                          width: 0.9,
+                        )
+                      : BorderSide.none,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(16),
                   ),
                   textStyle: const TextStyle(
                     fontFamily: AppTheme.fontFamily,
-                    fontSize: 16,
+                    fontSize: 15.5,
                     fontWeight: FontWeight.w600,
                   ),
                 ),
@@ -898,7 +969,7 @@ class _SettleDebtSheetState extends State<_SettleDebtSheet>
                         height: 20,
                         child: CircularProgressIndicator(
                           strokeWidth: 2.2,
-                          color: ExpenseSheetPalette.primaryActionInk,
+                          color: ExpenseSheetPalette.disabledActionText,
                         ),
                       )
                     : const Text('Confirm settlement'),

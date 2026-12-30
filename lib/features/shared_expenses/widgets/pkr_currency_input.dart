@@ -236,10 +236,10 @@ class _ExpenseAmountPanelState extends State<ExpenseAmountPanel> {
       child: AnimatedContainer(
         duration: reduce ? Duration.zero : const Duration(milliseconds: 180),
         curve: Curves.easeOutCubic,
-        padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
         decoration: BoxDecoration(
           gradient: ExpenseSheetPalette.amountPanelGradient,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: borderColor,
             width: _focused || widget.hasError ? 1.3 : 1.0,
@@ -262,7 +262,7 @@ class _ExpenseAmountPanelState extends State<ExpenseAmountPanel> {
                     const Text(
                       'Rs ',
                       style: TextStyle(
-                        fontSize: 32,
+                        fontSize: 28,
                         fontWeight: FontWeight.w600,
                         color: ExpenseSheetPalette.primaryText,
                         letterSpacing: -0.6,
@@ -270,7 +270,7 @@ class _ExpenseAmountPanelState extends State<ExpenseAmountPanel> {
                     ),
                     IntrinsicWidth(
                       child: ConstrainedBox(
-                        constraints: const BoxConstraints(minWidth: 36),
+                        constraints: const BoxConstraints(minWidth: 32),
                         child: TextField(
                           key: widget.fieldKey,
                           controller: widget.controller,
@@ -281,7 +281,7 @@ class _ExpenseAmountPanelState extends State<ExpenseAmountPanel> {
                           inputFormatters: const [PkrCurrencyInputFormatter()],
                           cursorColor: ExpenseSheetPalette.primaryAction,
                           style: const TextStyle(
-                            fontSize: 34,
+                            fontSize: 31,
                             fontWeight: FontWeight.w700,
                             letterSpacing: -0.9,
                             color: ExpenseSheetPalette.primaryText,
@@ -293,10 +293,10 @@ class _ExpenseAmountPanelState extends State<ExpenseAmountPanel> {
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
                             filled: false,
-                            contentPadding: EdgeInsets.symmetric(vertical: 2),
+                            contentPadding: EdgeInsets.symmetric(vertical: 1),
                             hintText: '0',
                             hintStyle: TextStyle(
-                              fontSize: 34,
+                              fontSize: 31,
                               fontWeight: FontWeight.w700,
                               color: Color(0x66F4F7FB),
                             ),
@@ -347,10 +347,10 @@ class ReadOnlyAmountHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
       decoration: BoxDecoration(
         gradient: ExpenseSheetPalette.amountPanelGradient,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(16),
         border: Border.all(
           color: ExpenseSheetPalette.selectedBorder.withValues(alpha: 0.72),
         ),
@@ -364,9 +364,9 @@ class ReadOnlyAmountHeader extends StatelessWidget {
               amount.formatted,
               maxLines: 1,
               style: const TextStyle(
-                fontSize: 34,
+                fontSize: 30,
                 fontWeight: FontWeight.w700,
-                letterSpacing: -0.9,
+                letterSpacing: -0.8,
                 color: ExpenseSheetPalette.primaryText,
                 fontFeatures: [FontFeature.tabularFigures()],
               ),

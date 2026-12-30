@@ -10,6 +10,9 @@ abstract final class ExpenseSheetPalette {
   static const Color selectedBorder = Color(0xFF315574);
   static const Color primaryAction = Color(0xFF79B9FA);
   static const Color primaryActionInk = Color(0xFF06101B);
+  static const Color disabledActionFill = Color(0xFF232830);
+  static const Color disabledActionBorder = Color(0x1FFFFFFF);
+  static const Color disabledActionText = Color(0xFF7D8999);
   static const Color primaryText = Color(0xFFF4F7FB);
   static const Color secondaryText = Color(0xFF9AA6B5);
   static const Color mutedText = Color(0xFF6F7B8A);

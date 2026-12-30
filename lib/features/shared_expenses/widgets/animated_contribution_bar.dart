@@ -158,9 +158,9 @@ class _AnimatedContributionBarState extends State<AnimatedContributionBar>
               borderRadius: BorderRadius.circular(widget.height / 2),
               border: Border.all(
                 color: isOverAllocated
-                    ? ExpenseSheetPalette.errorRed.withValues(alpha: 0.7)
+                    ? ExpenseSheetPalette.coralDebt.withValues(alpha: 0.85)
                     : ExpenseSheetPalette.standardBorder,
-                width: isOverAllocated ? 1.2 : 0.8,
+                width: isOverAllocated ? 1.3 : 0.8,
               ),
             ),
             child: LayoutBuilder(
@@ -169,6 +169,13 @@ class _AnimatedContributionBarState extends State<AnimatedContributionBar>
                 if (trackW <= 0 || items.isEmpty) {
                   return const SizedBox.expand();
                 }
+
+                // Reserve a crisp 4px coral excess marker cap on the right edge
+                // when over-allocated — preserving pure graduated blue segments.
+                const excessMarkerW = 4.0;
+                final usableW = isOverAllocated
+                    ? (trackW - excessMarkerW).clamp(0.0, trackW)
+                    : trackW;
 
                 final rawFracs = items.map((seg) {
                   final a = _startFractions[seg.id] ?? 0.0;
@@ -183,11 +190,15 @@ class _AnimatedContributionBarState extends State<AnimatedContributionBar>
                 final widths = <double>[];
                 var used = 0.0;
                 for (var i = 0; i < rawFracs.length; i++) {
-                  final w = (rawFracs[i] * scale * trackW).clamp(0.0, trackW - used);
+                  final w = (rawFracs[i] * scale * usableW)
+                      .clamp(0.0, usableW - used);
                   widths.add(w);
                   used += w;
                 }
-                final remainderW = (trackW - used).clamp(0.0, trackW);
+                final remainderW = (usableW - used).clamp(0.0, usableW);
+                final denom = widget.totalPaisa > 0
+                    ? widget.totalPaisa
+                    : (activeSum > 0 ? activeSum : 1);
 
                 return Row(
                   children: [
@@ -197,14 +208,10 @@ class _AnimatedContributionBarState extends State<AnimatedContributionBar>
                           width: widths[i],
                           height: double.infinity,
                           decoration: BoxDecoration(
-                            color: isOverAllocated
-                                ? Color.lerp(
-                                    items[i].color,
-                                    ExpenseSheetPalette.errorRed,
-                                    0.45,
-                                  )
-                                : items[i].color,
-                            border: i < items.length - 1 || remainderW > 0.5
+                            color: items[i].color,
+                            border: i < items.length - 1 ||
+                                    remainderW > 0.5 ||
+                                    isOverAllocated
                                 ? const Border(
                                     right: BorderSide(
                                       color: ExpenseSheetPalette.trackBackground,
@@ -214,24 +221,29 @@ class _AnimatedContributionBarState extends State<AnimatedContributionBar>
                                 : null,
                           ),
                           alignment: Alignment.center,
+                          padding: const EdgeInsets.symmetric(horizontal: 2),
                           child: widths[i] >= 28 && widget.height >= 24
-                              ? Text(
-                                  items[i].displayPct ??
-                                      '${((items[i].amountPaisa / (widget.totalPaisa > 0 ? widget.totalPaisa : activeSum)) * 100).round()}%',
-                                  maxLines: 1,
-                                  style: TextStyle(
-                                    fontSize: widths[i] >= 52
-                                        ? 12
-                                        : widths[i] >= 36
-                                            ? 10.5
-                                            : 9.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: i == 0 && !isOverAllocated
-                                        ? ExpenseSheetPalette.primaryActionInk
-                                        : ExpenseSheetPalette.primaryText,
-                                    fontFeatures: const [
-                                      FontFeature.tabularFigures(),
-                                    ],
+                              ? FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: Text(
+                                    _resolveSegmentLabel(
+                                      items[i],
+                                      denom,
+                                      widths[i],
+                                    ),
+                                    maxLines: 1,
+                                    style: TextStyle(
+                                      fontSize: widths[i] >= 52
+                                          ? 12
+                                          : widths[i] >= 36
+                                              ? 10.5
+                                              : 9.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: _contrastInkFor(items[i].color),
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
                                   ),
                                 )
                               : null,
@@ -242,6 +254,12 @@ class _AnimatedContributionBarState extends State<AnimatedContributionBar>
                         height: double.infinity,
                         color: const Color(0xFF1A222C),
                       ),
+                    if (isOverAllocated)
+                      Container(
+                        width: excessMarkerW,
+                        height: double.infinity,
+                        color: ExpenseSheetPalette.coralDebt,
+                      ),
                   ],
                 );
               },
@@ -251,4 +269,28 @@ class _AnimatedContributionBarState extends State<AnimatedContributionBar>
       ),
     );
   }
+
+  /// Formats percentage labels accurately without mutating underlying allocations:
+  /// e.g. equal thirds display `33.3%` where width permits instead of `33%`.
+  static String _resolveSegmentLabel(
+    ContributionSegment seg,
+    int denomPaisa,
+    double segmentWidth,
+  ) {
+    if (seg.displayPct != null) return seg.displayPct!;
+    if (denomPaisa <= 0 || seg.amountPaisa <= 0) return '0%';
+    final pct = (seg.amountPaisa / denomPaisa) * 100.0;
+    final nearestInt = pct.round();
+    final fracError = (pct - nearestInt).abs();
+    if (fracError >= 0.05 && segmentWidth >= 42) {
+      final oneDec = pct.toStringAsFixed(1);
+      return oneDec.endsWith('.0') ? '$nearestInt%' : '$oneDec%';
+    }
+    return '$nearestInt%';
+  }
+
+  static Color _contrastInkFor(Color fill) =>
+      fill.computeLuminance() > 0.36
+          ? ExpenseSheetPalette.primaryActionInk
+          : ExpenseSheetPalette.primaryText;
 }
