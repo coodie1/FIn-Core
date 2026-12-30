@@ -33,122 +33,154 @@ class SharedWorkspaceHeader extends StatelessWidget {
     final t = AppTheme.tokensOf(context);
     final monthLabel = DateFormat('MMM yyyy').format(selectedMonth);
     final isCompact = MediaQuery.sizeOf(context).width < 340;
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    final isLargeText = textScale >= 1.5;
+    final stackHeader = isLargeText;
+
+    final workspaceSelector = Semantics(
+      button: true,
+      label: 'Switch workspace, currently $workspaceName',
+      child: InkWell(
+        key: SharedWorkspaceKeys.workspaceSelectorButton,
+        onTap: onWorkspaceTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 2),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: isLargeText
+                    ? CrossAxisAlignment.start
+                    : CrossAxisAlignment.center,
+                children: [
+                  Flexible(
+                    child: Text(
+                      workspaceName,
+                      maxLines: isLargeText ? 2 : 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: isCompact
+                            ? 18
+                            : isLargeText
+                                ? 19
+                                : 22,
+                        fontWeight: FontWeight.w600,
+                        letterSpacing: -0.45,
+                        color: t.textPrimary,
+                        height: 1.15,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Padding(
+                    padding: EdgeInsets.only(top: isLargeText ? 3 : 0),
+                    child: Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 20,
+                      color: t.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 3),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.people_outline_rounded,
+                    size: 14,
+                    color: t.textMuted,
+                  ),
+                  const SizedBox(width: 5),
+                  Flexible(
+                    child: Text(
+                      participantSubtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: t.textMuted,
+                        fontWeight: FontWeight.w400,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    final monthButton = Semantics(
+      button: true,
+      label: 'Select month, currently $monthLabel',
+      child: InkWell(
+        key: SharedWorkspaceKeys.monthSelectorButton,
+        onTap: onMonthTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
+          decoration: BoxDecoration(
+            color: t.cardBackground,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: t.borderStandard),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.calendar_today_outlined,
+                size: 14,
+                color: t.textSecondary,
+              ),
+              const SizedBox(width: 7),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    monthLabel,
+                    maxLines: 1,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w500,
+                      color: t.textPrimary,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
 
     return Padding(
       key: SharedWorkspaceKeys.header,
       padding: EdgeInsets.fromLTRB(horizontalPadding, 10, horizontalPadding, 8),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            child: Semantics(
-              button: true,
-              label: 'Switch workspace, currently $workspaceName',
-              child: InkWell(
-                key: SharedWorkspaceKeys.workspaceSelectorButton,
-                onTap: onWorkspaceTap,
-                borderRadius: BorderRadius.circular(10),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(
-                            child: Text(
-                              workspaceName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: isCompact ? 18 : 22,
-                                fontWeight: FontWeight.w600,
-                                letterSpacing: -0.45,
-                                color: t.textPrimary,
-                                height: 1.15,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 4),
-                          Icon(
-                            Icons.keyboard_arrow_down_rounded,
-                            size: 20,
-                            color: t.textSecondary,
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 3),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.people_outline_rounded,
-                            size: 14,
-                            color: t.textMuted,
-                          ),
-                          const SizedBox(width: 5),
-                          Flexible(
-                            child: Text(
-                              participantSubtitle,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12.5,
-                                color: t.textMuted,
-                                fontWeight: FontWeight.w400,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+      child: stackHeader
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                workspaceSelector,
+                const SizedBox(height: 8),
+                monthButton,
+              ],
+            )
+          : Row(
+              crossAxisAlignment: isLargeText
+                  ? CrossAxisAlignment.start
+                  : CrossAxisAlignment.center,
+              children: [
+                Expanded(child: workspaceSelector),
+                const SizedBox(width: 10),
+                monthButton,
+              ],
             ),
-          ),
-          const SizedBox(width: 10),
-          Semantics(
-            button: true,
-            label: 'Select month, currently $monthLabel',
-            child: InkWell(
-              key: SharedWorkspaceKeys.monthSelectorButton,
-              onTap: onMonthTap,
-              borderRadius: BorderRadius.circular(12),
-              child: Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 11, vertical: 8),
-                decoration: BoxDecoration(
-                  color: t.cardBackground,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: t.borderStandard),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(
-                      Icons.calendar_today_outlined,
-                      size: 14,
-                      color: t.textSecondary,
-                    ),
-                    const SizedBox(width: 7),
-                    Text(
-                      monthLabel,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w500,
-                        color: t.textPrimary,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        ],
-      ),
     );
   }
 }

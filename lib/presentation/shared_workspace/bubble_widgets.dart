@@ -500,6 +500,9 @@ class ParticipantBalanceListView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = AppTheme.tokensOf(context);
+    final stackAmount =
+        MediaQuery.textScalerOf(context).scale(1.0) >= 1.5 ||
+            MediaQuery.sizeOf(context).width < 340;
     return Material(
       color: t.cardBackground,
       clipBehavior: Clip.antiAlias,
@@ -519,49 +522,97 @@ class ParticipantBalanceListView extends StatelessWidget {
             ParticipantStandingKind.negative => t.payable,
             ParticipantStandingKind.settled => t.success,
           };
-          return ListTile(
+          final trailing = p.standing == ParticipantStandingKind.settled
+              ? Icon(
+                  Icons.check_circle_outline_rounded,
+                  size: 18,
+                  color: accent,
+                )
+              : Text(
+                  p.displayAmount.formatted,
+                  maxLines: 1,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w600,
+                    color: accent,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                );
+          return InkWell(
             key: SharedWorkspaceKeys.roommateBubble(p.personId),
             onTap: () => onParticipantTap(p),
-            leading: CircleAvatar(
-              radius: 18,
-              backgroundColor: accent.withValues(alpha: 0.16),
-              child: Text(
-                avatarInitials(p.avatarSourceName),
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w600,
-                  color: accent,
-                ),
-              ),
-            ),
-            title: Text(
-              p.isUnnamedPlaceholder
-                  ? '${p.displayName} (unnamed)'
-                  : p.displayName,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-                color: p.isUnnamedPlaceholder ? t.warning : t.textPrimary,
-              ),
-            ),
-            subtitle: Text(
-              p.statusLabel,
-              style: TextStyle(fontSize: 12, color: t.textMuted),
-            ),
-            trailing: p.standing == ParticipantStandingKind.settled
-                ? Icon(Icons.check_circle_outline_rounded,
-                    size: 18, color: accent)
-                : Text(
-                    p.displayAmount.formatted,
-                    style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                      color: accent,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              child: Row(
+                crossAxisAlignment: stackAmount
+                    ? CrossAxisAlignment.start
+                    : CrossAxisAlignment.center,
+                children: [
+                  CircleAvatar(
+                    radius: 18,
+                    backgroundColor: accent.withValues(alpha: 0.16),
+                    child: Text(
+                      avatarInitials(p.avatarSourceName),
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: accent,
+                      ),
                     ),
                   ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          p.isUnnamedPlaceholder
+                              ? '${p.displayName} (unnamed)'
+                              : p.displayName,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: p.isUnnamedPlaceholder
+                                ? t.warning
+                                : t.textPrimary,
+                            height: 1.2,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          p.statusLabel,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: t.textMuted),
+                        ),
+                        if (stackAmount) ...[
+                          const SizedBox(height: 4),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: trailing,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (!stackAmount) ...[
+                    const SizedBox(width: 10),
+                    Flexible(
+                      flex: 0,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: trailing,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           );
         },
       ),
@@ -583,6 +634,9 @@ class ExpenseCategoryListView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = AppTheme.tokensOf(context);
+    final stackAmount =
+        MediaQuery.textScalerOf(context).scale(1.0) >= 1.5 ||
+            MediaQuery.sizeOf(context).width < 340;
     return Material(
       color: t.cardBackground,
       clipBehavior: Clip.antiAlias,
@@ -597,43 +651,86 @@ class ExpenseCategoryListView extends StatelessWidget {
         separatorBuilder: (_, __) => Divider(height: 1, color: t.borderSubtle),
         itemBuilder: (_, idx) {
           final c = categories[idx];
-          return ListTile(
+          final amount = Text(
+            c.totalAmount.formatted,
+            maxLines: 1,
+            style: TextStyle(
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+              color: t.textPrimary,
+              fontFeatures: const [FontFeature.tabularFigures()],
+            ),
+          );
+          return InkWell(
             key: SharedWorkspaceKeys.expenseBubble(c.id),
             onTap: () => onCategoryTap(c),
-            leading: Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: t.interactiveBlue.withValues(alpha: 0.14),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(
-                iconForSharedCategory(c.name),
-                size: 18,
-                color: t.lightBlue,
-              ),
-            ),
-            title: Text(
-              c.name,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w500,
-                color: t.textPrimary,
-              ),
-            ),
-            subtitle: Text(
-              '${c.percentageLabel} · ${c.expenses.length} ${c.expenses.length == 1 ? 'expense' : 'expenses'}',
-              style: TextStyle(fontSize: 12, color: t.textMuted),
-            ),
-            trailing: Text(
-              c.totalAmount.formatted,
-              style: TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: t.textPrimary,
-                fontFeatures: const [FontFeature.tabularFigures()],
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+              child: Row(
+                crossAxisAlignment: stackAmount
+                    ? CrossAxisAlignment.start
+                    : CrossAxisAlignment.center,
+                children: [
+                  Container(
+                    width: 36,
+                    height: 36,
+                    decoration: BoxDecoration(
+                      color: t.interactiveBlue.withValues(alpha: 0.14),
+                      shape: BoxShape.circle,
+                    ),
+                    child: Icon(
+                      iconForSharedCategory(c.name),
+                      size: 18,
+                      color: t.lightBlue,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          c.name,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: t.textPrimary,
+                            height: 1.2,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${c.percentageLabel} · ${c.expenses.length} ${c.expenses.length == 1 ? 'expense' : 'expenses'}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 12, color: t.textMuted),
+                        ),
+                        if (stackAmount) ...[
+                          const SizedBox(height: 4),
+                          FittedBox(
+                            fit: BoxFit.scaleDown,
+                            alignment: Alignment.centerLeft,
+                            child: amount,
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                  if (!stackAmount) ...[
+                    const SizedBox(width: 10),
+                    Flexible(
+                      flex: 0,
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerRight,
+                        child: amount,
+                      ),
+                    ),
+                  ],
+                ],
               ),
             ),
           );

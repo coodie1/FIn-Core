@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import '../../core/domain/money.dart';
 import '../../features/shared_expenses/shared_workspace_dashboard_calculator.dart';
+import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import 'shared_workspace_keys.dart';
 
@@ -84,8 +85,10 @@ class WorkspaceExpenseSummary extends StatelessWidget {
           FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text(
-              data.monthTotalExpenses.formatted,
+            child: AnimatedMoneyText(
+              money: data.monthTotalExpenses,
+              animateFromZeroOnMount: false,
+              duration: const Duration(milliseconds: 420),
               style: TextStyle(
                 fontSize: 32,
                 fontWeight: FontWeight.w600,
@@ -109,19 +112,19 @@ class WorkspaceExpenseSummary extends StatelessWidget {
                   children: [
                     _StackedMetricRow(
                       label: 'Your share',
-                      value: data.userMonthShare.formatted,
+                      money: data.userMonthShare,
                       valueColor: t.receivable,
                     ),
                     const SizedBox(height: 8),
                     _StackedMetricRow(
                       label: 'You paid',
-                      value: data.userMonthPaid.formatted,
+                      money: data.userMonthPaid,
                       valueColor: t.receivable,
                     ),
                     const SizedBox(height: 8),
                     _StackedMetricRow(
                       label: thirdLabel,
-                      value: thirdValue.formatted,
+                      money: thirdValue,
                       valueColor: thirdColor,
                     ),
                   ],
@@ -133,7 +136,7 @@ class WorkspaceExpenseSummary extends StatelessWidget {
                     Expanded(
                       child: _SummaryMetric(
                         label: 'Your share',
-                        value: data.userMonthShare.formatted,
+                        money: data.userMonthShare,
                         valueColor: t.receivable,
                       ),
                     ),
@@ -141,7 +144,7 @@ class WorkspaceExpenseSummary extends StatelessWidget {
                     Expanded(
                       child: _SummaryMetric(
                         label: 'You paid',
-                        value: data.userMonthPaid.formatted,
+                        money: data.userMonthPaid,
                         valueColor: t.receivable,
                       ),
                     ),
@@ -149,7 +152,7 @@ class WorkspaceExpenseSummary extends StatelessWidget {
                     Expanded(
                       child: _SummaryMetric(
                         label: thirdLabel,
-                        value: thirdValue.formatted,
+                        money: thirdValue,
                         valueColor: thirdColor,
                       ),
                     ),
@@ -259,8 +262,10 @@ class _WorkspaceSettlementSummaryState
           FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text(
-              headlineAmount.formatted,
+            child: AnimatedMoneyText(
+              money: headlineAmount,
+              animateFromZeroOnMount: false,
+              duration: const Duration(milliseconds: 420),
               style: TextStyle(
                 fontSize: 32,
                 fontWeight: FontWeight.w600,
@@ -321,8 +326,10 @@ class _WorkspaceSettlementSummaryState
                                 ),
                               ),
                             ),
-                            Text(
-                              p.displayAmount.formatted,
+                            AnimatedMoneyText(
+                              money: p.displayAmount,
+                              animateFromZeroOnMount: false,
+                              duration: const Duration(milliseconds: 420),
                               style: TextStyle(
                                 fontSize: 14.5,
                                 fontWeight: FontWeight.w600,
@@ -391,8 +398,10 @@ class _CounterpartyTile extends StatelessWidget {
         FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
-          child: Text(
-            participant.displayAmount.formatted,
+          child: AnimatedMoneyText(
+            money: participant.displayAmount,
+            animateFromZeroOnMount: false,
+            duration: const Duration(milliseconds: 420),
             style: TextStyle(
               fontSize: 17,
               fontWeight: FontWeight.w600,
@@ -409,12 +418,12 @@ class _CounterpartyTile extends StatelessWidget {
 class _SummaryMetric extends StatelessWidget {
   const _SummaryMetric({
     required this.label,
-    required this.value,
+    required this.money,
     required this.valueColor,
   });
 
   final String label;
-  final String value;
+  final Money money;
   final Color valueColor;
 
   @override
@@ -439,8 +448,10 @@ class _SummaryMetric extends StatelessWidget {
           FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerLeft,
-            child: Text(
-              value,
+            child: AnimatedMoneyText(
+              money: money,
+              animateFromZeroOnMount: false,
+              duration: const Duration(milliseconds: 420),
               style: TextStyle(
                 fontSize: 15.5,
                 fontWeight: FontWeight.w600,
@@ -458,12 +469,12 @@ class _SummaryMetric extends StatelessWidget {
 class _StackedMetricRow extends StatelessWidget {
   const _StackedMetricRow({
     required this.label,
-    required this.value,
+    required this.money,
     required this.valueColor,
   });
 
   final String label;
-  final String value;
+  final Money money;
   final Color valueColor;
 
   @override
@@ -482,8 +493,10 @@ class _StackedMetricRow extends StatelessWidget {
           child: FittedBox(
             fit: BoxFit.scaleDown,
             alignment: Alignment.centerRight,
-            child: Text(
-              value,
+            child: AnimatedMoneyText(
+              money: money,
+              animateFromZeroOnMount: false,
+              duration: const Duration(milliseconds: 420),
               style: TextStyle(
                 fontSize: 15.5,
                 fontWeight: FontWeight.w600,

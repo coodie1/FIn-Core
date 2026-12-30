@@ -1,10 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../../core/domain/entities.dart';
 import '../../features/shared_expenses/shared_expense_calc_engine.dart';
 import '../../features/shared_expenses/shared_workspace_dashboard_calculator.dart';
 import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import 'bubble_widgets.dart';
+import 'morphing_bubble_canvas.dart';
 import 'shared_workspace_header.dart';
 import 'shared_workspace_keys.dart';
 import 'shared_workspace_sheets.dart';
@@ -66,8 +68,9 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
   late SharedWorkspaceTab _selectedTab;
   late DateTime _selectedMonth;
   bool _showListView = false;
-  bool _hasEntered = false;
   late SharedWorkspaceDashboardData _data;
+  Map<String, ParticipantStandingKind> _previousStandingById = {};
+  Set<String> _newlySettledIds = const {};
 
   @override
   void initState() {
@@ -75,20 +78,22 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
     _selectedTab = widget.initialTab;
     final base = widget.initialMonth ?? DateTime.now();
     _selectedMonth = DateTime(base.year, base.month);
-    _recompute();
+    _recompute(isInitial: true);
   }
 
   @override
   void didUpdateWidget(covariant SharedWorkspaceDashboard oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.workspace.id != widget.workspace.id) {
-      _hasEntered = false;
+    final switchedWorkspace = oldWidget.workspace.id != widget.workspace.id;
+    if (switchedWorkspace) {
       _showListView = false;
+      _previousStandingById = {};
+      _newlySettledIds = const {};
     }
-    _recompute();
+    _recompute(isInitial: switchedWorkspace);
   }
 
-  void _recompute() {
+  void _recompute({bool isInitial = false}) {
     _data = SharedWorkspaceDashboardCalculator.compute(
       workspace: widget.workspace,
       selectedMonth: _selectedMonth,
@@ -98,6 +103,34 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
       settlements: widget.settlements,
       currentUserPersonId: widget.currentUserPersonId,
     );
+
+    final nextStandings = <String, ParticipantStandingKind>{
+      for (final p in _data.participants) p.personId: p.standing,
+    };
+
+    if (isInitial) {
+      _newlySettledIds = const {};
+    } else {
+      final newlySettled = <String>{};
+      for (final p in _data.participants) {
+        final prev = _previousStandingById[p.personId];
+        if (prev != null &&
+            prev != ParticipantStandingKind.settled &&
+            p.standing == ParticipantStandingKind.settled) {
+          newlySettled.add(p.personId);
+        }
+      }
+      if (newlySettled.isNotEmpty) {
+        _newlySettledIds = newlySettled;
+        HapticFeedback.mediumImpact();
+      } else {
+        // Keep ids only while participant stays settled; clear if balance re-opens.
+        _newlySettledIds = _newlySettledIds
+            .where((id) => nextStandings[id] == ParticipantStandingKind.settled)
+            .toSet();
+      }
+    }
+    _previousStandingById = nextStandings;
   }
 
   Future<void> _pickMonth() async {
@@ -165,14 +198,16 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
     final reduceMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
 
-    final animateNow = !_hasEntered;
-    if (!_hasEntered) _hasEntered = true;
-
     // Auto-prefer accessible list layout for dense groups or large text scale.
     final isDenseRoommates = _selectedTab == SharedWorkspaceTab.roommates &&
         _data.participants.length > 8;
     final preferListForTextScale = textScale >= 1.65;
     final showList = _showListView || isDenseRoommates || preferListForTextScale;
+    final canShowMorphCanvas = !showList &&
+        ((_selectedTab == SharedWorkspaceTab.expenses &&
+                _data.hasMonthExpenses) ||
+            (_selectedTab == SharedWorkspaceTab.roommates &&
+                _data.participants.isNotEmpty));
     final showListToggle = !_isTrulyEmpty &&
         ((_selectedTab == SharedWorkspaceTab.expenses &&
                 _data.visibleCategories.length > 4) ||
@@ -268,28 +303,27 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
                             ),
                           ),
                         ),
-                      AnimatedSwitcher(
-                        duration: reduceMotion
-                            ? Duration.zero
-                            : AppDurations.navigation,
-                        switchInCurve: AppCurves.enter,
-                        switchOutCurve: AppCurves.exit,
-                        child: _selectedTab == SharedWorkspaceTab.expenses
-                            ? _buildExpensesBody(
-                                key: ValueKey(
-                                  'exp_${_selectedMonth.year}_${_selectedMonth.month}_$showList',
+                      if (canShowMorphCanvas)
+                        _buildPersistentMorphCanvas(chartHeight: chartHeight)
+                      else
+                        AnimatedSwitcher(
+                          duration: reduceMotion
+                              ? Duration.zero
+                              : AppDurations.navigation,
+                          switchInCurve: AppCurves.enter,
+                          switchOutCurve: AppCurves.exit,
+                          child: _selectedTab == SharedWorkspaceTab.expenses
+                              ? _buildExpensesBody(
+                                  key: ValueKey(
+                                    'exp_${_selectedMonth.year}_${_selectedMonth.month}_$showList',
+                                  ),
+                                  showList: showList,
+                                )
+                              : _buildRoommatesBody(
+                                  key: ValueKey('rm_$showList'),
+                                  showList: showList,
                                 ),
-                                showList: showList,
-                                chartHeight: chartHeight,
-                                animateEntrance: animateNow,
-                              )
-                            : _buildRoommatesBody(
-                                key: ValueKey('rm_$showList'),
-                                showList: showList,
-                                chartHeight: chartHeight,
-                                animateEntrance: animateNow,
-                              ),
-                      ),
+                        ),
                       const SizedBox(height: 12),
                       if (_selectedTab == SharedWorkspaceTab.expenses)
                         WorkspaceExpenseSummary(data: _data)
@@ -361,11 +395,34 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
     );
   }
 
+  Widget _buildPersistentMorphCanvas({required double chartHeight}) {
+    final isExpenses = _selectedTab == SharedWorkspaceTab.expenses;
+    final items = isExpenses
+        ? buildExpenseMorphItems(_data.visibleCategories)
+        : buildParticipantMorphItems(
+            _data.participants,
+            newlySettledIds: _newlySettledIds,
+          );
+    final viewTag = isExpenses ? 'expenses' : 'roommates';
+
+    return MorphingBubbleCanvas(
+      key: const ValueKey('shared_workspace_morph_canvas'),
+      items: items,
+      viewTag: viewTag,
+      height: chartHeight,
+      onItemTap: (item) {
+        if (item.isCategory && item.category != null) {
+          _openCategorySheet(item.category!);
+        } else if (!item.isCategory && item.participant != null) {
+          _openParticipantSheet(item.participant!);
+        }
+      },
+    );
+  }
+
   Widget _buildExpensesBody({
     required Key key,
     required bool showList,
-    required double chartHeight,
-    required bool animateEntrance,
   }) {
     final t = AppTheme.tokensOf(context);
     if (!_data.hasMonthExpenses) {
@@ -409,23 +466,11 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
       );
     }
 
-    if (showList) {
-      return KeyedSubtree(
-        key: key,
-        child: ExpenseCategoryListView(
-          categories: _data.allCategories,
-          onCategoryTap: _openCategorySheet,
-        ),
-      );
-    }
-
     return KeyedSubtree(
       key: key,
-      child: ExpenseBubbleChart(
-        categories: _data.visibleCategories,
+      child: ExpenseCategoryListView(
+        categories: _data.allCategories,
         onCategoryTap: _openCategorySheet,
-        height: chartHeight,
-        animateEntrance: animateEntrance,
       ),
     );
   }
@@ -433,8 +478,6 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
   Widget _buildRoommatesBody({
     required Key key,
     required bool showList,
-    required double chartHeight,
-    required bool animateEntrance,
   }) {
     final t = AppTheme.tokensOf(context);
     if (_data.participants.isEmpty) {
@@ -460,23 +503,11 @@ class _SharedWorkspaceDashboardState extends State<SharedWorkspaceDashboard> {
       );
     }
 
-    if (showList) {
-      return KeyedSubtree(
-        key: key,
-        child: ParticipantBalanceListView(
-          participants: _data.participants,
-          onParticipantTap: _openParticipantSheet,
-        ),
-      );
-    }
-
     return KeyedSubtree(
       key: key,
-      child: ParticipantBubbleChart(
+      child: ParticipantBalanceListView(
         participants: _data.participants,
         onParticipantTap: _openParticipantSheet,
-        height: chartHeight,
-        animateEntrance: animateEntrance,
       ),
     );
   }
