@@ -1,6 +1,5 @@
 // ignore_for_file: curly_braces_in_flow_control_structures
 
-import 'dart:ui';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -15,10 +14,6 @@ import '../data/services/data_migration_service.dart';
 import '../data/services/settlement_service.dart';
 import '../data/services/contact_ledger_calculator.dart';
 import '../domain/repositories/repositories.dart';
-import '../features/nlp/rule_based_parser.dart';
-import '../features/nlp/draft_transaction.dart';
-import '../features/nlp/llm_gateway.dart';
-import '../features/nlp/multi_payer_split.dart';
 import '../features/reminders/reminder_service.dart';
 import '../features/reminders/reminder_model.dart';
 import '../features/reminders/reminder_gateway.dart';
@@ -41,6 +36,13 @@ import '../features/auth/auth_dialogs.dart';
 import '../features/workspaces/invitation_dialogs.dart';
 import '../features/workspaces/audit_log_dialog.dart';
 import 'widgets/sync_status_indicator.dart';
+import 'home/floating_nav_bar.dart';
+import 'home/home_dashboard_widgets.dart';
+import 'home/ledger_screen.dart';
+import 'home/more_screen.dart';
+import 'home/people_screen.dart';
+import 'home/record_money_sheet.dart';
+import 'home/reminders_screen.dart';
 
 class UdharApp extends StatefulWidget {
   const UdharApp({super.key});
@@ -51,30 +53,18 @@ class UdharApp extends StatefulWidget {
 
 class _UdharAppState extends State<UdharApp> {
   int _selectedNav = 0;
+  int _sharedInitialSection = 0;
+  bool _hideBalances = false;
+  bool _hasPlayedHomeEntrance = false;
+  int? _lastNetPaisa;
+  int? _lastReceivePaisa;
+  int? _lastPayPaisa;
+  List<Person> _latestPeople = const [];
+  List<Workspace> _latestWorkspaces = const [];
+  List<dynamic>? _cachedSnapshotData;
   String _activeWorkspaceName = 'All workspaces';
-  final _inputController = TextEditingController();
-  final _quickAddKey = GlobalKey();
-  final _ledgerSearchController = TextEditingController();
-  final _parser = RuleBasedParser();
-
-  DraftTransaction? _draft;
-  String? _selectedPersonName;
-  Money? _overrideAmount;
-  NlpIntent? _overrideIntent;
-  bool _saving = false;
   bool _resetting = false;
   bool _erasingDeviceData = false;
-
-  String _ledgerSearchQuery = '';
-  TransactionType? _ledgerFilterType;
-  String _ledgerDateFilter = 'all';
-
-  @override
-  void dispose() {
-    _inputController.dispose();
-    _ledgerSearchController.dispose();
-    super.dispose();
-  }
 
   Widget _buildLockedAccountGate(
     BuildContext context,
@@ -273,45 +263,6 @@ class _UdharAppState extends State<UdharApp> {
     }
   }
 
-  Future<void> _onInputChanged(String text) async {
-    final parsed = text.trim().isEmpty ? null : _parser.parse(text);
-    setState(() {
-      if (parsed == null) {
-        _draft = null;
-        _selectedPersonName = null;
-        _overrideAmount = null;
-        _overrideIntent = null;
-      } else {
-        _draft = parsed;
-        _selectedPersonName = _draft?.personName;
-        _overrideAmount = _draft?.amount;
-        _overrideIntent = _draft?.intent;
-      }
-    });
-    if (parsed == null || parsed.confidence >= 0.6 || !mounted) return;
-    final gateway = context.read<ILlmGateway>();
-    try {
-      final workspaces = await context.read<IWorkspaceRepository>().getAll();
-      final activeId = workspaces
-          .where((workspace) => workspace.name == _activeWorkspaceName)
-          .firstOrNull
-          ?.id;
-      final suggestion =
-          await gateway.parseComplexPrompt(text, activeWorkspaceId: activeId);
-      if (!mounted || _inputController.text.trim() != text.trim()) return;
-      if (suggestion != null) {
-        setState(() {
-          _draft = suggestion;
-          _selectedPersonName = suggestion.personName;
-          _overrideAmount = suggestion.amount;
-          _overrideIntent = suggestion.intent;
-        });
-      }
-    } catch (_) {
-      // Keep the deterministic draft visible if the remote proxy is unavailable.
-    }
-  }
-
   @override
   Widget build(BuildContext context) {
     final authService = context.watch<AuthSessionService>();
@@ -434,24 +385,28 @@ class _UdharAppState extends State<UdharApp> {
                         ),
                       );
                     }
-                    if (!snapshot.hasData) {
+                    if (snapshot.hasData) {
+                      _cachedSnapshotData = snapshot.data!;
+                    }
+                    final effectiveData = snapshot.data ?? _cachedSnapshotData;
+                    if (effectiveData == null) {
                       return const Center(child: CircularProgressIndicator());
                     }
 
                     final rawTransactions =
-                        snapshot.data![0] as List<LedgerTransaction>;
-                    final people = snapshot.data![1] as List<Person>;
-                    final rawWorkspaces = snapshot.data![2] as List<Workspace>;
+                        effectiveData[0] as List<LedgerTransaction>;
+                    final people = effectiveData[1] as List<Person>;
+                    final rawWorkspaces = effectiveData[2] as List<Workspace>;
                     final rawSharedExpenses =
-                        snapshot.data![3] as List<SharedExpense>;
+                        effectiveData[3] as List<SharedExpense>;
                     final rawReminders =
-                        snapshot.data![4] as List<ScheduledReminder>;
+                        effectiveData[4] as List<ScheduledReminder>;
                     final rawRecurringBills =
-                        snapshot.data![5] as List<RecurringBill>;
+                        effectiveData[5] as List<RecurringBill>;
                     final rawBudgets =
-                        snapshot.data![6] as List<CategoryBudget>;
+                        effectiveData[6] as List<CategoryBudget>;
                     final rawSettlements =
-                        snapshot.data![7] as List<Settlement>;
+                        effectiveData[7] as List<Settlement>;
 
                     // Single shared boundary: exclude records belonging to any
                     // workspace with confirmed revoked membership for this account
@@ -502,9 +457,16 @@ class _UdharAppState extends State<UdharApp> {
                                     w.name == effectiveWorkspaceName);
                               }).toList();
 
+                    _latestPeople = people;
+                    _latestWorkspaces = workspaces;
+
+                    final showTopBar = wide ||
+                        (_selectedNav == 2 || _selectedNav == 3);
+
                     return Column(
                       children: [
-                        _buildTopBar(context, wide, workspaces),
+                        if (showTopBar)
+                          _buildTopBar(context, wide, workspaces),
                         _buildCloudWorkspaceBanner(context, authService),
                         Expanded(
                           child: _buildMainContent(
@@ -529,131 +491,21 @@ class _UdharAppState extends State<UdharApp> {
           ),
         ),
       ),
-      bottomNavigationBar: wide ? null : _buildGlassBottomNav(),
-    );
-  }
-
-  Widget _buildGlassBottomNav() {
-    final destinations = [
-      (Icons.space_dashboard_outlined, Icons.space_dashboard_rounded, 'Home', 0),
-      (Icons.people_outline, Icons.people_rounded, 'People', 1),
-      (Icons.receipt_long_outlined, Icons.receipt_long_rounded, 'Ledger', 4),
-      (Icons.call_split_outlined, Icons.call_split_rounded, 'Splits', 2),
-      (Icons.grid_view_outlined, Icons.grid_view_rounded, 'Spaces', 3),
-    ];
-
-    return SafeArea(
-      child: Container(
-        margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-        height: 64,
-        decoration: BoxDecoration(
-          color: AppTheme.bottomNavBackground.withValues(alpha: 0.94),
-          borderRadius: BorderRadius.circular(32),
-          border: Border.all(
-            color: AppTheme.borderSubtle,
-            width: 1,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.45),
-              blurRadius: 20,
-              offset: const Offset(0, 8),
-            ),
-            BoxShadow(
-              color: AppTheme.interactiveBlue.withValues(alpha: 0.10),
-              blurRadius: 16,
-              offset: const Offset(0, 2),
-            ),
-          ],
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(32),
-          child: BackdropFilter(
-            filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceAround,
-                children: List.generate(destinations.length, (index) {
-                  final item = destinations[index];
-                  final isSelected = _selectedNav == item.$4;
-                  return AppScaleTap(
-                    onTap: () => setState(() => _selectedNav = item.$4),
-                    pressedScale: 0.94,
-                    child: AnimatedContainer(
-                      duration: AppMotion.shortDuration,
-                      curve: AppMotion.curveEnter,
-                      padding: EdgeInsets.symmetric(
-                        horizontal: isSelected ? 12 : 8,
-                        vertical: 8,
-                      ),
-                      decoration: BoxDecoration(
-                        color: isSelected
-                            ? AppTheme.emerald.withValues(alpha: 0.28)
-                            : Colors.transparent,
-                        borderRadius: BorderRadius.circular(20),
-                        border: isSelected
-                            ? Border.all(
-                                color: AppTheme.brightEmerald
-                                    .withValues(alpha: 0.5),
-                                width: 1,
-                              )
-                            : null,
-                        boxShadow: isSelected
-                            ? [
-                                BoxShadow(
-                                  color: AppTheme.emerald
-                                      .withValues(alpha: 0.25),
-                                  blurRadius: 10,
-                                  offset: const Offset(0, 2),
-                                ),
-                              ]
-                            : null,
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          AnimatedScale(
-                            scale: isSelected ? 1.08 : 1.0,
-                            duration: AppMotion.shortDuration,
-                            curve: AppMotion.curveSpring,
-                            child: Icon(
-                              isSelected ? item.$2 : item.$1,
-                              size: 20,
-                              color: isSelected ? Colors.white : Colors.white60,
-                            ),
-                          ),
-                          AnimatedSize(
-                            duration: AppMotion.shortDuration,
-                            curve: AppMotion.curveEnter,
-                            child: isSelected
-                                ? Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      const SizedBox(width: 8),
-                                      Text(
-                                        item.$3,
-                                        style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700,
-                                          letterSpacing: 0.2,
-                                        ),
-                                      ),
-                                    ],
-                                  )
-                                : const SizedBox.shrink(),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                }),
+      bottomNavigationBar: wide
+          ? null
+          : FloatingNavigationBar(
+              selectedIndex: _selectedNav,
+              onSelect: (idx) => setState(() => _selectedNav = idx),
+              onAddTap: () => showRecordMoneySheet(
+                context,
+                people: _latestPeople,
+                workspaces: _latestWorkspaces,
+                activeWorkspaceName: _activeWorkspaceName,
+                onSaved: () {
+                  if (mounted) setState(() {});
+                },
               ),
             ),
-          ),
-        ),
-      ),
     );
   }
 
@@ -675,7 +527,9 @@ class _UdharAppState extends State<UdharApp> {
           _buildNavItem(Icons.people_outline, 'People & ledgers', 1),
           _buildNavItem(Icons.receipt_long_outlined, 'Transactions', 4),
           _buildNavItem(Icons.call_split_outlined, 'Shared expenses', 2),
+          _buildNavItem(Icons.notifications_none_rounded, 'Reminders', 6),
           _buildNavItem(Icons.grid_view_rounded, 'Workspaces', 3),
+          _buildNavItem(Icons.more_horiz_rounded, 'More', 5),
           const Spacer(),
           if (kDebugMode || isBackupIoSupported)
             Container(
@@ -1429,6 +1283,44 @@ class _UdharAppState extends State<UdharApp> {
     return '${days[d.weekday - 1]}, ${months[d.month - 1]} ${d.day}';
   }
 
+  ({
+    AuthSessionService auth,
+    SyncEngine syncEngine,
+    ActiveWorkspaceController? wsController,
+    SyncWebSocketClient? wsClient,
+    String activeWorkspaceId,
+    bool isSigningIn,
+  }) _readCloudSyncContext(BuildContext context, List<Workspace> workspaces) {
+    final auth = context.watch<AuthSessionService>();
+    final syncEngine = context.watch<SyncEngine>();
+    ActiveWorkspaceController? wsController;
+    SyncWebSocketClient? wsClient;
+    try {
+      wsController = Provider.of<ActiveWorkspaceController>(context);
+    } on ProviderNotFoundException {
+      wsController = null;
+    }
+    try {
+      wsClient = Provider.of<SyncWebSocketClient>(context);
+    } on ProviderNotFoundException {
+      wsClient = null;
+    }
+    final activeWsId = workspaces
+            .where((w) => w.name == _activeWorkspaceName)
+            .firstOrNull
+            ?.id ??
+        wsController?.activeWorkspaceId ??
+        '';
+    return (
+      auth: auth,
+      syncEngine: syncEngine,
+      wsController: wsController,
+      wsClient: wsClient,
+      activeWorkspaceId: activeWsId,
+      isSigningIn: auth.isLoading && !auth.isAuthenticated,
+    );
+  }
+
   Widget _buildMainContent(
     BuildContext context,
     bool wide,
@@ -1443,7 +1335,47 @@ class _UdharAppState extends State<UdharApp> {
   ) {
     final Widget page;
     if (_selectedNav == 1) {
-      page = _buildPeoplePage(context, people, transactions, workspaces, wide);
+      final cloud = _readCloudSyncContext(context, workspaces);
+      page = PeopleScreen(
+        people: people,
+        transactions: transactions,
+        workspaces: workspaces,
+        activeWorkspaceName: _activeWorkspaceName,
+        onWorkspaceChanged: (name) =>
+            setState(() => _activeWorkspaceName = name),
+        syncEngine: cloud.syncEngine,
+        isAuthenticated: cloud.auth.isAuthenticated,
+        isSigningIn: cloud.isSigningIn,
+        workspaceController: cloud.wsController,
+        wsClient: cloud.wsClient,
+        activeWorkspaceId: cloud.activeWorkspaceId,
+        wide: wide,
+        onAddPerson: () => _showAddPersonDialog(context),
+        onGaveMoney: (p) => _showRecordMoneyDialog(context, p, isGiving: true),
+        onReceivedMoney: (p) =>
+            _showRecordMoneyDialog(context, p, isGiving: false),
+        onSettleUp: (p, bal) => _confirmSettlement(context, p, bal),
+        onScheduleReminder: (p, bal) => _showScheduleReminderDialog(
+          context,
+          recipientName: p.name,
+          amount: bal,
+          phoneNumber: p.phone,
+        ),
+        onSendReminder: (p, bal) => _showReminderDialog(
+          context,
+          recipientName: p.name,
+          amount: bal,
+          phoneNumber: p.phone,
+        ),
+        onViewStatement: (p, entries, netPaisa) => _showContactStatementDialog(
+          context,
+          person: p,
+          entries: entries,
+          netPaisa: netPaisa,
+        ),
+        onTransactionTap: (tx) =>
+            _showEditTransactionDialog(context, tx, people, workspaces),
+      );
     } else if (_selectedNav == 2) {
       page = _buildExpensesPage(
         context,
@@ -1459,8 +1391,174 @@ class _UdharAppState extends State<UdharApp> {
     } else if (_selectedNav == 3) {
       page = _buildWorkspacePage(context, workspaces, wide);
     } else if (_selectedNav == 4) {
-      page = _buildTransactionsPage(
-          context, transactions, people, workspaces, wide);
+      final cloud = _readCloudSyncContext(context, workspaces);
+      page = LedgerScreen(
+        transactions: transactions,
+        people: people,
+        workspaces: workspaces,
+        activeWorkspaceName: _activeWorkspaceName,
+        onWorkspaceChanged: (name) =>
+            setState(() => _activeWorkspaceName = name),
+        syncEngine: cloud.syncEngine,
+        isAuthenticated: cloud.auth.isAuthenticated,
+        isSigningIn: cloud.isSigningIn,
+        workspaceController: cloud.wsController,
+        wsClient: cloud.wsClient,
+        activeWorkspaceId: cloud.activeWorkspaceId,
+        wide: wide,
+        concealed: _hideBalances,
+        onAddTransaction: () =>
+            _showAddTransactionDialog(context, people, workspaces),
+        onExportStatements: (filtered) =>
+            showStatementExportDialog(context, transactions: filtered),
+        onTransactionTap: (tx) =>
+            _showEditTransactionDialog(context, tx, people, workspaces),
+      );
+    } else if (_selectedNav == 5) {
+      final cloud = _readCloudSyncContext(context, workspaces);
+      final auth = cloud.auth;
+      final syncEngine = cloud.syncEngine;
+      final selectedWs = workspaces
+          .where((w) => w.name == _activeWorkspaceName)
+          .firstOrNull;
+      final activeWsId = cloud.activeWorkspaceId;
+      final dueCount = reminders
+          .where((r) => r.status == ReminderStatus.scheduled)
+          .length;
+      page = MoreScreen(
+        wide: wide,
+        activeWorkspaceName: _activeWorkspaceName,
+        isAuthenticated: auth.isAuthenticated,
+        backupSupported: isBackupIoSupported,
+        hasSelectedWorkspace: selectedWs != null,
+        dueRemindersCount: dueCount,
+        onOpenSharedExpenses: () => setState(() {
+          _sharedInitialSection = 0;
+          _selectedNav = 2;
+        }),
+        onOpenRecurringBills: () => setState(() {
+          _sharedInitialSection = 1;
+          _selectedNav = 2;
+        }),
+        onOpenBudgets: () => setState(() {
+          _sharedInitialSection = 3;
+          _selectedNav = 2;
+        }),
+        onOpenReminders: () => setState(() => _selectedNav = 6),
+        onOpenSettlements: () => setState(() {
+          _sharedInitialSection = 0;
+          _selectedNav = 2;
+        }),
+        onOpenAnalytics: () => setState(() {
+          _sharedInitialSection = 3;
+          _selectedNav = 2;
+        }),
+        onOpenStatements: () => showStatementExportDialog(
+          context,
+          transactions: transactions,
+        ),
+        onOpenImportNotes: () => showNoteImportDialog(
+          context,
+          people: people,
+          workspaces: workspaces,
+          activeWorkspaceName: _activeWorkspaceName,
+          onImportSuccess: () => setState(() {}),
+        ),
+        onOpenRentalReceipt: () => showRecordMoneySheet(
+          context,
+          people: people,
+          workspaces: workspaces,
+          activeWorkspaceName: _activeWorkspaceName,
+          initialMode: RecordMoneyMode.manual,
+          initialType: TransactionType.rentPayment,
+          initialDescription: 'Monthly rent',
+          initialCategory: 'Rent',
+          onSaved: () => setState(() {}),
+        ),
+        onManageWorkspaces: () => setState(() => _selectedNav = 3),
+        onInviteMember: () {
+          if (selectedWs == null) return;
+          InvitationDialogs.showInviteModal(
+            context,
+            workspaceId: selectedWs.id,
+            workspaceName: selectedWs.name,
+            authService: auth,
+          );
+        },
+        onManageMembers: () {
+          if (selectedWs == null) return;
+          InvitationDialogs.showManageMembersModal(
+            context,
+            workspaceId: selectedWs.id,
+            workspaceName: selectedWs.name,
+            authService: auth,
+          );
+        },
+        onJoinWorkspace: () => InvitationDialogs.showJoinModal(
+          context,
+          authService: auth,
+          onJoined: () => setState(() {}),
+        ),
+        onOpenProfile: () {
+          if (auth.isAuthenticated) {
+            AuthDialogs.showProfileModal(context, auth);
+          } else {
+            AuthDialogs.showLoginModal(context, auth);
+          }
+        },
+        onOpenAuditTrail: () {
+          if (workspaces.isEmpty) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(
+                content: Text(
+                  'Create or join a workspace to view its audit trail.',
+                ),
+              ),
+            );
+            return;
+          }
+          final ws = selectedWs ?? workspaces.first;
+          AuditLogDialog.show(
+            context,
+            workspaceId: ws.id,
+            workspaceName: ws.name,
+            authService: auth,
+          );
+        },
+        onOpenSyncStatus: () => SyncStatusIndicator.showDetailsSheet(
+          context,
+          syncEngine: syncEngine,
+          isAuthenticated: auth.isAuthenticated,
+          isSigningIn: cloud.isSigningIn,
+          workspaceController: cloud.wsController,
+          wsClient: cloud.wsClient,
+          activeWorkspaceId: activeWsId,
+        ),
+        onExportBackup: isBackupIoSupported ? _exportBackup : null,
+        onImportBackup: isBackupIoSupported ? _importBackup : null,
+        onResetSampleData: kDebugMode ? _confirmResetData : null,
+      );
+    } else if (_selectedNav == 6) {
+      page = RemindersScreen(
+        reminders: reminders,
+        people: people,
+        wide: wide,
+        onBack: () => setState(() => _selectedNav = 0),
+        onScheduleNew: () => _showScheduleReminderDialog(
+          context,
+          recipientName: people.isNotEmpty ? people.first.name : '',
+          amount: Money.fromRupees(1000),
+          phoneNumber: people.isNotEmpty ? people.first.phone : null,
+        ),
+        onSendReminder: (rem) => _showReminderDialog(
+          context,
+          recipientName: rem.recipientName,
+          amount: rem.amount,
+          reason: rem.reason,
+          phoneNumber: rem.recipientPhone,
+        ),
+        onDispatchReminder: (rem) => _dispatchAutomatedReminder(context, rem),
+      );
     } else {
       page = _buildDashboardPage(
         context,
@@ -1486,6 +1584,10 @@ class _UdharAppState extends State<UdharApp> {
     List<Workspace> workspaces,
     List<ScheduledReminder> reminders,
   ) {
+    final cloud = _readCloudSyncContext(context, workspaces);
+    final auth = cloud.auth;
+    final syncEngine = cloud.syncEngine;
+    final activeWsId = cloud.activeWorkspaceId;
 
     final allPersonIds = {
       ...people.map((p) => p.id),
@@ -1495,2011 +1597,160 @@ class _UdharAppState extends State<UdharApp> {
       personIds: allPersonIds,
       transactions: transactions,
     );
-    final receivable = metrics.receivablePaisa;
-    final payable = metrics.payablePaisa;
+    final currentNetPaisa = metrics.receivablePaisa - metrics.payablePaisa;
+    final skipEntrance = _hasPlayedHomeEntrance;
+    final initialNet = _lastNetPaisa;
+    final initialReceive = _lastReceivePaisa;
+    final initialPay = _lastPayPaisa;
 
-    return SingleChildScrollView(
-      padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 4, wide ? 32 : 16, wide ? 28 : 96),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          AppStaggeredEntrance(
-            index: 0,
-            child: Builder(
-              builder: (context) {
-                final greeting = Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('Good afternoon, Umair',
-                        style: TextStyle(
-                            color: Colors.white,
-                            fontSize: wide ? 26 : 22,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.7)),
-                    const SizedBox(height: 4),
-                    const Text(
-                        'Keep every debt, payment, and split in clear view.',
-                        style: TextStyle(
-                            color: AppTheme.mutedLight, fontSize: 13)),
-                  ],
-                );
-                final actions = Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    AppScaleTap(
-                      onTap: () => showNoteImportDialog(
-                        context,
-                        people: people,
-                        workspaces: workspaces,
-                        activeWorkspaceName: _activeWorkspaceName,
-                        onImportSuccess: () => setState(() {}),
-                      ),
-                      child: FilledButton.tonalIcon(
-                        onPressed: () => showNoteImportDialog(
-                          context,
-                          people: people,
-                          workspaces: workspaces,
-                          activeWorkspaceName: _activeWorkspaceName,
-                          onImportSuccess: () => setState(() {}),
-                        ),
-                        icon: const Icon(Icons.document_scanner_rounded,
-                            size: 15, color: AppTheme.brightEmerald),
-                        label: const Text('Import Notes',
-                            style: TextStyle(fontSize: 12)),
-                        style: FilledButton.styleFrom(
-                          backgroundColor: AppTheme.glassEmerald,
-                          foregroundColor: Colors.white,
-                          side: BorderSide(
-                              color: AppTheme.brightEmerald
-                                  .withValues(alpha: 0.3)),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14)),
-                        ),
-                      ),
-                    ),
-                    AppScaleTap(
-                      onTap: () => _showAddPersonDialog(context),
-                      child: OutlinedButton.icon(
-                        onPressed: () => _showAddPersonDialog(context),
-                        icon: const Icon(Icons.person_add_alt_1,
-                            size: 15, color: AppTheme.brightEmerald),
-                        label: const Text('Add person',
-                            style:
-                                TextStyle(fontSize: 12, color: Colors.white)),
-                        style: OutlinedButton.styleFrom(
-                          backgroundColor: AppTheme.surfaceCard,
-                          side: const BorderSide(color: AppTheme.borderColor),
-                          shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14)),
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-                if (!wide) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      greeting,
-                      const SizedBox(height: 12),
-                      actions,
-                    ],
-                  );
-                }
-                return Row(
-                  children: [
-                    Expanded(child: greeting),
-                    const SizedBox(width: 12),
-                    actions,
-                  ],
-                );
-              },
-            ),
-          ),
-          const SizedBox(height: 20),
-          _buildDueRemindersBanner(context, reminders),
-          AppStaggeredEntrance(
-            index: 1,
-            child: _buildHero(),
-          ),
-          const SizedBox(height: 16),
-          AppStaggeredEntrance(
-            index: 2,
-            child: _buildMetrics(receivable, payable, transactions, people.length),
-          ),
-          const SizedBox(height: 22),
-          AppStaggeredEntrance(
-            index: 3,
-            child: _buildQuickAddCard(context, people, workspaces),
-          ),
-          const SizedBox(height: 26),
-          AppStaggeredEntrance(
-            index: 4,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Expanded(
-                        child: Text('Recent activity',
-                            style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800))),
-                    TextButton(
-                      onPressed: () => setState(() => _selectedNav = 4),
-                      style: TextButton.styleFrom(
-                          foregroundColor: AppTheme.brightEmerald),
-                      child: const Text('View ledger'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 8),
-                if (transactions.isEmpty)
-                  Container(
-                    padding: const EdgeInsets.all(24),
-                    alignment: Alignment.center,
-                    child: const Text('No transactions recorded for this workspace.',
-                        style: TextStyle(color: AppTheme.mutedLight)),
-                  )
-                else
-                  ...transactions
-                      .take(6)
-                      .map((t) => _buildTransactionTile(t, people)),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
-          AppStaggeredEntrance(
-            index: 5,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    const Expanded(
-                        child: Text('Your spaces',
-                            style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800))),
-                    TextButton(
-                      onPressed: () => setState(() => _selectedNav = 3),
-                      style: TextButton.styleFrom(
-                          foregroundColor: AppTheme.brightEmerald),
-                      child: const Text('Manage spaces'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 12,
-                  children: workspaces.map(_buildWorkspaceCard).toList(),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+    // Cache displayed balance & mark entrance complete so returning from tabs
+    // or closing modals never replays the count-up through zero.
+    if (!_hasPlayedHomeEntrance ||
+        _lastNetPaisa != currentNetPaisa ||
+        _lastReceivePaisa != metrics.receivablePaisa ||
+        _lastPayPaisa != metrics.payablePaisa) {
+      _hasPlayedHomeEntrance = true;
+      _lastNetPaisa = currentNetPaisa;
+      _lastReceivePaisa = metrics.receivablePaisa;
+      _lastPayPaisa = metrics.payablePaisa;
+    }
 
-  Widget _buildHero() {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.all(24),
-      decoration: BoxDecoration(
-        gradient: AppTheme.heroGradient,
-        borderRadius: BorderRadius.circular(24),
-        border:
-            Border.all(color: AppTheme.borderStandard, width: 1),
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.midnightBottom.withValues(alpha: 0.22),
-            blurRadius: 28,
-            offset: const Offset(0, 10),
-          ),
-        ],
-      ),
-      child: Stack(
-        children: [
-          Positioned(
-            right: -20,
-            top: -30,
-            child: Icon(
-              Icons.account_balance_wallet_outlined,
-              size: 160,
-              color: Colors.white.withValues(alpha: 0.08),
-            ),
-          ),
-          Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  const Icon(Icons.auto_awesome_rounded,
-                      color: AppTheme.amber, size: 16),
-                  const SizedBox(width: 8),
-                  Text(
-                    'FINANCIAL CLARITY',
-                    style: TextStyle(
-                      color: Colors.white.withValues(alpha: 0.85),
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 1.1,
-                      fontSize: 10,
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 18),
-              const Text(
-                'Every rupee accounted for.\nExact paisa precision.',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 22,
-                  height: 1.25,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.5,
-                ),
-              ),
-              const SizedBox(height: 20),
-              Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: [
-                  _buildHeroButton('Record money', Icons.add_rounded, () {
-                    _inputController.text = 'Gave Ali 5k for dinner';
-                    _onInputChanged(_inputController.text);
-                    _revealQuickAddCard();
-                  }),
-                  _buildHeroButton('Split a bill', Icons.call_split_rounded,
-                      () {
-                    setState(() => _selectedNav = 2);
-                  }),
-                  _buildHeroButton('Rental receipt', Icons.home_work_outlined,
-                      () {
-                    _inputController.text = 'Ahmed paid 35k rent';
-                    _onInputChanged(_inputController.text);
-                    _revealQuickAddCard();
-                  }),
-                ],
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
+    final hPad = wide ? 28.0 : 20.0;
+    final bottomPad = wide ? 28.0 : FloatingNavigationBar.bottomClearance(context);
+    final hasScheduledReminders =
+        reminders.any((r) => r.status == ReminderStatus.scheduled);
 
-  Widget _buildHeroButton(String label, IconData icon, VoidCallback onTap) {
-    return AppScaleTap(
-      onTap: onTap,
-      pressedScale: 0.95,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, color: Colors.white, size: 16),
-            const SizedBox(width: 8),
-            Text(label,
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w700)),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildMetrics(int receivable, int payable,
-      List<LedgerTransaction> transactions, int peopleCount) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final compact = constraints.maxWidth < 600;
-        return GridView.count(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
-          crossAxisCount: compact ? 2 : 4,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-          childAspectRatio: compact ? 1.6 : 1.5,
-          children: [
-            _buildMetricCard(
-                'You will get',
-                Money.fromPaisa(receivable).formatted,
-                Icons.south_west_rounded,
-                AppTheme.receivable,
-                moneyValue: Money.fromPaisa(receivable)),
-            _buildMetricCard(
-                'You will give',
-                Money.fromPaisa(payable).formatted,
-                Icons.north_east_rounded,
-                AppTheme.payable,
-                moneyValue: Money.fromPaisa(payable)),
-            _buildMetricCard('Active contacts', '$peopleCount people',
-                Icons.people_alt_outlined, AppTheme.lightBlue),
-            _buildMetricCard('Transactions', '${transactions.length} entries',
-                Icons.receipt_long_outlined, AppTheme.primaryBlue),
-          ],
-        );
+    final headerWidget = HomeHeader(
+      displayName: auth.currentUser?.displayName,
+      workspaces: workspaces,
+      activeWorkspaceName: _activeWorkspaceName,
+      onWorkspaceChanged: (name) =>
+          setState(() => _activeWorkspaceName = name),
+      syncEngine: syncEngine,
+      isAuthenticated: auth.isAuthenticated,
+      isSigningIn: cloud.isSigningIn,
+      workspaceController: cloud.wsController,
+      wsClient: cloud.wsClient,
+      activeWorkspaceId: activeWsId,
+      horizontalPadding: hPad,
+      onAvatarTap: () {
+        if (auth.isAuthenticated) {
+          AuthDialogs.showProfileModal(context, auth);
+        } else {
+          AuthDialogs.showLoginModal(context, auth);
+        }
       },
     );
-  }
 
-  Widget _buildMetricCard(
-      String title, String value, IconData icon, Color color,
-      {Money? moneyValue}) {
-    return AppScaleTap(
-      pressedScale: 0.97,
-      child: Container(
-        padding: const EdgeInsets.all(15),
-        decoration: BoxDecoration(
-          color: AppTheme.surfaceCard,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: AppTheme.borderColor, width: 0.8),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.18),
-              blurRadius: 10,
-              offset: const Offset(0, 4),
-            ),
-          ],
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.15),
-                shape: BoxShape.circle,
-              ),
-              child: Icon(icon, color: color, size: 18),
-            ),
-            const Spacer(),
-            Text(title,
-                style: const TextStyle(
-                    fontSize: 11,
-                    color: AppTheme.mutedLight,
-                    fontWeight: FontWeight.w500)),
-            const SizedBox(height: 4),
-            if (moneyValue != null)
-              AnimatedMoneyText(
-                money: moneyValue,
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.3),
-              )
-            else
-              Text(
-                value,
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontSize: 16,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.3),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-              ),
-          ],
-        ),
+    final overviewCard = FinancialOverviewCard(
+      receivablePaisa: metrics.receivablePaisa,
+      payablePaisa: metrics.payablePaisa,
+      initialNetPaisa: initialNet,
+      initialReceivePaisa: initialReceive,
+      initialPayPaisa: initialPay,
+      concealed: _hideBalances,
+      onTogglePrivacy: () => setState(() => _hideBalances = !_hideBalances),
+      onReceiveTap: () => setState(() => _selectedNav = 1),
+      onPayTap: () => setState(() => _selectedNav = 1),
+    );
+
+    final recentSection = RecentActivitySection(
+      transactions: transactions,
+      people: people,
+      concealed: _hideBalances,
+      skipEntranceAnimation: skipEntrance,
+      onViewAll: () => setState(() => _selectedNav = 4),
+      onTransactionTap: (tx) =>
+          _showEditTransactionDialog(context, tx, people, workspaces),
+      onEmptyRecordTap: () => showRecordMoneySheet(
+        context,
+        people: people,
+        workspaces: workspaces,
+        activeWorkspaceName: _activeWorkspaceName,
+        onSaved: () => setState(() {}),
       ),
     );
-  }
 
-  void _revealQuickAddCard() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final ctx = _quickAddKey.currentContext;
-      if (ctx != null) {
-        Scrollable.ensureVisible(
-          ctx,
-          duration: const Duration(milliseconds: 280),
-          curve: Curves.easeOutCubic,
-          alignment: 0.05,
-        );
-      }
-    });
-  }
-
-  Widget _buildQuickAddCard(
-      BuildContext context, List<Person> people, List<Workspace> workspaces) {
-    return Container(
-      key: _quickAddKey,
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceCard,
-        borderRadius: BorderRadius.circular(24),
-        border: Border.all(color: AppTheme.borderColor, width: 0.8),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.20),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
+    return SingleChildScrollView(
+      padding: EdgeInsets.fromLTRB(0, 0, 0, bottomPad),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              Container(
-                width: 34,
-                height: 34,
-                decoration: BoxDecoration(
-                  color: AppTheme.emerald.withValues(alpha: 0.20),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                      color: AppTheme.emerald.withValues(alpha: 0.40)),
-                ),
-                child: const Icon(Icons.auto_awesome,
-                    color: AppTheme.softEmerald, size: 18),
-              ),
-              const SizedBox(width: 10),
-              const Text('Smart Assistant',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 15,
-                      fontWeight: FontWeight.w800)),
-              const Spacer(),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: AppTheme.emerald.withValues(alpha: 0.20),
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                      color: AppTheme.emerald.withValues(alpha: 0.35)),
-                ),
-                child: const Text(
-                  'DRAFT FIRST',
-                  style: TextStyle(
-                      fontSize: 9,
-                      color: AppTheme.brightEmerald,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: 0.8),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          TextField(
-            controller: _inputController,
-            onChanged: _onInputChanged,
-            style: const TextStyle(color: Colors.white),
-            decoration: InputDecoration(
-              filled: true,
-              fillColor: AppTheme.deepTeal,
-              hintText:
-                  'e.g. “Gave Ali 5k for dinner” or “Received 25000 rent from Sara”',
-              hintStyle:
-                  const TextStyle(color: AppTheme.muted, fontSize: 13),
-              prefixIcon: const Icon(Icons.edit_note_rounded,
-                  color: AppTheme.mutedLight),
-              suffixIcon: IconButton(
-                icon: const Icon(Icons.send_rounded,
-                    color: Colors.white, size: 18),
-                style: IconButton.styleFrom(
-                  backgroundColor: AppTheme.emerald,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: () => _onInputChanged(_inputController.text),
-              ),
-              contentPadding:
-                  const EdgeInsets.symmetric(vertical: 14, horizontal: 14),
-            ),
-          ),
-          if (_draft != null) ...[
-            const SizedBox(height: 14),
-            _buildInteractiveDraftCard(context, people, workspaces),
-          ] else ...[
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                const Icon(Icons.tips_and_updates_outlined,
-                    size: 13, color: AppTheme.mutedLight),
-                const SizedBox(width: 6),
-                const Text(
-                  'Have notes in Keep or Apple Notes?',
-                  style: TextStyle(fontSize: 11, color: AppTheme.mutedLight),
-                ),
-                const Spacer(),
-                AppScaleTap(
-                  onTap: () => showNoteImportDialog(
-                    context,
-                    people: people,
-                    workspaces: workspaces,
-                    activeWorkspaceName: _activeWorkspaceName,
-                    onImportSuccess: () => setState(() {}),
-                  ),
-                  child: TextButton.icon(
-                    style: TextButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 8, vertical: 2),
-                      visualDensity: VisualDensity.compact,
-                      foregroundColor: AppTheme.brightEmerald,
-                    ),
-                    onPressed: () => showNoteImportDialog(
-                      context,
-                      people: people,
-                      workspaces: workspaces,
-                      activeWorkspaceName: _activeWorkspaceName,
-                      onImportSuccess: () => setState(() {}),
-                    ),
-                    icon: const Icon(Icons.document_scanner_rounded, size: 14),
-                    label: const Text('Import Keep / Notes',
-                        style: TextStyle(
-                            fontSize: 11, fontWeight: FontWeight.w700)),
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildInteractiveDraftCard(
-      BuildContext context, List<Person> people, List<Workspace> workspaces) {
-    final d = _draft!;
-    if (d.multiPayerSplit != null) {
-      return _buildMultiPayerSplitCard(context, d, people, workspaces);
-    }
-    final effectiveAmount = _overrideAmount ?? d.amount;
-    final effectivePersonName = _selectedPersonName ?? d.personName;
-    final effectiveIntent = _overrideIntent ?? d.intent;
-
-    final matchedPerson = people
-        .where((p) =>
-            p.name.toLowerCase() == (effectivePersonName ?? '').toLowerCase())
-        .firstOrNull;
-    final isComplete = effectiveAmount != null &&
-        (effectiveIntent == NlpIntent.sharedExpense ||
-            effectiveIntent == NlpIntent.expense ||
-            effectivePersonName != null);
-
-    return Container(
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceCardLight,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppTheme.borderColor),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              const Icon(Icons.fact_check_outlined,
-                  color: AppTheme.brightEmerald, size: 18),
-              const SizedBox(width: 8),
-              const Text('Draft Transaction Review',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w800,
-                      fontSize: 13)),
-              const Spacer(),
-              if (effectiveAmount != null)
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppTheme.glassEmerald,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(
-                        color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
-                  ),
-                  child: Text(
-                    effectiveAmount.formatted,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w800,
-                        color: AppTheme.brightEmerald,
-                        fontSize: 13),
-                  ),
-                ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(
-            d.description?.isEmpty == true
-                ? d.rawText
-                : d.description ?? d.rawText,
-            style: const TextStyle(fontSize: 12, color: AppTheme.mutedLight),
-          ),
-          const Divider(height: 20),
-
-          // Interactive Clarification Controls
-          const Text(
-            'Interactive Clarifications',
-            style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: AppTheme.mutedLight),
-          ),
-          const SizedBox(height: 8),
-
-          // Clarification 1: Person Selection
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              const Text('Contact: ',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600)),
-              const SizedBox(width: 6),
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      ...people.map((p) {
-                        final selected = effectivePersonName?.toLowerCase() ==
-                            p.name.toLowerCase();
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ChoiceChip(
-                            label: Text(p.name,
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    color: selected
-                                        ? Colors.white
-                                        : AppTheme.mutedLight)),
-                            selected: selected,
-                            selectedColor: AppTheme.emerald.withValues(alpha: 0.4),
-                            onSelected: (val) {
-                              setState(() {
-                                _selectedPersonName = val ? p.name : null;
-                              });
-                            },
-                          ),
-                        );
-                      }),
-                      if (matchedPerson == null &&
-                          effectivePersonName != null &&
-                          effectivePersonName.trim().isNotEmpty) ...[
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ActionChip(
-                            avatar: const Icon(Icons.person_add_alt_1,
-                                size: 14, color: AppTheme.brightEmerald),
-                            label: Text('+ Add "$effectivePersonName"',
-                                style: const TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: FontWeight.w700,
-                                    color: AppTheme.brightEmerald)),
-                            backgroundColor:
-                                AppTheme.emerald.withValues(alpha: 0.2),
-                            side: const BorderSide(
-                                color: AppTheme.brightEmerald, width: 0.8),
-                            onPressed: () async {
-                              final personRepo =
-                                  context.read<IPersonRepository>();
-                              final messenger = ScaffoldMessenger.of(context);
-                              try {
-                                final newPerson =
-                                    Person(name: effectivePersonName.trim());
-                                await personRepo.save(newPerson);
-                                if (mounted) {
-                                  setState(() =>
-                                      _selectedPersonName = newPerson.name);
-                                  messenger.showSnackBar(
-                                    SnackBar(
-                                        content: Text(
-                                            'Added "${newPerson.name}" to contacts.')),
-                                  );
-                                }
-                              } catch (e) {
-                                if (mounted) {
-                                  messenger.showSnackBar(
-                                    SnackBar(
-                                        content: Text(
-                                            'Could not add contact: $e')),
-                                  );
-                                }
-                              }
-                            },
-                          ),
-                        ),
-                      ],
-                      ActionChip(
-                        avatar: const Icon(Icons.add, size: 14),
-                        label:
-                            const Text('New', style: TextStyle(fontSize: 11)),
-                        onPressed: () async {
-                          final personRepo = context.read<IPersonRepository>();
-                          final messenger = ScaffoldMessenger.of(context);
-                          final name =
-                              await _promptString(context, 'Add contact name');
-                          if (name != null && name.isNotEmpty) {
-                            try {
-                              final newPerson = Person(name: name);
-                              await personRepo.save(newPerson);
-                              if (mounted) {
-                                setState(() => _selectedPersonName = name);
-                              }
-                            } catch (e) {
-                              if (mounted) {
-                                messenger.showSnackBar(
-                                  SnackBar(
-                                      content:
-                                          Text('Could not add contact: $e')),
-                                );
-                              }
-                            }
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-
-          // Clarification 2: Quick Amount
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              const Text('Amount: ',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600)),
-              const SizedBox(width: 6),
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      ...[500, 1000, 2500, 5000, 10000, 25000].map((rupees) {
-                        final selected = effectiveAmount?.rupees == rupees;
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ChoiceChip(
-                            label: Text('Rs $rupees',
-                                style: TextStyle(
-                                    fontSize: 11,
-                                    color: selected
-                                        ? Colors.white
-                                        : AppTheme.mutedLight)),
-                            selected: selected,
-                            selectedColor:
-                                AppTheme.emerald.withValues(alpha: 0.4),
-                            onSelected: (val) {
-                              setState(() {
-                                _overrideAmount =
-                                    val ? Money.fromRupees(rupees) : null;
-                              });
-                            },
-                          ),
-                        );
-                      }),
-                      if (effectiveAmount != null &&
-                          ![500, 1000, 2500, 5000, 10000, 25000]
-                              .contains(effectiveAmount.rupees))
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: ChoiceChip(
-                            label: Text(effectiveAmount.formatted,
-                                style: const TextStyle(
-                                    fontSize: 11, color: Colors.white)),
-                            selected: true,
-                            selectedColor:
-                                AppTheme.emerald.withValues(alpha: 0.4),
-                            onSelected: (_) {},
-                          ),
-                        ),
-                      ActionChip(
-                        avatar: const Icon(Icons.add, size: 14),
-                        label: const Text('Custom...',
-                            style: TextStyle(fontSize: 11)),
-                        onPressed: () async {
-                          final rupees = await _promptNumber(
-                            context,
-                            'Enter amount in Rupees',
-                            min: 1,
-                            prefix: 'Rs ',
-                          );
-                          if (rupees != null && rupees > 0) {
-                            setState(() {
-                              _overrideAmount = Money.fromRupees(rupees);
-                            });
-                          }
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-
-          // Clarification 3: Intent
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              const Text('Intent: ',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600)),
-              const SizedBox(width: 6),
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      NlpIntent.gaveMoney,
-                      NlpIntent.gotMoney,
-                      NlpIntent.sharedExpense,
-                      NlpIntent.rentCollection,
-                      NlpIntent.expense,
-                    ].map((intent) {
-                      final selected = effectiveIntent == intent;
-                      final label = switch (intent) {
-                        NlpIntent.gaveMoney => 'Gave Money',
-                        NlpIntent.gotMoney => 'Received Money',
-                        NlpIntent.sharedExpense => 'Split Bill',
-                        NlpIntent.rentCollection => 'Rent',
-                        NlpIntent.expense => 'Personal Expense',
-                        _ => 'Other',
-                      };
-                      return Padding(
-                        padding: const EdgeInsets.only(right: 6),
-                        child: ChoiceChip(
-                          label: Text(label,
-                              style: TextStyle(
-                                  fontSize: 11,
-                                  color: selected
-                                      ? Colors.white
-                                      : AppTheme.mutedLight)),
-                          selected: selected,
-                          selectedColor:
-                              AppTheme.emerald.withValues(alpha: 0.4),
-                          onSelected: (val) {
-                            setState(() {
-                              _overrideIntent = val ? intent : null;
-                            });
-                          },
-                        ),
-                      );
-                    }).toList(),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 14),
-
-          Row(
-            children: [
-              Expanded(
-                child: Text(
-                  isComplete
-                      ? 'Ready to confirm. Will be saved to local ledger.'
-                      : 'Select missing details to complete draft.',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    color: isComplete
-                        ? AppTheme.brightEmerald
-                        : AppTheme.amber,
-                  ),
-                ),
-              ),
-              FilledButton.icon(
-                icon: const Icon(Icons.check, size: 16),
-                label: Text(_saving ? 'Saving…' : 'Confirm & Save'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.emerald,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: isComplete && !_saving
-                    ? () => _saveDraftTransaction(
-                          d,
-                          effectiveAmount,
-                          effectiveIntent,
-                          matchedPerson,
-                          workspaces,
-                        )
-                    : null,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildMultiPayerSplitCard(
-    BuildContext context,
-    DraftTransaction draft,
-    List<Person> people,
-    List<Workspace> workspaces,
-  ) {
-    final split = draft.multiPayerSplit!;
-    final result = split.calculateSettlement();
-    final remainingGap = split.remainingUnaccounted;
-
-    return Container(
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceCardLight,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: AppTheme.borderColor),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.25),
-            blurRadius: 16,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // Header
-          Row(
-            children: [
-              Container(
-                width: 32,
-                height: 32,
-                decoration: BoxDecoration(
-                  color: AppTheme.glassEmerald,
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                      color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
-                ),
-                child: const Icon(Icons.calculate_outlined,
-                    color: AppTheme.brightEmerald, size: 18),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Shared ${split.title} Breakdown',
-                      style: const TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.w800,
-                          fontSize: 14),
-                    ),
-                    Text(
-                      'Total bill: ${split.totalAmount.formatted}',
-                      style: const TextStyle(
-                          fontSize: 11, color: AppTheme.mutedLight),
-                    ),
-                  ],
-                ),
-              ),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: AppTheme.glassEmerald,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(
-                      color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
-                ),
-                child: Text(
-                  split.totalAmount.formatted,
-                  style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.brightEmerald,
-                      fontSize: 13),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-
-          // Contributions Summary
-          Container(
-            padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: AppTheme.deepTeal,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: AppTheme.borderColor),
-            ),
+          if (!wide)
+            skipEntrance
+                ? headerWidget
+                : StaggeredEntrance(
+                    baseDelay: const Duration(milliseconds: 30),
+                    duration: const Duration(milliseconds: 280),
+                    slideOffset: const Offset(0, 8),
+                    child: headerWidget,
+                  )
+          else
+            const SizedBox(height: 8),
+          Padding(
+            padding: EdgeInsets.symmetric(horizontal: hPad),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Recorded Contributions:',
-                    style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w700,
-                        color: AppTheme.mutedLight)),
                 const SizedBox(height: 6),
-                Wrap(
-                  spacing: 12,
-                  runSpacing: 6,
-                  children: split.contributions.entries.map((e) {
-                    final isUser = e.key == 'You';
-                    return Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CircleAvatar(
-                          radius: 9,
-                          backgroundColor: isUser
-                              ? AppTheme.emerald
-                              : AppTheme.surfaceCardLight,
-                          child: Text(
-                            isUser ? 'Y' : e.key[0].toUpperCase(),
-                            style: TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w800,
-                              color: isUser
-                                  ? Colors.white
-                                  : AppTheme.brightEmerald,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          '${e.key}: ${e.value.formatted}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight:
-                                isUser ? FontWeight.w800 : FontWeight.w600,
-                            color: isUser
-                                ? AppTheme.brightEmerald
-                                : Colors.white,
-                          ),
-                        ),
-                      ],
-                    );
-                  }).toList(),
-                ),
-                if (remainingGap.paisa > 0) ...[
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      const Icon(Icons.warning_amber_rounded,
-                          size: 14, color: AppTheme.amber),
-                      const SizedBox(width: 6),
-                      Text(
-                        'Unaccounted gap: ${remainingGap.formatted} (Total paid: ${split.totalPaid.formatted} of ${split.totalAmount.formatted})',
-                        style: const TextStyle(
-                            fontSize: 11,
-                            color: AppTheme.amber,
-                            fontWeight: FontWeight.w600),
+                skipEntrance
+                    ? overviewCard
+                    : StaggeredEntrance(
+                        baseDelay: const Duration(milliseconds: 80),
+                        duration: const Duration(milliseconds: 340),
+                        slideOffset: const Offset(0, 12),
+                        child: overviewCard,
                       ),
-                    ],
-                  ),
-                ],
-              ],
-            ),
-          ),
-          const SizedBox(height: 14),
-
-          // Clarification 1: Participant Count
-          Row(
-            children: [
-              const Text('Number of people sharing: ',
-                  style: TextStyle(
-                      color: Colors.white,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700)),
-              const Spacer(),
-              if (split.participantCount == null)
-                const Text('Required to calculate',
-                    style: TextStyle(
-                        fontSize: 10,
-                        color: AppTheme.amber,
-                        fontWeight: FontWeight.w600)),
-            ],
-          ),
-          const SizedBox(height: 6),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(
-              children: [
-                ...[2, 3, 4, 5, 6].map((count) {
-                  final isSelected = split.participantCount == count;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text('$count People',
-                          style: TextStyle(
-                              fontSize: 12,
-                              color: isSelected
-                                  ? Colors.white
-                                  : AppTheme.mutedLight)),
-                      selected: isSelected,
-                      selectedColor: AppTheme.emerald.withValues(alpha: 0.4),
-                      onSelected: (val) {
-                        final updated = split.copyWith(
-                            participantCount: val ? count : null);
-                        _updateMultiSplit(draft, updated);
-                      },
-                    ),
-                  );
-                }),
-                if (split.participantCount != null &&
-                    split.participantCount! > 6)
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: ChoiceChip(
-                      label: Text('${split.participantCount} People',
-                          style: const TextStyle(
-                              fontSize: 12, color: Colors.white)),
-                      selected: true,
-                      selectedColor: AppTheme.emerald.withValues(alpha: 0.4),
-                      onSelected: (_) {},
-                    ),
-                  ),
-                ActionChip(
-                  avatar: const Icon(Icons.add, size: 14),
-                  label:
-                      const Text('Custom...', style: TextStyle(fontSize: 12)),
-                  onPressed: () async {
-                    final custom = await _promptNumber(
-                      context,
-                      'Number of people sharing',
-                      min: 2,
-                      hintText: 'e.g. 7, 8, 12',
-                    );
-                    if (custom != null && custom >= 2) {
-                      final updated =
-                          split.copyWith(participantCount: custom);
-                      _updateMultiSplit(draft, updated);
-                    }
-                  },
-                ),
-              ],
-            ),
-          ),
-
-          // Clarification 2: If there is an unaccounted gap, show quick assign chips
-          if (remainingGap.paisa > 0) ...[
-            const SizedBox(height: 12),
-            const Text(
-              'Who covered the remaining bill?',
-              style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 12,
-                  fontWeight: FontWeight.w700),
-            ),
-            const SizedBox(height: 6),
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              children: [
-                ActionChip(
-                  label: Text('You (+${remainingGap.formatted})',
-                      style: const TextStyle(fontSize: 11)),
-                  onPressed: () {
-                    final curr =
-                        split.contributions['You'] ?? Money.fromPaisa(0);
-                    final updatedContr =
-                        Map<String, Money>.from(split.contributions);
-                    updatedContr['You'] = curr + remainingGap;
-                    _updateMultiSplit(
-                        draft, split.copyWith(contributions: updatedContr));
-                  },
-                ),
-                ...split.contributions.keys
-                    .where((k) => k != 'You')
-                    .map((name) {
-                  return ActionChip(
-                    label: Text('$name (+${remainingGap.formatted})',
-                        style: const TextStyle(fontSize: 11)),
-                    onPressed: () {
-                      final curr =
-                          split.contributions[name] ?? Money.fromPaisa(0);
-                      final updatedContr =
-                          Map<String, Money>.from(split.contributions);
-                      updatedContr[name] = curr + remainingGap;
-                      _updateMultiSplit(
-                          draft, split.copyWith(contributions: updatedContr));
-                    },
-                  );
-                }),
-                if (split.participantCount != null &&
-                    split.participantCount! > split.contributions.length)
-                  ActionChip(
-                    label: Text('3rd Person (+${remainingGap.formatted})',
-                        style: const TextStyle(fontSize: 11)),
-                    onPressed: () {
-                      final updatedContr =
-                          Map<String, Money>.from(split.contributions);
-                      updatedContr['Person 3'] = remainingGap;
-                      _updateMultiSplit(
-                          draft, split.copyWith(contributions: updatedContr));
-                    },
-                  ),
-                ActionChip(
-                  avatar: const Icon(Icons.person_add_alt_1, size: 14),
-                  label: const Text('+ Other / Custom',
-                      style: TextStyle(fontSize: 11)),
-                  onPressed: () async {
-                    final custom = await _showCustomContributorDialog(
-                      context,
-                      remainingGap: remainingGap,
-                    );
-                    if (custom != null &&
-                        custom.name.isNotEmpty &&
-                        custom.amount.paisa > 0) {
-                      final updatedContr =
-                          Map<String, Money>.from(split.contributions);
-                      final curr =
-                          updatedContr[custom.name] ?? Money.fromPaisa(0);
-                      updatedContr[custom.name] = curr + custom.amount;
-                      _updateMultiSplit(
-                        draft,
-                        split.copyWith(contributions: updatedContr),
-                      );
-                    }
-                  },
-                ),
-              ],
-            ),
-          ],
-
-          // Calculation & Settlement Answer Section
-          if (result != null) ...[
-            const Divider(height: 24),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: result.userIsOwed
-                    ? AppTheme.emerald.withValues(alpha: 0.15)
-                    : AppTheme.amber.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(16),
-                border: Border.all(
-                  color: result.userIsOwed
-                      ? AppTheme.emerald.withValues(alpha: 0.40)
-                      : AppTheme.amber.withValues(alpha: 0.35),
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        result.userIsOwed
-                            ? Icons.check_circle_rounded
-                            : Icons.info_outline_rounded,
-                        color: result.userIsOwed
-                            ? AppTheme.brightEmerald
-                            : AppTheme.amber,
-                        size: 20,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          result.userIsOwed
-                              ? 'You overpaid: You need to pay Rs 0.00 and will get back ${result.userAbsoluteBalance.formatted}!'
-                              : 'You need to pay: ${result.userAbsoluteBalance.formatted}',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w800,
-                            color: result.userIsOwed
-                                ? AppTheme.brightEmerald
-                                : AppTheme.amber,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  const Text('Settlement instructions:',
-                      style: TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w700,
-                          color: AppTheme.mutedLight)),
-                  const SizedBox(height: 6),
-                  if (result.transferInstructions.isEmpty)
-                    const Text('Everyone is fully settled.',
-                        style: TextStyle(fontSize: 12, color: Colors.white))
-                  else
-                    ...result.transferInstructions.map((transfer) {
-                      final debtor = result.participants
-                          .where((p) =>
-                              !p.isSelf &&
-                              p.owes &&
-                              transfer.contains(p.name) &&
-                              transfer.contains('to You'))
-                          .firstOrNull;
-                      final matched = debtor == null
-                          ? null
-                          : people
-                              .where((p) =>
-                                  p.name.toLowerCase() ==
-                                  debtor.name.toLowerCase())
-                              .firstOrNull;
-                      return Padding(
-                        padding: const EdgeInsets.only(bottom: 6),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.arrow_forward_rounded,
-                                size: 14, color: AppTheme.brightEmerald),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                transfer,
-                                style: const TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: Colors.white),
-                              ),
-                            ),
-                            if (debtor != null) ...[
-                              InkWell(
-                                borderRadius: BorderRadius.circular(8),
-                                onTap: () => _showScheduleReminderDialog(
-                                  context,
-                                  recipientName: debtor.name,
-                                  amount: debtor.absoluteDifference,
-                                  reason: '${split.title} share',
-                                  phoneNumber: matched?.phone,
-                                ),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 6, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.surfaceCard,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                        color: AppTheme.borderColor),
-                                  ),
-                                  child: const Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(Icons.schedule_rounded,
-                                          size: 11,
-                                          color: AppTheme.brightEmerald),
-                                      SizedBox(width: 3),
-                                      Text(
-                                        'Schedule',
-                                        style: TextStyle(
-                                            fontSize: 9,
-                                            fontWeight: FontWeight.w700,
-                                            color: AppTheme.brightEmerald),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              InkWell(
-                                borderRadius: BorderRadius.circular(8),
-                                onTap: () {
-                                  _showReminderDialog(
-                                    context,
-                                    recipientName: debtor.name,
-                                    amount: debtor.absoluteDifference,
-                                    reason: '${split.title} share',
-                                    phoneNumber: matched?.phone,
-                                  );
-                                },
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 8, vertical: 4),
-                                  decoration: BoxDecoration(
-                                    color: AppTheme.surfaceCard,
-                                    borderRadius: BorderRadius.circular(8),
-                                    border: Border.all(
-                                        color: AppTheme.borderColor),
-                                  ),
-                                  child: const Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(Icons.chat_bubble_outline_rounded,
-                                          size: 12, color: Color(0xFF25D366)),
-                                      SizedBox(width: 4),
-                                      Text(
-                                        'Remind',
-                                        style: TextStyle(
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w700,
-                                            color: AppTheme.brightEmerald),
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      );
-                    }),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            // Participant Breakdown
-            const Text('Participant breakdown:',
-                style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: AppTheme.mutedLight)),
-            const SizedBox(height: 6),
-            ...result.participants.map((p) {
-              final isPositive = p.netBalance.paisa > 0;
-              final isZero = p.netBalance.paisa == 0;
-              return Padding(
-                padding: const EdgeInsets.symmetric(vertical: 3),
-                child: Row(
-                  children: [
-                    Text(
-                      p.isSelf ? 'You' : p.name,
-                      style: TextStyle(
-                        color: Colors.white,
-                        fontSize: 12,
-                        fontWeight:
-                            p.isSelf ? FontWeight.w800 : FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Text(
-                      '(Paid: ${p.amountPaid.formatted} • Share: ${p.fairShare.formatted})',
-                      style: const TextStyle(
-                          fontSize: 11, color: AppTheme.mutedLight),
-                    ),
-                    const Spacer(),
-                    Text(
-                      isZero
-                          ? 'Settled (Rs 0)'
-                          : '${isPositive ? "+ gets back " : "− owes "}${p.absoluteDifference.formatted}',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w800,
-                        color: isZero
-                            ? AppTheme.mutedLight
-                            : isPositive
-                                ? AppTheme.brightEmerald
-                                : AppTheme.amber,
-                      ),
-                    ),
-                  ],
-                ),
-              );
-            }),
-          ],
-
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              TextButton(
-                onPressed: () {
-                  setState(() {
-                    _draft = null;
-                    _inputController.clear();
-                  });
-                },
-                child: const Text('Cancel'),
-              ),
-              const Spacer(),
-              FilledButton.icon(
-                icon: const Icon(Icons.check, size: 16),
-                label: Text(_saving ? 'Saving…' : 'Save Shared Bill & Debts'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.emerald,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12)),
-                ),
-                onPressed: result != null && !_saving
-                    ? () => _saveMultiPayerSplit(
-                        result, split, people, workspaces)
-                    : null,
-              ),
-            ],
-          ),
-        ],
-      ),
-    );
-  }
-
-  void _updateMultiSplit(DraftTransaction draft, MultiPayerSplit updated) {
-    final missing = <String>[];
-    if (updated.participantCount == null) {
-      missing.add(
-          'How many people shared the ${updated.title.toLowerCase()}?');
-    }
-    if (updated.remainingUnaccounted.paisa > 0) {
-      missing.add(
-          'Rs ${updated.remainingUnaccounted.rupees} is remaining on the Rs ${updated.totalAmount.rupees} bill. Who covered it?');
-    }
-    setState(() {
-      _draft = DraftTransaction(
-        rawText: draft.rawText,
-        intent: draft.intent,
-        amount: updated.totalAmount,
-        description: updated.title,
-        workspaceHint: draft.workspaceHint,
-        date: draft.date,
-        missingFields: missing,
-        confidence: draft.confidence,
-        multiPayerSplit: updated,
-      );
-    });
-  }
-
-  Future<void> _saveMultiPayerSplit(
-    MultiPayerSplitResult result,
-    MultiPayerSplit split,
-    List<Person> people,
-    List<Workspace> workspaces,
-  ) async {
-    final messenger = ScaffoldMessenger.of(context);
-    final pRepo = context.read<IPersonRepository>();
-    final tRepo = context.read<ITransactionRepository>();
-    final expRepo = context.read<ISharedExpenseRepository>();
-
-    final ws = workspaces
-            .where((w) => w.type == WorkspaceType.household)
-            .firstOrNull ??
-        workspaces.where((w) => w.name == _activeWorkspaceName).firstOrNull ??
-        workspaces.firstOrNull;
-
-    setState(() => _saving = true);
-    try {
-      // 1. Create or resolve contacts for other participants
-      final participantMap = <String, Person>{};
-      for (final p in result.participants.where((x) => !x.isSelf)) {
-        var existing = people
-            .where((e) => e.name.toLowerCase() == p.name.toLowerCase())
-            .firstOrNull;
-        if (existing == null) {
-          existing = Person(name: p.name);
-          await pRepo.save(existing);
-        }
-        participantMap[p.name] = existing;
-      }
-
-      // 2. Save SharedExpense record
-      final participants = result.participants.map((p) {
-        final personId = p.isSelf
-            ? 'self-user'
-            : (participantMap[p.name]?.id ?? 'unknown');
-        return ExpenseParticipant(
-          personId: personId,
-          assignedShare: p.fairShare,
-          actualContribution: p.amountPaid,
-        );
-      }).toList();
-
-      final sharedExp = SharedExpense(
-        workspaceId: ws?.id,
-        description: split.title,
-        totalAmount: split.totalAmount,
-        splitMethod: SplitMethod.equal,
-        participants: participants,
-      );
-      await expRepo.save(sharedExp);
-
-      // 3. For any debtor owing You, record a debtGiven LedgerTransaction
-      for (final p in result.participants.where((x) => !x.isSelf && x.owes)) {
-        final person = participantMap[p.name]!;
-        final tx = LedgerTransaction(
-          workspaceId: ws?.id,
-          type: TransactionType.debtGiven,
-          description: '${split.title} share (paid ${p.amountPaid.formatted})',
-          amount: p.absoluteDifference,
-          parties: [
-            TransactionParty(
-              personId: person.id,
-              role: PartyRole.recipient,
-            ),
-          ],
-        );
-        await tRepo.save(tx);
-      }
-
-      if (mounted) {
-        setState(() {
-          _draft = null;
-          _inputController.clear();
-        });
-        messenger.showSnackBar(
-          SnackBar(
-            content: Text(
-              'Shared ${split.title} saved. Debts recorded for ${result.participants.where((x) => !x.isSelf && x.owes).map((x) => x.name).join(", ")}.',
-            ),
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(content: Text('Could not save shared split: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
-  Future<void> _saveDraftTransaction(
-    DraftTransaction draft,
-    Money amount,
-    NlpIntent intent,
-    Person? person,
-    List<Workspace> workspaces,
-  ) async {
-    final ws =
-        workspaces.where((w) => w.name == draft.workspaceHint).firstOrNull ??
-            workspaces.where((w) => w.name == _activeWorkspaceName).firstOrNull;
-
-    final type = switch (intent) {
-      NlpIntent.gaveMoney || NlpIntent.debtOwed => TransactionType.debtGiven,
-      NlpIntent.gotMoney => TransactionType.repaymentReceived,
-      NlpIntent.sharedExpense => TransactionType.sharedExpense,
-      NlpIntent.rentCollection => TransactionType.rentPayment,
-      NlpIntent.expense => TransactionType.expense,
-      _ => TransactionType.adjustment,
-    };
-
-    final tx = LedgerTransaction(
-      workspaceId: ws?.id,
-      type: type,
-      description: draft.description?.isNotEmpty == true
-          ? draft.description!
-          : draft.rawText,
-      amount: amount,
-      date: draft.date,
-      category: intent == NlpIntent.rentCollection
-          ? 'Rent'
-          : intent == NlpIntent.sharedExpense
-              ? 'Shared Bill'
-              : null,
-      parties: person == null
-          ? const []
-          : [
-              TransactionParty(
-                personId: person.id,
-                role: type == TransactionType.debtGiven
-                    ? PartyRole.recipient
-                    : PartyRole.payer,
-              ),
-            ],
-    );
-
-    final messenger = ScaffoldMessenger.of(context);
-    final txRepo = context.read<ITransactionRepository>();
-    setState(() => _saving = true);
-    try {
-      await txRepo.save(tx);
-      if (mounted) {
-        setState(() {
-          _draft = null;
-          _selectedPersonName = null;
-          _overrideAmount = null;
-          _overrideIntent = null;
-          _inputController.clear();
-        });
-        messenger.showSnackBar(
-          const SnackBar(
-              content:
-                  Text('Transaction confirmed and saved to local ledger.')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        messenger.showSnackBar(
-          SnackBar(content: Text('Could not save transaction: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _saving = false);
-    }
-  }
-
-  Widget _buildPeoplePage(
-    BuildContext context,
-    List<Person> people,
-    List<LedgerTransaction> transactions,
-    List<Workspace> workspaces,
-    bool wide,
-  ) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildPageHeader(
-          'People & ledgers',
-          'Track open debts, repayments, and full contact transaction history.',
-          action: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              AppScaleTap(
-                onTap: () => showNoteImportDialog(
-                  context,
-                  people: people,
-                  workspaces: workspaces,
-                  activeWorkspaceName: _activeWorkspaceName,
-                  onImportSuccess: () => setState(() {}),
-                ),
-                child: FilledButton.tonalIcon(
-                  onPressed: () => showNoteImportDialog(
+                const SizedBox(height: 20),
+                HomeQuickActionsRow(
+                  skipEntranceAnimation: skipEntrance,
+                  onGave: () => showRecordMoneySheet(
                     context,
                     people: people,
                     workspaces: workspaces,
                     activeWorkspaceName: _activeWorkspaceName,
-                    onImportSuccess: () => setState(() {}),
+                    initialMode: RecordMoneyMode.manual,
+                    initialType: TransactionType.debtGiven,
+                    onSaved: () => setState(() {}),
                   ),
-                  icon: const Icon(Icons.document_scanner_rounded,
-                      size: 15, color: AppTheme.brightEmerald),
-                  label: const Text('Import Keep / Notes',
-                      style: TextStyle(fontSize: 12)),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppTheme.glassEmerald,
-                    foregroundColor: Colors.white,
-                    side: BorderSide(
-                        color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
+                  onReceived: () => showRecordMoneySheet(
+                    context,
+                    people: people,
+                    workspaces: workspaces,
+                    activeWorkspaceName: _activeWorkspaceName,
+                    initialMode: RecordMoneyMode.manual,
+                    initialType: TransactionType.repaymentReceived,
+                    onSaved: () => setState(() {}),
                   ),
+                  onSplitBill: () => setState(() {
+                    _sharedInitialSection = 0;
+                    _selectedNav = 2;
+                  }),
+                  onReminders: () => setState(() => _selectedNav = 6),
                 ),
-              ),
-              AppScaleTap(
-                onTap: () => _showAddPersonDialog(context),
-                child: OutlinedButton.icon(
-                  onPressed: () => _showAddPersonDialog(context),
-                  icon: const Icon(Icons.person_add_alt_1,
-                      size: 15, color: AppTheme.brightEmerald),
-                  label: const Text('Add person',
-                      style: TextStyle(fontSize: 12, color: Colors.white)),
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: AppTheme.surfaceCard,
-                    side: const BorderSide(color: AppTheme.borderColor),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
+                const SizedBox(height: 24),
+                skipEntrance
+                    ? recentSection
+                    : StaggeredEntrance(
+                        baseDelay: const Duration(milliseconds: 200),
+                        duration: const Duration(milliseconds: 300),
+                        slideOffset: const Offset(0, 10),
+                        child: recentSection,
+                      ),
+                if (hasScheduledReminders) ...[
+                  const SizedBox(height: 24),
+                  UpcomingPaymentsSection(
+                    reminders: reminders,
+                    concealed: _hideBalances,
+                    onViewAll: () => setState(() => _selectedNav = 6),
+                    onViewReminder: (_) => setState(() => _selectedNav = 6),
                   ),
-                ),
-              ),
-            ],
+                ],
+              ],
+            ),
           ),
-        ),
-        Expanded(
-          child: ListView(
-            padding:
-                EdgeInsets.fromLTRB(wide ? 28 : 16, 0, wide ? 32 : 16, wide ? 24 : 96),
-            children: List.generate(people.length, (index) {
-              final p = people[index];
-              final entries = transactions
-                  .where((t) => t.parties.any((x) => x.personId == p.id))
-                  .toList();
-              final netPaisa = ContactLedgerCalculator.calculateNetPaisa(
-                personId: p.id,
-                transactions: entries,
-              );
-
-              return AppStaggeredEntrance(
-                index: index,
-                child: Card(
-                  color: AppTheme.surfaceCard,
-                  margin: const EdgeInsets.only(bottom: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(18),
-                    side: const BorderSide(color: AppTheme.borderColor, width: 0.8),
-                  ),
-                  child: ExpansionTile(
-                    leading: Hero(
-                      tag: 'person_avatar_${p.id}',
-                      child: CircleAvatar(
-                        backgroundColor: AppTheme.darkTeal,
-                        child: Text(
-                          p.name.isEmpty ? '?' : p.name[0].toUpperCase(),
-                          style: const TextStyle(
-                              color: AppTheme.brightEmerald,
-                              fontWeight: FontWeight.w800),
-                        ),
-                      ),
-                    ),
-                    title: Text(p.name,
-                        style: const TextStyle(
-                            fontWeight: FontWeight.w700, color: Colors.white)),
-                    subtitle: Text(
-                      '${entries.length} entries • ${p.phone ?? 'No phone'}',
-                      style: const TextStyle(
-                          fontSize: 12, color: AppTheme.mutedLight),
-                    ),
-                    trailing: Text(
-                      netPaisa == 0
-                          ? 'Rs 0.00'
-                          : '${netPaisa >= 0 ? '+' : '−'}${Money.fromPaisa(netPaisa.abs()).formatted}',
-                      style: TextStyle(
-                        fontWeight: FontWeight.w800,
-                        fontSize: 14,
-                        color: netPaisa >= 0
-                            ? AppTheme.brightEmerald
-                            : AppTheme.amber,
-                      ),
-                    ),
-                    children: [
-                      if (entries.isEmpty)
-                        const Padding(
-                          padding: EdgeInsets.all(16),
-                          child: Text(
-                              'No transactions recorded for this contact yet.',
-                              style: TextStyle(color: AppTheme.mutedLight)),
-                        )
-                      else
-                        ...entries.map((t) => _buildTransactionTile(t, people)),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
-                        child: Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            AppScaleTap(
-                              onTap: () => _showRecordMoneyDialog(context, p,
-                                  isGiving: true),
-                              child: FilledButton.icon(
-                                onPressed: () => _showRecordMoneyDialog(context, p,
-                                    isGiving: true),
-                                icon: const Icon(Icons.arrow_upward_rounded,
-                                    size: 14),
-                                label: const Text('Gave money'),
-                                style: FilledButton.styleFrom(
-                                  backgroundColor: AppTheme.emerald,
-                                  foregroundColor: const Color(0xFF06101B),
-                                  visualDensity: VisualDensity.compact,
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12)),
-                                ),
-                              ),
-                            ),
-                            AppScaleTap(
-                              onTap: () => _showRecordMoneyDialog(context, p,
-                                  isGiving: false),
-                              child: OutlinedButton.icon(
-                                onPressed: () => _showRecordMoneyDialog(context, p,
-                                    isGiving: false),
-                                icon: const Icon(Icons.arrow_downward_rounded,
-                                    size: 14, color: AppTheme.brightEmerald),
-                                label: const Text('Received money',
-                                    style: TextStyle(color: Colors.white)),
-                                style: OutlinedButton.styleFrom(
-                                  backgroundColor: AppTheme.surfaceCard,
-                                  side: const BorderSide(
-                                      color: AppTheme.borderColor),
-                                  visualDensity: VisualDensity.compact,
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12)),
-                                ),
-                              ),
-                            ),
-                            if (netPaisa != 0) ...[
-                              AppScaleTap(
-                                onTap: () => _confirmSettlement(
-                                    context, p, Money.fromPaisa(netPaisa)),
-                                child: FilledButton.tonalIcon(
-                                  onPressed: () => _confirmSettlement(
-                                      context, p, Money.fromPaisa(netPaisa)),
-                                  icon: const Icon(Icons.check_circle_outline,
-                                      size: 14),
-                                  label: const Text('Settle up'),
-                                  style: FilledButton.styleFrom(
-                                    backgroundColor: AppTheme.surfaceCardLight,
-                                    foregroundColor: Colors.white,
-                                    visualDensity: VisualDensity.compact,
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12)),
-                                  ),
-                                ),
-                              ),
-                            ],
-                            if (netPaisa > 0) ...[
-                              AppScaleTap(
-                                onTap: () => _showScheduleReminderDialog(
-                                  context,
-                                  recipientName: p.name,
-                                  amount: Money.fromPaisa(netPaisa),
-                                  phoneNumber: p.phone,
-                                ),
-                                child: OutlinedButton.icon(
-                                  onPressed: () => _showScheduleReminderDialog(
-                                    context,
-                                    recipientName: p.name,
-                                    amount: Money.fromPaisa(netPaisa),
-                                    phoneNumber: p.phone,
-                                  ),
-                                  icon: const Icon(Icons.schedule_send_rounded,
-                                      size: 14, color: AppTheme.brightEmerald),
-                                  label: const Text('Schedule Bot Notice',
-                                      style: TextStyle(color: Colors.white)),
-                                  style: OutlinedButton.styleFrom(
-                                    backgroundColor: AppTheme.surfaceCard,
-                                    side: const BorderSide(
-                                        color: AppTheme.borderColor),
-                                    visualDensity: VisualDensity.compact,
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12)),
-                                  ),
-                                ),
-                              ),
-                              AppScaleTap(
-                                onTap: () => _showReminderDialog(
-                                  context,
-                                  recipientName: p.name,
-                                  amount: Money.fromPaisa(netPaisa),
-                                  phoneNumber: p.phone,
-                                ),
-                                child: OutlinedButton.icon(
-                                  onPressed: () => _showReminderDialog(
-                                    context,
-                                    recipientName: p.name,
-                                    amount: Money.fromPaisa(netPaisa),
-                                    phoneNumber: p.phone,
-                                  ),
-                                  icon: const Icon(
-                                      Icons.chat_bubble_outline_rounded,
-                                      size: 14,
-                                      color: Color(0xFF25D366)),
-                                  label: const Text('Send Reminder',
-                                      style: TextStyle(color: Colors.white)),
-                                  style: OutlinedButton.styleFrom(
-                                    backgroundColor: AppTheme.surfaceCard,
-                                    side: const BorderSide(
-                                        color: AppTheme.borderColor),
-                                    visualDensity: VisualDensity.compact,
-                                    shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(12)),
-                                  ),
-                                ),
-                              ),
-                            ],
-                            AppScaleTap(
-                              onTap: () => _showContactStatementDialog(
-                                context,
-                                person: p,
-                                entries: entries,
-                                netPaisa: netPaisa,
-                              ),
-                              child: OutlinedButton.icon(
-                                onPressed: () => _showContactStatementDialog(
-                                  context,
-                                  person: p,
-                                  entries: entries,
-                                  netPaisa: netPaisa,
-                                ),
-                                icon: const Icon(Icons.receipt_long_outlined,
-                                    size: 14, color: AppTheme.amber),
-                                label: const Text('Statement',
-                                    style: TextStyle(color: Colors.white)),
-                                style: OutlinedButton.styleFrom(
-                                  backgroundColor: AppTheme.surfaceCard,
-                                  side: const BorderSide(
-                                      color: AppTheme.borderColor),
-                                  visualDensity: VisualDensity.compact,
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(12)),
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }),
-          ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -3633,6 +1884,7 @@ class _UdharAppState extends State<UdharApp> {
       recurringBills: recurringBills,
       settlements: settlements,
       budgets: budgets,
+      initialSection: _sharedInitialSection,
       activeWorkspaceName: _activeWorkspaceName,
       wide: wide,
       onDataChanged: () => setState(() {}),
@@ -3663,7 +1915,12 @@ class _UdharAppState extends State<UdharApp> {
         ),
         Expanded(
           child: ListView(
-            padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 0, wide ? 32 : 16, 24),
+            padding: EdgeInsets.fromLTRB(
+              wide ? 28 : 20,
+              0,
+              wide ? 32 : 20,
+              wide ? 28 : FloatingNavigationBar.bottomClearance(context),
+            ),
             children: workspaces.map((w) {
               final active = _activeWorkspaceName == w.name;
               final color = Color(
@@ -3734,551 +1991,6 @@ class _UdharAppState extends State<UdharApp> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _buildTransactionsPage(
-    BuildContext context,
-    List<LedgerTransaction> transactions,
-    List<Person> people,
-    List<Workspace> workspaces,
-    bool wide,
-  ) {
-    final now = DateTime.now();
-    final query = _ledgerSearchQuery.trim().toLowerCase();
-
-    final filtered = transactions.where((t) {
-      // Type filter
-      if (_ledgerFilterType != null && t.type != _ledgerFilterType) {
-        return false;
-      }
-      // Date filter
-      if (_ledgerDateFilter == 'today') {
-        if (t.date.year != now.year ||
-            t.date.month != now.month ||
-            t.date.day != now.day) {
-          return false;
-        }
-      } else if (_ledgerDateFilter == 'week') {
-        if (t.date.isBefore(now.subtract(const Duration(days: 7)))) {
-          return false;
-        }
-      } else if (_ledgerDateFilter == 'month') {
-        if (t.date.isBefore(now.subtract(const Duration(days: 30)))) {
-          return false;
-        }
-      }
-      // Search query
-      if (query.isNotEmpty) {
-        final matchesDesc = t.description.toLowerCase().contains(query);
-        final matchesCat = (t.category ?? '').toLowerCase().contains(query);
-        final matchesParty = t.parties.any((party) {
-          final p = people.where((x) => x.id == party.personId).firstOrNull;
-          return p != null && p.name.toLowerCase().contains(query);
-        });
-        if (!matchesDesc && !matchesCat && !matchesParty) {
-          return false;
-        }
-      }
-      return true;
-    }).toList();
-
-    filtered.sort((a, b) => b.date.compareTo(a.date));
-
-    final totalPaisa =
-        filtered.fold<int>(0, (sum, t) => sum + t.amount.paisa);
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        _buildPageHeader(
-          'Transaction ledger',
-          '${filtered.length} entries matching filters • Total volume: ${Money.fromPaisa(totalPaisa).formatted}',
-          action: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: [
-              AppScaleTap(
-                onTap: () => showStatementExportDialog(
-                  context,
-                  transactions: filtered,
-                ),
-                child: OutlinedButton.icon(
-                  onPressed: () => showStatementExportDialog(
-                    context,
-                    transactions: filtered,
-                  ),
-                  icon: const Icon(Icons.file_download_outlined,
-                      size: 15, color: AppTheme.brightEmerald),
-                  label: const Text('Export Statement / CSV',
-                      style: TextStyle(fontSize: 12, color: Colors.white)),
-                  style: OutlinedButton.styleFrom(
-                    backgroundColor: AppTheme.surfaceCard,
-                    side: const BorderSide(color: AppTheme.borderColor),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-              ),
-              AppScaleTap(
-                onTap: () => showNoteImportDialog(
-                  context,
-                  people: people,
-                  workspaces: workspaces,
-                  activeWorkspaceName: _activeWorkspaceName,
-                  onImportSuccess: () => setState(() {}),
-                ),
-                child: FilledButton.tonalIcon(
-                  onPressed: () => showNoteImportDialog(
-                    context,
-                    people: people,
-                    workspaces: workspaces,
-                    activeWorkspaceName: _activeWorkspaceName,
-                    onImportSuccess: () => setState(() {}),
-                  ),
-                  icon: const Icon(Icons.document_scanner_rounded,
-                      size: 15, color: AppTheme.brightEmerald),
-                  label: const Text('Import Keep / Notes',
-                      style: TextStyle(fontSize: 12)),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppTheme.glassEmerald,
-                    foregroundColor: Colors.white,
-                    side: BorderSide(
-                        color: AppTheme.brightEmerald.withValues(alpha: 0.3)),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12)),
-                  ),
-                ),
-              ),
-              FilledButton.icon(
-                onPressed: () =>
-                    _showAddTransactionDialog(context, people, workspaces),
-                icon: const Icon(Icons.add_rounded, size: 16),
-                label: const Text('Add transaction'),
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.emerald,
-                  foregroundColor: const Color(0xFF06101B),
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-        // Search & Filter Bar
-        Padding(
-          padding: EdgeInsets.fromLTRB(wide ? 28 : 16, 0, wide ? 32 : 16, 12),
-          child: Column(
-            children: [
-              // Search input
-              Container(
-                height: 44,
-                decoration: BoxDecoration(
-                  color: AppTheme.surfaceCard,
-                  borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: AppTheme.borderColor),
-                ),
-                child: TextField(
-                  controller: _ledgerSearchController,
-                  style: const TextStyle(fontSize: 13, color: Colors.white),
-                  onChanged: (val) =>
-                      setState(() => _ledgerSearchQuery = val),
-                  decoration: InputDecoration(
-                    hintText:
-                        'Search by note, description, category, or person…',
-                    hintStyle: const TextStyle(
-                        fontSize: 12, color: AppTheme.mutedLight),
-                    prefixIcon: const Icon(Icons.search_rounded,
-                        size: 18, color: AppTheme.brightEmerald),
-                    suffixIcon: _ledgerSearchQuery.isNotEmpty
-                        ? IconButton(
-                            icon: const Icon(Icons.clear_rounded,
-                                size: 16, color: AppTheme.mutedLight),
-                            onPressed: () {
-                              _ledgerSearchController.clear();
-                              setState(() => _ledgerSearchQuery = '');
-                            },
-                          )
-                        : null,
-                    border: InputBorder.none,
-                    contentPadding: const EdgeInsets.symmetric(
-                        vertical: 11, horizontal: 12),
-                  ),
-                ),
-              ),
-              const SizedBox(height: 10),
-              // Type and Date Filter Chips
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    // Date filters
-                    _buildFilterChip(
-                      label: 'All Time',
-                      isSelected: _ledgerDateFilter == 'all',
-                      onTap: () =>
-                          setState(() => _ledgerDateFilter = 'all'),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Today',
-                      isSelected: _ledgerDateFilter == 'today',
-                      onTap: () =>
-                          setState(() => _ledgerDateFilter = 'today'),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: '7 Days',
-                      isSelected: _ledgerDateFilter == 'week',
-                      onTap: () =>
-                          setState(() => _ledgerDateFilter = 'week'),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: '30 Days',
-                      isSelected: _ledgerDateFilter == 'month',
-                      onTap: () =>
-                          setState(() => _ledgerDateFilter = 'month'),
-                    ),
-                    const SizedBox(width: 12),
-                    Container(
-                      height: 20,
-                      width: 1,
-                      color: AppTheme.borderColor,
-                    ),
-                    const SizedBox(width: 12),
-                    // Type filters
-                    _buildFilterChip(
-                      label: 'All Types',
-                      isSelected: _ledgerFilterType == null,
-                      onTap: () =>
-                          setState(() => _ledgerFilterType = null),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Debt Given',
-                      icon: Icons.north_east_rounded,
-                      isSelected:
-                          _ledgerFilterType == TransactionType.debtGiven,
-                      onTap: () => setState(() => _ledgerFilterType =
-                          _ledgerFilterType == TransactionType.debtGiven
-                              ? null
-                              : TransactionType.debtGiven),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Repayment Received',
-                      icon: Icons.south_west_rounded,
-                      isSelected: _ledgerFilterType ==
-                          TransactionType.repaymentReceived,
-                      onTap: () => setState(() => _ledgerFilterType =
-                          _ledgerFilterType ==
-                                  TransactionType.repaymentReceived
-                              ? null
-                              : TransactionType.repaymentReceived),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Shared Bill',
-                      icon: Icons.call_split_rounded,
-                      isSelected:
-                          _ledgerFilterType == TransactionType.sharedExpense,
-                      onTap: () => setState(() => _ledgerFilterType =
-                          _ledgerFilterType == TransactionType.sharedExpense
-                              ? null
-                              : TransactionType.sharedExpense),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Rent',
-                      icon: Icons.home_work_outlined,
-                      isSelected:
-                          _ledgerFilterType == TransactionType.rentPayment,
-                      onTap: () => setState(() => _ledgerFilterType =
-                          _ledgerFilterType == TransactionType.rentPayment
-                              ? null
-                              : TransactionType.rentPayment),
-                    ),
-                    const SizedBox(width: 6),
-                    _buildFilterChip(
-                      label: 'Expense',
-                      icon: Icons.receipt_long_outlined,
-                      isSelected:
-                          _ledgerFilterType == TransactionType.expense,
-                      onTap: () => setState(() => _ledgerFilterType =
-                          _ledgerFilterType == TransactionType.expense
-                              ? null
-                              : TransactionType.expense),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-        // Transactions List
-        Expanded(
-          child: filtered.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(32),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 54,
-                          height: 54,
-                          decoration: BoxDecoration(
-                            color: AppTheme.surfaceCard,
-                            borderRadius: BorderRadius.circular(16),
-                            border: Border.all(color: AppTheme.borderColor),
-                          ),
-                          child: const Icon(Icons.receipt_long_outlined,
-                              size: 26, color: AppTheme.mutedLight),
-                        ),
-                        const SizedBox(height: 14),
-                        const Text(
-                          'No transactions match your search or filter.',
-                          style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: Colors.white),
-                        ),
-                        const SizedBox(height: 4),
-                        const Text(
-                          'Try resetting the filters or add a new transaction above.',
-                          style: TextStyle(
-                              fontSize: 11, color: AppTheme.mutedLight),
-                        ),
-                        const SizedBox(height: 14),
-                        OutlinedButton(
-                          onPressed: () {
-                            _ledgerSearchController.clear();
-                            setState(() {
-                              _ledgerSearchQuery = '';
-                              _ledgerFilterType = null;
-                              _ledgerDateFilter = 'all';
-                            });
-                          },
-                          child: const Text('Reset filters'),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              : ListView.builder(
-                  padding: EdgeInsets.fromLTRB(
-                      wide ? 28 : 16, 0, wide ? 32 : 16, 24),
-                  itemCount: filtered.length,
-                  itemBuilder: (context, idx) {
-                    final t = filtered[idx];
-                    return _buildEditableTransactionTile(
-                        context, t, people, workspaces);
-                  },
-                ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildFilterChip({
-    required String label,
-    required bool isSelected,
-    required VoidCallback onTap,
-    IconData? icon,
-  }) {
-    return AppScaleTap(
-      onTap: onTap,
-      pressedScale: 0.94,
-      child: AnimatedContainer(
-        duration: AppMotion.shortDuration,
-        curve: AppMotion.curveEnter,
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
-        decoration: BoxDecoration(
-          color: isSelected
-              ? AppTheme.glassEmerald
-              : AppTheme.surfaceCard,
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: isSelected
-                ? AppTheme.brightEmerald.withValues(alpha: 0.6)
-                : AppTheme.borderColor,
-            width: isSelected ? 1.2 : 0.8,
-          ),
-          boxShadow: isSelected
-              ? [
-                  BoxShadow(
-                    color: AppTheme.emerald.withValues(alpha: 0.2),
-                    blurRadius: 8,
-                    offset: const Offset(0, 2),
-                  ),
-                ]
-              : null,
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (icon != null) ...[
-              Icon(
-                icon,
-                size: 13,
-                color: isSelected ? AppTheme.brightEmerald : AppTheme.mutedLight,
-              ),
-              const SizedBox(width: 6),
-            ],
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                color: isSelected ? Colors.white : AppTheme.mutedLight,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _buildEditableTransactionTile(
-    BuildContext context,
-    LedgerTransaction t,
-    List<Person> people,
-    List<Workspace> workspaces,
-  ) {
-    final party = t.parties.isEmpty
-        ? null
-        : people.where((p) => p.id == t.parties.first.personId).firstOrNull;
-    final ws = t.workspaceId == null
-        ? null
-        : workspaces.where((w) => w.id == t.workspaceId).firstOrNull;
-    final negative = [
-      TransactionType.expense,
-      TransactionType.debtGiven,
-      TransactionType.repaymentGiven,
-    ].contains(t.type);
-
-    return AppScaleTap(
-      onTap: () =>
-          _showEditTransactionDialog(context, t, people, workspaces),
-      pressedScale: 0.98,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: AppTheme.surfaceCard,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppTheme.borderColor, width: 0.8),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 40,
-              height: 40,
-              decoration: BoxDecoration(
-                color: negative
-                    ? AppTheme.amber.withValues(alpha: 0.15)
-                    : AppTheme.glassEmerald,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: negative
-                      ? AppTheme.amber.withValues(alpha: 0.3)
-                      : AppTheme.borderColor,
-                ),
-              ),
-              child: Icon(
-                switch (t.type) {
-                  TransactionType.debtGiven => Icons.north_east_rounded,
-                  TransactionType.repaymentReceived => Icons.south_west_rounded,
-                  TransactionType.rentPayment => Icons.home_work_outlined,
-                  TransactionType.sharedExpense => Icons.call_split_rounded,
-                  _ => Icons.receipt_long_outlined,
-                },
-                color: negative ? AppTheme.amber : AppTheme.brightEmerald,
-                size: 19,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    t.description,
-                    style: const TextStyle(
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                      color: Colors.white,
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  const SizedBox(height: 3),
-                  Row(
-                    children: [
-                      Text(
-                        '${party?.name ?? t.category ?? t.type.name} • ${_formatDate(t.date)}',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppTheme.mutedLight,
-                        ),
-                      ),
-                      if (ws != null) ...[
-                        const SizedBox(width: 6),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 6, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: AppTheme.darkTeal,
-                            borderRadius: BorderRadius.circular(6),
-                          ),
-                          child: Text(
-                            ws.name,
-                            style: const TextStyle(
-                              fontSize: 9,
-                              fontWeight: FontWeight.w600,
-                              color: AppTheme.mutedLight,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.end,
-              children: [
-                Text(
-                  '${negative ? '−' : '+'}${t.amount.formatted}',
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w800,
-                    color: negative ? AppTheme.amber : AppTheme.brightEmerald,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.edit_outlined,
-                        size: 11, color: AppTheme.mutedLight),
-                    SizedBox(width: 2),
-                    Text(
-                      'Edit',
-                      style:
-                          TextStyle(fontSize: 10, color: AppTheme.mutedLight),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
     );
   }
 
@@ -5052,158 +2764,6 @@ class _UdharAppState extends State<UdharApp> {
     );
   }
 
-  Widget _buildTransactionTile(LedgerTransaction t, List<Person> people) {
-    final party = t.parties.isEmpty
-        ? null
-        : people.where((p) => p.id == t.parties.first.personId).firstOrNull;
-    final negative = [
-      TransactionType.expense,
-      TransactionType.debtGiven,
-      TransactionType.repaymentGiven
-    ].contains(t.type);
-
-    return AppScaleTap(
-      pressedScale: 0.98,
-      child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-        decoration: BoxDecoration(
-          color: AppTheme.surfaceCard,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: AppTheme.borderColor, width: 0.8),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 38,
-              height: 38,
-              decoration: BoxDecoration(
-                color:
-                    negative ? AppTheme.amber.withValues(alpha: 0.15) : AppTheme.glassEmerald,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: negative ? AppTheme.amber.withValues(alpha: 0.3) : AppTheme.borderColor,
-                ),
-              ),
-              child: Icon(
-                switch (t.type) {
-                  TransactionType.debtGiven => Icons.north_east_rounded,
-                  TransactionType.repaymentReceived => Icons.south_west_rounded,
-                  TransactionType.rentPayment => Icons.home_work_outlined,
-                  TransactionType.sharedExpense => Icons.call_split_rounded,
-                  _ => Icons.receipt_long_outlined,
-                },
-                color:
-                    negative ? AppTheme.amber : AppTheme.brightEmerald,
-                size: 18,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(t.description,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w700, fontSize: 13, color: Colors.white),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis),
-                  const SizedBox(height: 3),
-                  Text(
-                    '${party?.name ?? t.category ?? t.type.name} • ${_formatDate(t.date)}',
-                    style:
-                        const TextStyle(fontSize: 11, color: AppTheme.mutedLight),
-                  ),
-                ],
-              ),
-            ),
-            Text(
-              '${negative ? '−' : '+'}${t.amount.formatted}',
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: FontWeight.w800,
-                color:
-                    negative ? AppTheme.amber : AppTheme.brightEmerald,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Color _parseWorkspaceColor(String raw) {
-    final normalized = raw.trim().replaceFirst('#', '');
-    if (RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(normalized)) {
-      return Color(int.parse(normalized, radix: 16) + 0xFF000000);
-    }
-    if (RegExp(r'^[0-9a-fA-F]{8}$').hasMatch(normalized)) {
-      return Color(int.parse(normalized, radix: 16));
-    }
-    return AppTheme.emerald;
-  }
-
-  Widget _buildWorkspaceCard(Workspace w) {
-    final color = _parseWorkspaceColor(w.color);
-    final active = _activeWorkspaceName == w.name;
-    return AppScaleTap(
-      onTap: () => setState(() => _activeWorkspaceName = w.name),
-      pressedScale: 0.96,
-      child: AnimatedContainer(
-        duration: AppMotion.shortDuration,
-        curve: AppMotion.curveEnter,
-        width: 160,
-        padding: const EdgeInsets.all(14),
-        decoration: BoxDecoration(
-          color: AppTheme.surfaceCard,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-              color: active ? AppTheme.emerald : AppTheme.borderColor,
-              width: active ? 1.5 : 0.8),
-          boxShadow: active
-              ? [
-                  BoxShadow(
-                    color: AppTheme.emerald.withValues(alpha: 0.22),
-                    blurRadius: 10,
-                    offset: const Offset(0, 2),
-                  )
-                ]
-              : null,
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.15),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: color.withValues(alpha: 0.3)),
-              ),
-              child: Icon(
-                switch (w.type) {
-                  WorkspaceType.personal => Icons.person_outline,
-                  WorkspaceType.household => Icons.people_outline,
-                  WorkspaceType.rental => Icons.home_work_outlined,
-                  _ => Icons.business_outlined,
-                },
-                size: 18,
-                color: color,
-              ),
-            ),
-            const SizedBox(height: 10),
-            Text(w.name,
-                style:
-                    const TextStyle(fontSize: 13, fontWeight: FontWeight.w800, color: Colors.white)),
-            Text(w.type.name,
-                style: const TextStyle(fontSize: 11, color: AppTheme.mutedLight)),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildPageHeader(String title, String subtitle, {Widget? action}) {
     final wide = MediaQuery.sizeOf(context).width >= 940;
     final titleBlock = Column(
@@ -5242,13 +2802,6 @@ class _UdharAppState extends State<UdharApp> {
               ],
             ),
     );
-  }
-
-  String _formatDate(DateTime d) {
-    final diff = DateTime.now().difference(d).inDays;
-    if (diff == 0) return 'Today';
-    if (diff == 1) return 'Yesterday';
-    return DateFormat('d MMM').format(d);
   }
 
   // Dialogs & Actions
@@ -5501,139 +3054,6 @@ class _UdharAppState extends State<UdharApp> {
     );
   }
 
-  Future<int?> _promptNumber(
-    BuildContext context,
-    String title, {
-    int min = 1,
-    String? hintText,
-    String prefix = '',
-  }) async {
-    final ctrl = TextEditingController();
-    String? errorText;
-
-    return showAppDialog<int>(
-      context: context,
-      builder: (ctx) => _DialogControllerScope(
-        controllers: [ctrl],
-        builder: (_) => StatefulBuilder(
-          builder: (ctx, setDialogState) => AlertDialog(
-            title: Text(title),
-            content: TextField(
-              controller: ctrl,
-              autofocus: true,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              decoration: InputDecoration(
-                prefixText: prefix.isNotEmpty ? prefix : null,
-                hintText: hintText ?? 'Enter a number',
-                errorText: errorText,
-              ),
-              onSubmitted: (val) {
-                final parsed = int.tryParse(val.trim());
-                if (parsed == null || parsed < min) {
-                  setDialogState(() => errorText = 'Minimum value is $min');
-                } else {
-                  Navigator.pop(ctx, parsed);
-                }
-              },
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () {
-                  final parsed = int.tryParse(ctrl.text.trim());
-                  if (parsed == null || parsed < min) {
-                    setDialogState(() => errorText = 'Minimum value is $min');
-                  } else {
-                    Navigator.pop(ctx, parsed);
-                  }
-                },
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.emerald,
-                ),
-                child: const Text('Confirm'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<({String name, Money amount})?> _showCustomContributorDialog(
-    BuildContext context, {
-    required Money remainingGap,
-  }) async {
-    final nameCtrl = TextEditingController();
-    final amtCtrl = TextEditingController(text: remainingGap.toDecimalString());
-    String? errorText;
-
-    return showAppDialog<({String name, Money amount})>(
-      context: context,
-      builder: (ctx) => _DialogControllerScope(
-        controllers: [nameCtrl, amtCtrl],
-        builder: (_) => StatefulBuilder(
-          builder: (ctx, setDialogState) => AlertDialog(
-            title: const Text('Add Contributor'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: nameCtrl,
-                  autofocus: true,
-                  decoration: const InputDecoration(
-                    labelText: 'Person Name',
-                    hintText: 'e.g. Bilal, Usman',
-                  ),
-                ),
-                const SizedBox(height: 12),
-                TextField(
-                  controller: amtCtrl,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: InputDecoration(
-                    labelText: 'Amount Contributed',
-                    prefixText: 'Rs ',
-                    errorText: errorText,
-                  ),
-                ),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () {
-                  final name = nameCtrl.text.trim();
-                  final parsedAmount = Money.tryParsePkr(amtCtrl.text.trim());
-                  if (name.isEmpty) {
-                    setDialogState(() => errorText = 'Name cannot be empty');
-                    return;
-                  }
-                  if (parsedAmount == null) {
-                    setDialogState(
-                        () => errorText = 'Enter a valid positive PKR amount');
-                    return;
-                  }
-                  Navigator.pop(ctx, (name: name, amount: parsedAmount));
-                },
-                style: FilledButton.styleFrom(
-                  backgroundColor: AppTheme.emerald,
-                ),
-                child: const Text('Add Contribution'),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Future<void> _showReminderDialog(
     BuildContext context, {
     required String recipientName,
@@ -5817,124 +3237,6 @@ class _UdharAppState extends State<UdharApp> {
           );
         },
         ),
-      ),
-    );
-  }
-
-  Widget _buildDueRemindersBanner(
-      BuildContext context, List<ScheduledReminder> reminders) {
-    final due = reminders.where((r) => r.isDue).toList();
-    if (due.isEmpty) return const SizedBox.shrink();
-
-    return Container(
-      margin: const EdgeInsets.only(bottom: 20),
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: AppTheme.surfaceCard,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: AppTheme.borderColor),
-        boxShadow: [
-          BoxShadow(
-            color: AppTheme.deepTeal.withValues(alpha: 0.3),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: AppTheme.glassEmerald,
-                  borderRadius: BorderRadius.circular(8),
-                  border: Border.all(color: AppTheme.borderColor),
-                ),
-                child: const Icon(Icons.smart_toy_rounded,
-                    color: AppTheme.brightEmerald, size: 16),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  'Automated Bot Reminders Due (${due.length})',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                      fontWeight: FontWeight.w800,
-                      fontSize: 13,
-                      color: AppTheme.brightEmerald),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: AppTheme.glassEmerald,
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: AppTheme.emerald.withValues(alpha: 0.3)),
-                ),
-                child: const Text(
-                  'ZERO AWKWARDNESS',
-                  style: TextStyle(
-                      fontSize: 8,
-                      fontWeight: FontWeight.w800,
-                      color: AppTheme.brightEmerald,
-                      letterSpacing: 0.5),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          ...due.map((rem) {
-            return Container(
-              margin: const EdgeInsets.only(bottom: 6),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: AppTheme.deepTeal,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: AppTheme.borderColor),
-              ),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          '${rem.referenceId} • ${rem.recipientName} (${rem.amount.formatted})',
-                          style: const TextStyle(
-                              fontWeight: FontWeight.w700, fontSize: 12, color: Colors.white),
-                        ),
-                        Text(
-                          '${rem.reason} • Scheduled ${rem.intervalLabel}',
-                          style: const TextStyle(
-                              fontSize: 10, color: AppTheme.mutedLight),
-                        ),
-                      ],
-                    ),
-                  ),
-                  FilledButton.icon(
-                    onPressed: () => _dispatchAutomatedReminder(context, rem),
-                    icon: const Icon(Icons.send_rounded, size: 12),
-                    label: const Text('Dispatch Bot Notice',
-                        style: TextStyle(fontSize: 11)),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: AppTheme.emerald,
-                      foregroundColor: const Color(0xFF06101B),
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 10, vertical: 6),
-                      visualDensity: VisualDensity.compact,
-                    ),
-                  ),
-                ],
-              ),
-            );
-          }),
-        ],
       ),
     );
   }

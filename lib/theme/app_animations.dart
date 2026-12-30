@@ -418,11 +418,14 @@ class AnimatedMoneyText extends StatefulWidget {
   final String? prefix;
   final Duration duration;
   final bool animateFromZeroOnMount;
+  final int? initialPaisa;
   final bool concealed;
   final String concealedText;
   final TextAlign? textAlign;
   final int? maxLines;
   final TextOverflow? overflow;
+  final Widget Function(BuildContext context, Money displayMoney, TextStyle style)?
+      builder;
 
   const AnimatedMoneyText({
     super.key,
@@ -431,11 +434,13 @@ class AnimatedMoneyText extends StatefulWidget {
     this.prefix,
     this.duration = AppDurations.counter,
     this.animateFromZeroOnMount = true,
+    this.initialPaisa,
     this.concealed = false,
     this.concealedText = '••••',
     this.textAlign,
     this.maxLines,
     this.overflow,
+    this.builder,
   });
 
   @override
@@ -453,8 +458,8 @@ class _AnimatedMoneyTextState extends State<AnimatedMoneyText>
   void initState() {
     super.initState();
     _controller = AnimationController(vsync: this, duration: widget.duration);
-    _displayedPaisa =
-        widget.animateFromZeroOnMount ? 0 : widget.money.paisa.toDouble();
+    _displayedPaisa = widget.initialPaisa?.toDouble() ??
+        (widget.animateFromZeroOnMount ? 0 : widget.money.paisa.toDouble());
     _animation = AlwaysStoppedAnimation<double>(_displayedPaisa);
     _controller.addListener(() {
       _displayedPaisa = _animation.value;
@@ -500,8 +505,11 @@ class _AnimatedMoneyTextState extends State<AnimatedMoneyText>
       return;
     }
 
-    final start =
-        (isInitial && widget.animateFromZeroOnMount) ? 0.0 : _displayedPaisa;
+    final start = widget.initialPaisa != null && isInitial
+        ? widget.initialPaisa!.toDouble()
+        : (isInitial && widget.animateFromZeroOnMount)
+            ? 0.0
+            : _displayedPaisa;
     if (start == targetPaisa) {
       _displayedPaisa = targetPaisa;
       _animation = AlwaysStoppedAnimation<double>(targetPaisa);
@@ -555,16 +563,19 @@ class _AnimatedMoneyTextState extends State<AnimatedMoneyText>
     final finalLabel = _format(widget.money.paisa);
 
     if (AppMotion.isReducedMotion(context)) {
+      final child = widget.builder != null
+          ? widget.builder!(context, widget.money, baseStyle)
+          : Text(
+              finalLabel,
+              style: baseStyle,
+              textAlign: widget.textAlign,
+              maxLines: widget.maxLines,
+              overflow: widget.overflow,
+            );
       return Semantics(
         label: finalLabel,
         excludeSemantics: true,
-        child: Text(
-          finalLabel,
-          style: baseStyle,
-          textAlign: widget.textAlign,
-          maxLines: widget.maxLines,
-          overflow: widget.overflow,
-        ),
+        child: child,
       );
     }
 
@@ -574,9 +585,18 @@ class _AnimatedMoneyTextState extends State<AnimatedMoneyText>
       child: AnimatedBuilder(
         animation: _controller,
         builder: (context, _) {
-          final currentText = _controller.isCompleted
-              ? finalLabel
-              : _format(_animation.value.round());
+          final currentPaisa = _controller.isCompleted
+              ? widget.money.paisa
+              : _animation.value.round();
+          if (widget.builder != null) {
+            return widget.builder!(
+              context,
+              Money.fromPaisa(currentPaisa),
+              baseStyle,
+            );
+          }
+          final currentText =
+              _controller.isCompleted ? finalLabel : _format(currentPaisa);
           return Text(
             currentText,
             style: baseStyle,

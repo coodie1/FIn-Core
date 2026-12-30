@@ -648,7 +648,12 @@ class AppTheme {
       ),
       snackBarTheme: SnackBarThemeData(
         backgroundColor: t.elevatedSurface,
-        contentTextStyle: TextStyle(color: t.textPrimary),
+        contentTextStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontFamilyFallback: fontFallback,
+          color: t.textPrimary,
+          fontSize: 13,
+        ),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radiusMd),
           side: BorderSide(color: t.borderStandard),
@@ -658,7 +663,12 @@ class AppTheme {
       chipTheme: ChipThemeData(
         backgroundColor: t.inputBackground,
         selectedColor: t.interactiveBlue.withValues(alpha: isDark ? 0.22 : 0.14),
-        labelStyle: TextStyle(color: t.textPrimary, fontSize: 11),
+        labelStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontFamilyFallback: fontFallback,
+          color: t.textPrimary,
+          fontSize: 11,
+        ),
         side: BorderSide(color: t.borderStandard),
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(radiusSm),
