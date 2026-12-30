@@ -228,7 +228,7 @@ class _BudgetAnalyticsViewState extends State<BudgetAnalyticsView> {
                 style: TextStyle(fontSize: 12)),
             style: FilledButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12)),
             ),
@@ -268,7 +268,7 @@ class _BudgetAnalyticsViewState extends State<BudgetAnalyticsView> {
                 ? '$utilizationPct% of total budget'
                 : 'Across all entries',
             icon: Icons.receipt_long_rounded,
-            accentColor: isOver ? const Color(0xFFEF4444) : Colors.white,
+            accentColor: isOver ? AppTheme.error : Colors.white,
           ),
           _buildKpiCard(
             title: isOver ? 'OVER BUDGET' : 'REMAINING BUFFER',
@@ -281,7 +281,7 @@ class _BudgetAnalyticsViewState extends State<BudgetAnalyticsView> {
             icon: isOver
                 ? Icons.warning_amber_rounded
                 : Icons.check_circle_outline,
-            accentColor: isOver ? const Color(0xFFEF4444) : AppTheme.brightEmerald,
+            accentColor: isOver ? AppTheme.error : AppTheme.brightEmerald,
           ),
           _buildKpiCard(
             title: 'PROJECTED SPEND',
@@ -401,7 +401,7 @@ class _BudgetAnalyticsViewState extends State<BudgetAnalyticsView> {
               label: const Text('Add First Budget'),
               style: ElevatedButton.styleFrom(
                 backgroundColor: AppTheme.emerald,
-                foregroundColor: Colors.white,
+                foregroundColor: const Color(0xFF06101B),
               ),
             ),
           ],

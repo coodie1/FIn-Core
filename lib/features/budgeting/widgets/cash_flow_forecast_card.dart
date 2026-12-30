@@ -131,7 +131,7 @@ class CashFlowForecastCard extends StatelessWidget {
                   label: 'Total Committed',
                   value: committed.formatted,
                   icon: Icons.savings_outlined,
-                  iconColor: hasSurplus ? AppTheme.brightEmerald : const Color(0xFFEF4444),
+                  iconColor: hasSurplus ? AppTheme.brightEmerald : AppTheme.error,
                 ),
               ],
             );

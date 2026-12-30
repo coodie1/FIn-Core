@@ -609,7 +609,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
             label: Text(widget.wide ? 'Add Shared Bill' : 'Add Bill'),
             style: FilledButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               elevation: 0,
               shape: RoundedRectangleBorder(
                 borderRadius: BorderRadius.circular(12),
@@ -690,7 +690,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                 ? 'Paid ${topPayer.expensePaid.formatted} upfront'
                 : 'No contributions yet',
             icon: Icons.star_rounded,
-            accentColor: const Color(0xFF60A5FA),
+            accentColor: AppTheme.receivable,
           ),
           _buildMetricCard(
             title: 'RECURRING BILLS',
@@ -790,13 +790,18 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
 
   Widget _buildSectionTabs() {
     return Container(
-      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
         color: AppTheme.surfaceCard,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: AppTheme.borderColor),
       ),
-      child: Row(
+      child: AnimatedSelectionIndicator(
+        selectedIndex: _selectedSection,
+        itemCount: 4,
+        pillColor: AppTheme.emerald.withValues(alpha: 0.24),
+        borderColor: AppTheme.emerald.withValues(alpha: 0.45),
+        borderRadius: 12,
+        padding: const EdgeInsets.all(4),
         children: [
           _buildNavTab(
             index: 0,
@@ -916,41 +921,37 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
     required String label,
   }) {
     final isSelected = _selectedSection == index;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => setState(() => _selectedSection = index),
-        child: AnimatedContainer(
-          duration: AppMotion.shortDuration,
-          curve: AppMotion.curveEnter,
-          padding: const EdgeInsets.symmetric(vertical: 10),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? AppTheme.emerald.withValues(alpha: 0.3)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
-            border: isSelected
-                ? Border.all(color: AppTheme.emerald.withValues(alpha: 0.5))
-                : null,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(
+    return PressableScale(
+      onTap: () => setState(() => _selectedSection = index),
+      enableHaptics: false,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            AnimatedScale(
+              scale: isSelected ? 1.08 : 1.0,
+              duration: AppDurations.small,
+              curve: AppCurves.enter,
+              child: Icon(
                 icon,
                 size: 16,
                 color: isSelected ? AppTheme.brightEmerald : AppTheme.mutedLight,
               ),
-              const SizedBox(width: 8),
-              Text(
+            ),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
                 label,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   fontSize: 12,
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                  color: isSelected ? Colors.white : AppTheme.mutedLight,
+                  fontWeight: isSelected ? FontWeight.w600 : FontWeight.w500,
+                  color: isSelected ? AppTheme.textPrimary : AppTheme.mutedLight,
                 ),
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -1188,7 +1189,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                         ),
                         style: FilledButton.styleFrom(
                           backgroundColor: AppTheme.emerald,
-                          foregroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF06101B),
                           visualDensity: VisualDensity.compact,
                           padding: const EdgeInsets.symmetric(
                               horizontal: 14, vertical: 8),
@@ -1375,7 +1376,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
               color: bill.isOverdue
-                  ? const Color(0xFFEF4444).withValues(alpha: 0.5)
+                  ? AppTheme.error.withValues(alpha: 0.5)
                   : bill.isDueSoon
                       ? AppTheme.amber.withValues(alpha: 0.5)
                       : AppTheme.borderColor,
@@ -1441,14 +1442,14 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                       color: bill.isFullyPaid
                           ? AppTheme.glassEmerald
                           : bill.isOverdue
-                              ? const Color(0xFFEF4444).withValues(alpha: 0.15)
+                              ? AppTheme.error.withValues(alpha: 0.15)
                               : AppTheme.amber.withValues(alpha: 0.15),
                       borderRadius: BorderRadius.circular(20),
                       border: Border.all(
                         color: bill.isFullyPaid
                             ? AppTheme.brightEmerald.withValues(alpha: 0.4)
                             : bill.isOverdue
-                                ? const Color(0xFFEF4444).withValues(alpha: 0.4)
+                                ? AppTheme.error.withValues(alpha: 0.4)
                                 : AppTheme.amber.withValues(alpha: 0.4),
                       ),
                     ),
@@ -1464,7 +1465,7 @@ class _SharedFinanceDashboardViewState extends State<SharedFinanceDashboardView>
                         color: bill.isFullyPaid
                             ? AppTheme.brightEmerald
                             : bill.isOverdue
-                                ? const Color(0xFFEF4444)
+                                ? AppTheme.error
                                 : AppTheme.amber,
                       ),
                     ),

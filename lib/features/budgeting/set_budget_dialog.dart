@@ -429,14 +429,14 @@ class _SetBudgetDialogWidgetState extends State<_SetBudgetDialogWidget> {
                     OutlinedButton.icon(
                       onPressed: _saving ? null : _delete,
                       icon: const Icon(Icons.delete_outline,
-                          size: 15, color: Color(0xFFEF4444)),
+                          size: 15, color: AppTheme.error),
                       label: const Text('Delete',
                           style: TextStyle(
-                              fontSize: 12, color: Color(0xFFEF4444))),
+                              fontSize: 12, color: AppTheme.error)),
                       style: OutlinedButton.styleFrom(
                         side: BorderSide(
                             color:
-                                const Color(0xFFEF4444).withValues(alpha: 0.5)),
+                                AppTheme.error.withValues(alpha: 0.5)),
                         shape: RoundedRectangleBorder(
                             borderRadius: BorderRadius.circular(12)),
                       ),
@@ -452,7 +452,7 @@ class _SetBudgetDialogWidgetState extends State<_SetBudgetDialogWidget> {
                         label: Text(_saving ? 'Saving…' : 'Save Budget Target'),
                         style: FilledButton.styleFrom(
                           backgroundColor: AppTheme.emerald,
-                          foregroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF06101B),
                           padding: const EdgeInsets.symmetric(vertical: 14),
                           shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14)),

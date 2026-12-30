@@ -225,7 +225,7 @@ class _StatementExportDialogWidgetState
           width: 480,
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
-            color: const Color(0xFF0C241F),
+            color: AppTheme.elevatedSurface,
             borderRadius: BorderRadius.circular(24),
             border: Border.all(color: AppTheme.borderColor, width: 1.2),
           ),
@@ -261,7 +261,7 @@ class _StatementExportDialogWidgetState
                   onPressed: () => Navigator.pop(context),
                   style: FilledButton.styleFrom(
                     backgroundColor: AppTheme.emerald,
-                    foregroundColor: Colors.white,
+                    foregroundColor: const Color(0xFF06101B),
                   ),
                   child: const Text('Close'),
                 ),
@@ -279,7 +279,7 @@ class _StatementExportDialogWidgetState
         width: 580,
         constraints: const BoxConstraints(maxHeight: 740),
         decoration: BoxDecoration(
-          color: const Color(0xFF0C241F),
+          color: AppTheme.elevatedSurface,
           borderRadius: BorderRadius.circular(24),
           border: Border.all(color: AppTheme.borderColor, width: 1.2),
           boxShadow: [
@@ -546,7 +546,7 @@ class _StatementExportDialogWidgetState
                     Container(
                       padding: const EdgeInsets.all(14),
                       decoration: BoxDecoration(
-                        color: const Color(0xFF072118),
+                        color: AppTheme.inputBackground,
                         borderRadius: BorderRadius.circular(16),
                         border: Border.all(
                           color: const Color(0xFF25D366).withValues(alpha: 0.3),
@@ -724,7 +724,7 @@ class _StatementExportDialogWidgetState
                         label: const Text('Preview / Download PDF'),
                         style: FilledButton.styleFrom(
                           backgroundColor: AppTheme.emerald,
-                          foregroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF06101B),
                           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),
@@ -790,7 +790,7 @@ class _StatementExportDialogWidgetState
                         label: const Text('Download .CSV File'),
                         style: FilledButton.styleFrom(
                           backgroundColor: AppTheme.emerald,
-                          foregroundColor: Colors.white,
+                          foregroundColor: const Color(0xFF06101B),
                           padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
                           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                         ),

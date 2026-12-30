@@ -153,7 +153,7 @@ class _UdharAppState extends State<UdharApp> {
                           },
                           style: ElevatedButton.styleFrom(
                             backgroundColor: AppTheme.emerald,
-                            foregroundColor: Colors.white,
+                            foregroundColor: const Color(0xFF06101B),
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14),
                             ),
@@ -422,7 +422,7 @@ class _UdharAppState extends State<UdharApp> {
                                     onPressed: () => setState(() {}),
                                     style: FilledButton.styleFrom(
                                       backgroundColor: AppTheme.emerald,
-                                      foregroundColor: Colors.white,
+                                      foregroundColor: const Color(0xFF06101B),
                                     ),
                                     icon: const Icon(Icons.refresh_rounded),
                                     label: const Text('Retry'),
@@ -547,20 +547,20 @@ class _UdharAppState extends State<UdharApp> {
         margin: const EdgeInsets.fromLTRB(16, 0, 16, 16),
         height: 64,
         decoration: BoxDecoration(
-          color: const Color(0xFF0C241F).withValues(alpha: 0.94),
+          color: AppTheme.bottomNavBackground.withValues(alpha: 0.94),
           borderRadius: BorderRadius.circular(32),
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.12),
+            color: AppTheme.borderSubtle,
             width: 1,
           ),
           boxShadow: [
             BoxShadow(
-              color: Colors.black.withValues(alpha: 0.40),
+              color: Colors.black.withValues(alpha: 0.45),
               blurRadius: 20,
               offset: const Offset(0, 8),
             ),
             BoxShadow(
-              color: AppTheme.emerald.withValues(alpha: 0.15),
+              color: AppTheme.interactiveBlue.withValues(alpha: 0.10),
               blurRadius: 16,
               offset: const Offset(0, 2),
             ),
@@ -1691,19 +1691,15 @@ class _UdharAppState extends State<UdharApp> {
       width: double.infinity,
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          colors: [Color(0xFF0E382E), Color(0xFF135342), Color(0xFF19775E)],
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-        ),
+        gradient: AppTheme.heroGradient,
         borderRadius: BorderRadius.circular(24),
         border:
-            Border.all(color: Colors.white.withValues(alpha: 0.14), width: 0.8),
+            Border.all(color: AppTheme.borderStandard, width: 1),
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF1B8E6E).withValues(alpha: 0.28),
-            blurRadius: 24,
-            offset: const Offset(0, 8),
+            color: AppTheme.midnightBottom.withValues(alpha: 0.22),
+            blurRadius: 28,
+            offset: const Offset(0, 10),
           ),
         ],
       ),
@@ -1821,18 +1817,18 @@ class _UdharAppState extends State<UdharApp> {
                 'You will get',
                 Money.fromPaisa(receivable).formatted,
                 Icons.south_west_rounded,
-                AppTheme.brightEmerald,
+                AppTheme.receivable,
                 moneyValue: Money.fromPaisa(receivable)),
             _buildMetricCard(
                 'You will give',
                 Money.fromPaisa(payable).formatted,
                 Icons.north_east_rounded,
-                AppTheme.amber,
+                AppTheme.payable,
                 moneyValue: Money.fromPaisa(payable)),
             _buildMetricCard('Active contacts', '$peopleCount people',
-                Icons.people_alt_outlined, AppTheme.softEmerald),
+                Icons.people_alt_outlined, AppTheme.lightBlue),
             _buildMetricCard('Transactions', '${transactions.length} entries',
-                Icons.receipt_long_outlined, const Color(0xFF388BAE)),
+                Icons.receipt_long_outlined, AppTheme.primaryBlue),
           ],
         );
       },
@@ -3358,7 +3354,7 @@ class _UdharAppState extends State<UdharApp> {
                                 label: const Text('Gave money'),
                                 style: FilledButton.styleFrom(
                                   backgroundColor: AppTheme.emerald,
-                                  foregroundColor: Colors.white,
+                                  foregroundColor: const Color(0xFF06101B),
                                   visualDensity: VisualDensity.compact,
                                   shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(12)),
@@ -3861,7 +3857,7 @@ class _UdharAppState extends State<UdharApp> {
                 label: const Text('Add transaction'),
                 style: FilledButton.styleFrom(
                   backgroundColor: AppTheme.emerald,
-                  foregroundColor: Colors.white,
+                  foregroundColor: const Color(0xFF06101B),
                   elevation: 0,
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(12),
@@ -4585,7 +4581,7 @@ class _UdharAppState extends State<UdharApp> {
               FilledButton(
                 style: FilledButton.styleFrom(
                   backgroundColor: AppTheme.emerald,
-                  foregroundColor: Colors.white,
+                  foregroundColor: const Color(0xFF06101B),
                 ),
                 onPressed: (lockAllEdits || isSaving)
                     ? null
@@ -4987,7 +4983,7 @@ class _UdharAppState extends State<UdharApp> {
               FilledButton(
                 style: FilledButton.styleFrom(
                   backgroundColor: AppTheme.emerald,
-                  foregroundColor: Colors.white,
+                  foregroundColor: const Color(0xFF06101B),
                 ),
                 onPressed: isSaving
                     ? null
@@ -5928,7 +5924,7 @@ class _UdharAppState extends State<UdharApp> {
                         style: TextStyle(fontSize: 11)),
                     style: FilledButton.styleFrom(
                       backgroundColor: AppTheme.emerald,
-                      foregroundColor: Colors.white,
+                      foregroundColor: const Color(0xFF06101B),
                       padding: const EdgeInsets.symmetric(
                           horizontal: 10, vertical: 6),
                       visualDensity: VisualDensity.compact,
@@ -6210,7 +6206,7 @@ class _UdharAppState extends State<UdharApp> {
                 label: const Text('Confirm Schedule'),
                 style: FilledButton.styleFrom(
                   backgroundColor: AppTheme.emerald,
-                  foregroundColor: Colors.white,
+                  foregroundColor: const Color(0xFF06101B),
                 ),
                 onPressed: () async {
                   final reminder = ScheduledReminder(

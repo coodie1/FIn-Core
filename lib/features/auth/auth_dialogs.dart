@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import '../../core/config/api_config.dart';
 import '../../core/security/session_security_manager.dart';
+import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import 'auth_session_service.dart';
 
@@ -299,7 +300,7 @@ class _AuthSheetState extends State<_AuthSheet> {
         top: 24,
       ),
       decoration: BoxDecoration(
-        color: const Color(0xFF071B16).withValues(alpha: 0.96),
+        color: AppTheme.elevatedSurface.withValues(alpha: 0.96),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         border: Border.all(color: Colors.white12),
       ),
@@ -365,15 +366,17 @@ class _AuthSheetState extends State<_AuthSheet> {
               ),
               const SizedBox(height: 16),
 
-              if (_view == _AuthSheetView.verifyEmail) ...[
-                _buildVerifyEmailView(),
-              ] else if (_view == _AuthSheetView.forgotPassword) ...[
-                _buildForgotPasswordView(),
-              ] else if (_view == _AuthSheetView.accountConflict) ...[
-                _buildAccountConflictView(),
-              ] else ...[
-                _buildCredentialsView(),
-              ],
+              AnimatedStateSwitcher(
+                child: KeyedSubtree(
+                  key: ValueKey<_AuthSheetView>(_view),
+                  child: switch (_view) {
+                    _AuthSheetView.verifyEmail => _buildVerifyEmailView(),
+                    _AuthSheetView.forgotPassword => _buildForgotPasswordView(),
+                    _AuthSheetView.accountConflict => _buildAccountConflictView(),
+                    _ => _buildCredentialsView(),
+                  },
+                ),
+              ),
             ],
           ),
         ),
@@ -560,7 +563,7 @@ class _AuthSheetState extends State<_AuthSheet> {
             onPressed: _loading ? null : _submitCredentials,
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14)),
             ),
@@ -693,7 +696,7 @@ class _AuthSheetState extends State<_AuthSheet> {
             onPressed: _loading ? null : _checkVerifiedAndSignIn,
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14)),
             ),
@@ -836,7 +839,7 @@ class _AuthSheetState extends State<_AuthSheet> {
             onPressed: _loading ? null : _submitPasswordReset,
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14)),
             ),
@@ -911,7 +914,7 @@ class _AuthSheetState extends State<_AuthSheet> {
                   },
             style: ElevatedButton.styleFrom(
               backgroundColor: AppTheme.emerald,
-              foregroundColor: Colors.white,
+              foregroundColor: const Color(0xFF06101B),
               shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(14)),
             ),
@@ -1013,7 +1016,7 @@ class _ProfileSheetState extends State<_ProfileSheet> {
     return Container(
       padding: const EdgeInsets.all(24),
       decoration: BoxDecoration(
-        color: const Color(0xFF071B16).withValues(alpha: 0.96),
+        color: AppTheme.elevatedSurface.withValues(alpha: 0.96),
         borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
         border: Border.all(color: Colors.white12),
       ),

@@ -3,6 +3,7 @@ import '../../core/sync/sync_engine.dart';
 import '../../core/sync/sync_models.dart';
 import '../../core/sync/sync_websocket_client.dart';
 import '../../core/workspaces/active_workspace_controller.dart';
+import '../../theme/app_animations.dart';
 import '../../theme/app_theme.dart';
 import 'conflict_resolution_dialog.dart';
 
@@ -289,30 +290,33 @@ class SyncStatusIndicator extends StatelessWidget {
             width: 1,
           ),
         ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            if (display.showSpinner)
-              SizedBox(
-                width: 14,
-                height: 14,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2,
-                  valueColor: AlwaysStoppedAnimation<Color>(display.fgColor),
+        child: AnimatedStateSwitcher(
+          child: Row(
+            key: ValueKey<String>('${display.stateText}-${display.label}'),
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (display.showSpinner)
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    valueColor: AlwaysStoppedAnimation<Color>(display.fgColor),
+                  ),
+                )
+              else
+                Icon(display.icon, size: 15, color: display.fgColor),
+              const SizedBox(width: 6),
+              Text(
+                display.label,
+                style: TextStyle(
+                  color: display.fgColor,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
                 ),
-              )
-            else
-              Icon(display.icon, size: 15, color: display.fgColor),
-            const SizedBox(width: 6),
-            Text(
-              display.label,
-              style: TextStyle(
-                color: display.fgColor,
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -331,7 +335,7 @@ class SyncStatusIndicator extends StatelessWidget {
         return Container(
           padding: const EdgeInsets.all(24),
           decoration: BoxDecoration(
-            color: const Color(0xFF071B16).withValues(alpha: 0.96),
+            color: AppTheme.elevatedSurface.withValues(alpha: 0.96),
             borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
             border: Border.all(color: Colors.white12),
           ),
@@ -447,7 +451,7 @@ class SyncStatusIndicator extends StatelessWidget {
                     label: const Text('Sync Now'),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppTheme.emerald,
-                      foregroundColor: Colors.white,
+                      foregroundColor: const Color(0xFF06101B),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14),
                       ),
