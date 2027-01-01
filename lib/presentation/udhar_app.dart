@@ -25,6 +25,7 @@ import '../features/shared_expenses/settle_debt_dialog.dart';
 import '../features/shared_expenses/shared_finance_dashboard_view.dart';
 import '../features/shared_expenses/shared_expense_dedup.dart';
 import '../features/shared_expenses/shared_expense_models.dart';
+import '../features/shared_expenses/shared_workspace_dashboard_calculator.dart';
 import 'shared_workspace/shared_workspace_dashboard.dart';
 import '../features/statements/statement_export_dialog.dart';
 import '../features/budgeting/budget_models.dart';
@@ -1626,6 +1627,8 @@ class _UdharAppState extends State<UdharApp> {
     if (selectedWorkspace != null && selectedWorkspace.isSharedWorkspace) {
       final bottomPad =
           wide ? 28.0 : FloatingNavigationBar.bottomClearance(context);
+      final selfPersonId = widget.currentUserPersonId ??
+          (auth.isAuthenticated ? auth.currentUser?.id : null);
       return SharedWorkspaceDashboard(
         workspace: selectedWorkspace,
         workspaces: workspaces,
@@ -1636,8 +1639,7 @@ class _UdharAppState extends State<UdharApp> {
         horizontalPadding: wide ? 28.0 : 20.0,
         bottomPadding: bottomPad,
         initialMonth: widget.initialSharedMonth,
-        currentUserPersonId: widget.currentUserPersonId ??
-            (auth.isAuthenticated ? auth.currentUser?.id : null),
+        currentUserPersonId: selfPersonId,
         onWorkspaceChanged: (name) =>
             setState(() => _activeWorkspaceName = name),
         onAddExpense: () => showAddSharedExpenseDialog(
@@ -1645,6 +1647,7 @@ class _UdharAppState extends State<UdharApp> {
           people: people,
           workspaces: workspaces,
           activeWorkspaceName: selectedWorkspace.name,
+          currentUserPersonId: selfPersonId,
           initialDate: widget.initialSharedMonth != null
               ? DateTime(
                   widget.initialSharedMonth!.year,
@@ -1654,12 +1657,29 @@ class _UdharAppState extends State<UdharApp> {
               : null,
           onExpenseAdded: () => setState(() {}),
         ),
-        onSettleTransfer: (transfer) => showSettleDebtDialog(
-          context,
-          transfer: transfer,
-          workspaceId: selectedWorkspace.id,
-          onSettled: () => setState(() {}),
-        ),
+        onSettleTransfer: (transfer) {
+          Money? selfNet;
+          if (selfPersonId != null) {
+            final dash = SharedWorkspaceDashboardCalculator.compute(
+              workspace: selectedWorkspace,
+              selectedMonth: widget.initialSharedMonth ?? DateTime.now(),
+              people: people,
+              sharedExpenses: sharedExpenses,
+              transactions: transactions,
+              settlements: settlements,
+              currentUserPersonId: selfPersonId,
+            );
+            selfNet = dash.userCumulativeNet;
+          }
+          showSettleDebtDialog(
+            context,
+            transfer: transfer,
+            workspaceId: selectedWorkspace.id,
+            currentUserPersonId: selfPersonId,
+            userCurrentNet: selfNet,
+            onSettled: () => setState(() {}),
+          );
+        },
         onExpenseTap: (exp) {
           final linkedTx = exp.transactionId != null
               ? transactions

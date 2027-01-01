@@ -684,7 +684,10 @@ void main() {
 
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Record Expense'));
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.amountField), '1200');
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.descField), 'Shared Dinner');
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(AddSharedExpenseKeys.submitButton));
       await tester.pumpAndSettle();
 
       // Consume the expected UI callback exception.
@@ -693,6 +696,9 @@ void main() {
       expect(expLocal.items, hasLength(1));
       expect(expLocal.events.where((e) => e.startsWith('exp.delete')), isEmpty);
       expect(txLocal.events.where((e) => e.startsWith('tx.delete')), isEmpty);
+      // Allow the post-save confirmation toast auto-dismiss timer to complete.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
     });
   });
 

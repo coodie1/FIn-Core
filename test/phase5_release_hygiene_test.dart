@@ -403,33 +403,40 @@ void main() {
 
       await tester.tap(find.text('Open Shared'));
       await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.amountField), '2500');
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.descField), 'Electricity bill');
+      await tester.pumpAndSettle();
 
       // First tap starts saving; rapid second tap must be ignored.
-      await tester.tap(find.text('Record Expense'));
+      await tester.tap(find.byKey(AddSharedExpenseKeys.submitButton));
       await tester.pump();
-      expect(find.text('Saving…'), findsOneWidget);
-      await tester.tap(find.text('Saving…'), warnIfMissed: false);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.tap(find.byKey(AddSharedExpenseKeys.submitButton), warnIfMissed: false);
       await tester.pump();
       expect(txSaveCalls, 1);
 
-      // Fail first attempt: dialog stays open with button re-enabled and no callback.
+      // Fail first attempt: sheet stays open with button re-enabled and no callback.
       firstGate.complete();
       await tester.pumpAndSettle();
-      expect(find.text('Record Expense'), findsOneWidget);
+      expect(find.text('Record expense'), findsOneWidget);
       expect(find.textContaining('Could not save shared expense'), findsOneWidget);
+      expect(find.textContaining('disk temporarily full'), findsOneWidget);
       expect(callbackCount, 0);
       expect(txs.items, isEmpty);
       expect(exps.items, isEmpty);
 
-      // Retry succeeds once and closes dialog.
+      // Retry succeeds once and closes sheet.
       failFirst = false;
-      await tester.tap(find.text('Record Expense'));
+      await tester.tap(find.byKey(AddSharedExpenseKeys.submitButton));
       await tester.pumpAndSettle();
       expect(txSaveCalls, 2);
       expect(txs.items, hasLength(1));
       expect(exps.items, hasLength(1));
       expect(callbackCount, 1);
-      expect(find.text('Record Expense'), findsNothing);
+      expect(find.byKey(AddSharedExpenseKeys.sheetRoot), findsNothing);
+      // Allow the post-save confirmation toast auto-dismiss timer to complete.
+      await tester.pump(const Duration(seconds: 5));
+      await tester.pumpAndSettle();
     });
   });
 }

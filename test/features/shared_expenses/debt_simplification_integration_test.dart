@@ -533,12 +533,12 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
 
-      // Check Full chip displays exact formatted rupees with cents
-      expect(find.text('Full (Rs 33.33)'), findsOneWidget);
+      // Check Full mode displays exact formatted rupees with cents
+      expect(find.byKey(SettleDebtKeys.fullChip), findsOneWidget);
       expect(find.text('Rs 33.33'), findsWidgets);
 
-      // Tap Confirm Settlement (Full)
-      await tester.tap(find.text('Confirm Settlement'));
+      // Tap Confirm settlement (Full)
+      await tester.tap(find.byKey(SettleDebtKeys.confirmButton));
       await tester.pumpAndSettle();
 
       expect(settledCalled, isTrue);
@@ -597,17 +597,17 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
 
-      // Switch to Partial Repayment
-      await tester.tap(find.text('Partial Repayment'));
+      // Switch to Partial
+      await tester.tap(find.byKey(SettleDebtKeys.partialChip));
       await tester.pumpAndSettle();
 
       // Enter 10.50
-      final textFieldFinder = find.byType(TextField).first;
+      final textFieldFinder = find.byKey(SettleDebtKeys.amountField);
       await tester.enterText(textFieldFinder, '10.50');
       await tester.pumpAndSettle();
 
-      // Tap Confirm Settlement
-      await tester.tap(find.text('Confirm Settlement'));
+      // Tap Confirm settlement
+      await tester.tap(find.byKey(SettleDebtKeys.confirmButton));
       await tester.pumpAndSettle();
 
       expect(settledCalled, isTrue);
@@ -659,31 +659,35 @@ void main() {
       await tester.tap(find.text('Open'));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Partial Repayment'));
+      await tester.tap(find.byKey(SettleDebtKeys.partialChip));
       await tester.pumpAndSettle();
 
-      final textFieldFinder = find.byType(TextField).first;
+      final textFieldFinder = find.byKey(SettleDebtKeys.amountField);
 
-      // 1. Enter zero
+      // 1. Enter zero -> Confirm settlement must be disabled and show inline error
       await tester.enterText(textFieldFinder, '0.00');
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Confirm Settlement'));
+      expect(
+        tester.widget<FilledButton>(find.byKey(SettleDebtKeys.confirmButton)).onPressed,
+        isNull,
+      );
+      await tester.tap(find.byKey(SettleDebtKeys.confirmButton), warnIfMissed: false);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.textContaining('Please enter a valid positive repayment amount'), findsOneWidget);
+      expect(find.textContaining('valid positive repayment amount'), findsOneWidget);
       expect(setRepo.rows, isEmpty);
 
-      // Dismiss current snackbar before triggering next
-      ScaffoldMessenger.of(tester.element(find.byType(Scaffold))).hideCurrentSnackBar();
-      await tester.pumpAndSettle();
-
-      // 2. Enter oversized amount (50.00 > 33.33)
+      // 2. Enter oversized amount (50.00 > 33.33) -> disabled and rejected
       await tester.enterText(textFieldFinder, '50.00');
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Confirm Settlement'));
+      expect(
+        tester.widget<FilledButton>(find.byKey(SettleDebtKeys.confirmButton)).onPressed,
+        isNull,
+      );
+      await tester.tap(find.byKey(SettleDebtKeys.confirmButton), warnIfMissed: false);
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 300));
-      expect(find.textContaining('Repayment cannot exceed outstanding balance (Rs 33.33)'), findsOneWidget);
+      expect(find.textContaining('cannot exceed Rs 33.33'), findsOneWidget);
       expect(setRepo.rows, isEmpty);
     });
   });

@@ -576,13 +576,13 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.enterText(
-        find.widgetWithText(TextField, 'e.g. Dinner, Groceries, WiFi bill'),
+        find.byKey(AddSharedExpenseKeys.descField),
         'Shared Gas Bill',
       );
-      await tester.enterText(find.byType(TextField).at(1), '1200');
+      await tester.enterText(find.byKey(AddSharedExpenseKeys.amountField), '1200');
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Record Expense'));
+      await tester.tap(find.byKey(AddSharedExpenseKeys.submitButton));
       await tester.pumpAndSettle();
 
       expect(added, isFalse);
